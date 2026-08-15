@@ -34,7 +34,7 @@ export interface UserSettings {
 
 const DEFAULT_USER_SETTINGS: UserSettings = {
   aiProvider: 'anthropic',
-  aiModel: 'claude-sonnet-4-20250514',
+  aiModel: 'claude-sonnet-5',
   aiDraftingPreferences: {
     userName: '',
     tones: ['professional', 'friendly'],

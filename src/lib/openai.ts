@@ -11,13 +11,13 @@ function getOpenAIClient() {
   return new OpenAI({ apiKey });
 }
 
-// Available OpenAI models - Current models with fallbacks
+// Available OpenAI models - Updated August 2026
 export const OPENAI_MODELS = {
-  'gpt-4.1': 'GPT-4.1 (Flagship)',
-  'gpt-4.1-mini': 'GPT-4.1 Mini (Fast)',
-  'gpt-4.1-nano': 'GPT-4.1 Nano (Fastest)',
-  'gpt-4o': 'GPT-4o (Fallback)',
-  'gpt-4o-mini': 'GPT-4o Mini (Fallback)',
+  'gpt-5.6-sol': 'GPT-5.6 Sol (Flagship)',
+  'gpt-5.6-terra': 'GPT-5.6 Terra (Balanced)',
+  'gpt-5.6-luna': 'GPT-5.6 Luna (Fast)',
+  'gpt-4.1': 'GPT-4.1 (Legacy)',
+  'gpt-4.1-mini': 'GPT-4.1 Mini (Legacy)',
 } as const;
 
 export type OpenAIModel = keyof typeof OPENAI_MODELS;
@@ -234,7 +234,7 @@ ${parts.join('\n\n')}
 export async function agentChat(
   messages: { role: 'user' | 'assistant'; content: string }[],
   thread?: EmailThread,
-  model: OpenAIModel = 'gpt-4.1',
+  model: OpenAIModel = 'gpt-5.6-sol',
   folder: string = 'inbox',
   draftingPreferences?: AIDraftingPreferences,
   userEmail?: string
@@ -288,12 +288,13 @@ export async function agentChat(
   ];
 
   try {
+    const isReasoningModel = model.startsWith('gpt-5.6');
     const response = await openai.chat.completions.create({
       model,
       messages: chatMessages,
       tools: getOpenAITools(),
       tool_choice: 'auto',
-      temperature: 0.7,
+      ...(isReasoningModel ? { reasoning_effort: 'none' as any } : { temperature: 0.7 }),
       max_tokens: 2000,
     });
 
@@ -334,9 +335,9 @@ export async function agentChat(
     console.error('[OpenAI] API Error:', error.message);
     // If model doesn't exist, try fallback
     if (error.message?.includes('model') || error.code === 'model_not_found') {
-      console.log('[OpenAI] Trying fallback model: gpt-4o');
+      console.log('[OpenAI] Trying fallback model: gpt-4.1');
       const response = await openai.chat.completions.create({
-        model: 'gpt-4o',
+        model: 'gpt-4.1',
         messages: chatMessages,
         tools: getOpenAITools(),
         tool_choice: 'auto',
@@ -379,7 +380,7 @@ interface StreamEvent {
 export async function* agentChatStream(
   messages: { role: 'user' | 'assistant'; content: string }[],
   thread?: EmailThread,
-  model: OpenAIModel = 'gpt-4.1',
+  model: OpenAIModel = 'gpt-5.6-sol',
   folder: string = 'inbox',
   draftingPreferences?: AIDraftingPreferences,
   userEmail?: string
@@ -429,12 +430,13 @@ export async function* agentChatStream(
   ];
 
   try {
+    const isReasoningModel = model.startsWith('gpt-5.6');
     const stream = await openai.chat.completions.create({
       model,
       messages: chatMessages,
       tools: getOpenAITools(),
       tool_choice: 'auto',
-      temperature: 0.7,
+      ...(isReasoningModel ? { reasoning_effort: 'none' as any } : { temperature: 0.7 }),
       max_tokens: 2000,
       stream: true,
     });
@@ -512,11 +514,11 @@ export async function* agentChatStream(
     
     // Try fallback model
     if (error.message?.includes('model') || error.code === 'model_not_found') {
-      console.log('[OpenAI Stream] Trying fallback model: gpt-4o');
+      console.log('[OpenAI Stream] Trying fallback model: gpt-4.1');
       yield { type: 'status', data: { message: 'Switching to fallback model...' } };
       
       // Recursively call with fallback model
-      yield* agentChatStream(messages, thread, 'gpt-4o', folder);
+      yield* agentChatStream(messages, thread, 'gpt-4.1', folder);
       return;
     }
     

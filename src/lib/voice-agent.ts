@@ -424,16 +424,16 @@ function getElevenLabsToolDefinitions() {
 export function mapToElevenLabsModelId(floMailModelId: string): string {
   const mapping: Record<string, string> = {
     // Anthropic Claude models
-    'claude-sonnet-4-20250514': 'claude-sonnet-4@20250514',
-    'claude-opus-4-20250514': 'claude-sonnet-4-5',  // Opus not available on ElevenLabs; use Sonnet 4.5
-    'claude-3-5-sonnet-20241022': 'claude-3-5-sonnet',
-    'claude-3-5-haiku-20241022': 'claude-haiku-4-5',
+    'claude-sonnet-5': 'claude-sonnet-5',
+    'claude-opus-5': 'claude-opus-5',
+    'claude-sonnet-4-6': 'claude-sonnet-4-6',
+    'claude-haiku-4-5': 'claude-haiku-4-5',
     // OpenAI GPT models — same IDs work directly
+    'gpt-5.6-sol': 'gpt-5.6-sol',
+    'gpt-5.6-terra': 'gpt-5.6-terra',
+    'gpt-5.6-luna': 'gpt-5.6-luna',
     'gpt-4.1': 'gpt-4.1',
     'gpt-4.1-mini': 'gpt-4.1-mini',
-    'gpt-4.1-nano': 'gpt-4.1-nano',
-    'gpt-4o': 'gpt-4o',
-    'gpt-4o-mini': 'gpt-4o-mini',
   };
   return mapping[floMailModelId] || floMailModelId;
 }
@@ -527,7 +527,7 @@ export function buildAgentConfig(options: {
         language: 'en',
         prompt: {
           prompt: VOICE_AGENT_BASE_PROMPT,
-          llm: options.llmModel ? mapToElevenLabsModelId(options.llmModel) : 'gpt-4o',
+          llm: options.llmModel ? mapToElevenLabsModelId(options.llmModel) : 'gpt-4.1',
           temperature: 0.7,
           tools: getElevenLabsToolDefinitions(),
         },

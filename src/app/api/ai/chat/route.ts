@@ -39,7 +39,7 @@ export async function POST(request: NextRequest) {
     if (provider === 'openai') {
       const openaiModel = model && model in OPENAI_MODELS 
         ? model as keyof typeof OPENAI_MODELS 
-        : 'gpt-4.1';
+        : 'gpt-5.6-sol';
       console.log(`[FloMail] Using OpenAI model: ${openaiModel}, Folder: ${folder}`);
       const response = await agentChat(messages, thread, openaiModel, folder);
       result = {
@@ -49,7 +49,7 @@ export async function POST(request: NextRequest) {
     } else {
       const claudeModel = model && model in CLAUDE_MODELS 
         ? model as keyof typeof CLAUDE_MODELS 
-        : 'claude-sonnet-4-20250514';
+        : 'claude-sonnet-5';
       console.log(`[FloMail] Using Claude model: ${claudeModel}, Folder: ${folder}`);
       const response = await agentChatClaude(messages, thread, claudeModel, folder);
       result = {

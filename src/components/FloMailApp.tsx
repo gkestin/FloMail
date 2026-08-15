@@ -104,14 +104,14 @@ export function FloMailApp() {
 
   // AI Provider settings (moved here from ChatInterface so they persist globally)
   const [aiProvider, setAiProvider] = useState<AIProvider>('anthropic');
-  const [aiModel, setAiModel] = useState<string>('claude-sonnet-4-20250514');
+  const [aiModel, setAiModel] = useState<string>('claude-sonnet-5');
   const [settingsLoaded, setSettingsLoaded] = useState(false); // Move this up before it's used
   const availableModels = aiProvider === 'openai' ? OPENAI_MODELS : CLAUDE_MODELS;
 
   // Update model when provider changes (only if settings haven't been loaded from Firestore yet)
   useEffect(() => {
     if (!settingsLoaded) {
-      const defaultModel = aiProvider === 'openai' ? 'gpt-4.1' : 'claude-sonnet-4-20250514';
+      const defaultModel = aiProvider === 'openai' ? 'gpt-5.6-sol' : 'claude-sonnet-5';
       setAiModel(defaultModel);
     }
   }, [aiProvider, settingsLoaded]);

@@ -266,7 +266,7 @@ export function ChatInterface({
   folder = 'inbox',
   threadLabels = [],
   provider = 'anthropic',
-  model = 'claude-sonnet-4-20250514',
+  model = 'claude-sonnet-5',
   draftingPreferences,
   onDraftCreated,
   onSendEmail,

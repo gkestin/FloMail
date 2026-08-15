@@ -455,7 +455,7 @@ async function makeAgentCall(
 }> {
   if (provider === 'anthropic') {
     const { agentChatClaude, CLAUDE_MODELS } = await import('@/lib/anthropic');
-    const validModel = model && model in CLAUDE_MODELS ? model as keyof typeof CLAUDE_MODELS : 'claude-sonnet-4-20250514';
+    const validModel = model && model in CLAUDE_MODELS ? model as keyof typeof CLAUDE_MODELS : 'claude-sonnet-5';
     const result = await agentChatClaude(messages, thread, validModel, folder, undefined, userEmail);
     return {
       content: result.content,
@@ -468,7 +468,7 @@ async function makeAgentCall(
     };
   } else {
     const { agentChat, OPENAI_MODELS } = await import('@/lib/openai');
-    const validModel = model && model in OPENAI_MODELS ? model as keyof typeof OPENAI_MODELS : 'gpt-4.1';
+    const validModel = model && model in OPENAI_MODELS ? model as keyof typeof OPENAI_MODELS : 'gpt-5.6-sol';
     const result = await agentChat(messages, thread, validModel, folder, undefined, userEmail);
     return {
       content: result.content,
@@ -497,7 +497,7 @@ async function* streamAgentCall(
 
   if (provider === 'anthropic') {
     const { agentChatStreamClaude, CLAUDE_MODELS } = await import('@/lib/anthropic');
-    const validModel = model && model in CLAUDE_MODELS ? model as keyof typeof CLAUDE_MODELS : 'claude-sonnet-4-20250514';
+    const validModel = model && model in CLAUDE_MODELS ? model as keyof typeof CLAUDE_MODELS : 'claude-sonnet-5';
 
     for await (const event of agentChatStreamClaude(messages, thread, validModel, folder, draftingPreferences, userEmail)) {
       if (event.type === 'text') {
@@ -514,7 +514,7 @@ async function* streamAgentCall(
     }
   } else {
     const { agentChatStream, OPENAI_MODELS } = await import('@/lib/openai');
-    const validModel = model && model in OPENAI_MODELS ? model as keyof typeof OPENAI_MODELS : 'gpt-4.1';
+    const validModel = model && model in OPENAI_MODELS ? model as keyof typeof OPENAI_MODELS : 'gpt-5.6-sol';
     
     for await (const event of agentChatStream(messages, thread, validModel, folder, draftingPreferences, userEmail)) {
       if (event.type === 'text') {

@@ -31,12 +31,12 @@ function getAnthropicClient() {
   return new Anthropic({ apiKey });
 }
 
-// Available Claude models - Using latest aliases and dated versions
+// Available Claude models - Updated August 2026
 export const CLAUDE_MODELS = {
-  'claude-sonnet-4-20250514': 'Claude Sonnet 4 (Recommended)',
-  'claude-opus-4-20250514': 'Claude Opus 4 (Most Capable)',  
-  'claude-3-5-sonnet-20241022': 'Claude 3.5 Sonnet (Fallback)',
-  'claude-3-5-haiku-20241022': 'Claude 3.5 Haiku (Fast)',
+  'claude-sonnet-5': 'Claude Sonnet 5 (Recommended)',
+  'claude-opus-5': 'Claude Opus 5 (Most Capable)',
+  'claude-sonnet-4-6': 'Claude Sonnet 4.6 (Fallback)',
+  'claude-haiku-4-5': 'Claude Haiku 4.5 (Fast)',
 } as const;
 
 export type ClaudeModel = keyof typeof CLAUDE_MODELS;
@@ -329,7 +329,7 @@ ${parts.join('\n\n')}
 export async function agentChatClaude(
   messages: { role: 'user' | 'assistant'; content: string }[],
   thread?: EmailThread,
-  model: ClaudeModel = 'claude-sonnet-4-20250514',
+  model: ClaudeModel = 'claude-sonnet-5',
   folder: string = 'inbox',
   draftingPreferences?: AIDraftingPreferences,
   userEmail?: string
@@ -425,9 +425,9 @@ export async function agentChatClaude(
     console.error('[Claude] API Error:', error.message);
     // If the model doesn't exist, try fallback
     if (error.message?.includes('model') || error.status === 404) {
-      console.log('[Claude] Trying fallback model: claude-3-5-sonnet-20241022');
+      console.log('[Claude] Trying fallback model: claude-sonnet-4-6');
       const response = await anthropic.messages.create({
-        model: 'claude-3-5-sonnet-20241022',
+        model: 'claude-sonnet-4-6',
         max_tokens: 2000,
         system: systemPrompt,
         tools: getAnthropicTools() as any,
@@ -483,7 +483,7 @@ function tryParsePartialJSON(str: string): Record<string, any> | null {
 export async function* agentChatStreamClaude(
   messages: { role: 'user' | 'assistant'; content: string }[],
   thread?: EmailThread,
-  model: ClaudeModel = 'claude-sonnet-4-20250514',
+  model: ClaudeModel = 'claude-sonnet-5',
   folder: string = 'inbox',
   draftingPreferences?: AIDraftingPreferences,
   userEmail?: string
@@ -590,10 +590,10 @@ export async function* agentChatStreamClaude(
     
     // Try fallback model
     if (error.message?.includes('model') || error.status === 404) {
-      console.log('[Claude Stream] Trying fallback model: claude-3-5-sonnet-20241022');
+      console.log('[Claude Stream] Trying fallback model: claude-sonnet-4-6');
       yield { type: 'status', data: { message: 'Switching to fallback model...' } };
       
-      yield* agentChatStreamClaude(messages, thread, 'claude-3-5-sonnet-20241022', folder);
+      yield* agentChatStreamClaude(messages, thread, 'claude-sonnet-4-6', folder);
       return;
     }
     
