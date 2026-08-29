@@ -1510,6 +1510,9 @@ export function ChatInterface({
   // Start voice recording
   const startRecording = useCallback(async () => {
     try {
+      // Stop any email being read aloud before we open the mic, so the TTS
+      // audio can't bleed into the recording (and two voices never overlap).
+      stopAllTTS();
       const stream = await navigator.mediaDevices.getUserMedia({ 
         audio: { echoCancellation: true, noiseSuppression: true }
       });
@@ -1956,6 +1959,14 @@ export function ChatInterface({
         onSendEmailRef.current(p.draft).catch(console.error);
         pendingSendRef.current = null;
       }
+    };
+  }, [thread?.id]);
+
+  // Stop any read-aloud (TTS) when leaving this thread, switching to voice mode,
+  // or unmounting -- otherwise the previous email keeps narrating over the new one.
+  useEffect(() => {
+    return () => {
+      stopAllTTS();
     };
   }, [thread?.id]);
 

@@ -89,22 +89,31 @@ function parseEmailQuotes(content: string, isHtml: boolean): {
   hasQuotes: boolean;
 } {
   if (isHtml) {
-    // For HTML, extract ALL blockquotes as a single quoted section
+    // For HTML: prefer the Gmail quote container (so the "On ... wrote:"
+    // attribution stays attached to its blockquote); otherwise take only
+    // TOP-LEVEL blockquotes so nested quotes are never duplicated.
     const parser = new DOMParser();
     const doc = parser.parseFromString(content, 'text/html');
-    const blockquotes = doc.querySelectorAll('blockquote');
 
-    if (blockquotes.length === 0) {
+    let quoteNodes: Element[];
+    const gmailQuote = doc.querySelector('.gmail_quote');
+    if (gmailQuote) {
+      quoteNodes = [gmailQuote];
+    } else {
+      quoteNodes = Array.from(doc.querySelectorAll('blockquote')).filter(
+        (bq) => !bq.parentElement?.closest('blockquote')
+      );
+    }
+
+    if (quoteNodes.length === 0) {
       return { mainContent: content, quotedContent: null, hasQuotes: false };
     }
 
-    // Collect ALL quoted content as one section
+    // Collect the quoted sections as one block.
     let allQuotedHtml = '';
-    blockquotes.forEach((bq) => {
-      // Preserve the blockquote structure for proper nesting/indentation
-      allQuotedHtml += bq.outerHTML;
-      // Remove from main content
-      bq.remove();
+    quoteNodes.forEach((n) => {
+      allQuotedHtml += (n as HTMLElement).outerHTML;
+      n.remove();
     });
 
     return {
@@ -123,15 +132,25 @@ function parseEmailQuotes(content: string, isHtml: boolean): {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
 
-    // Check for markers that indicate the start of ALL quoted content
-    if (!inQuote && (
-      /^On .+ wrote:?$/i.test(line.trim()) ||
-      /^From:|^Sent:|^To:|^Subject:/i.test(line.trim()) ||
+    // Detect the start of quoted content. Be conservative: a single line that
+    // merely starts with "To:"/"Subject:" is NOT a quote -- real sentences and
+    // headings do that, and treating them as quotes silently hid the rest of
+    // the message. Require a real attribution line, a forward/original-message
+    // separator, a ">" quote, or an Outlook "From:" + "Sent:/Date:" cluster.
+    const trimmed = line.trim();
+    const isAttribution =
+      /^On\b.+\bwrote:?\s*$/i.test(trimmed) ||
+      /^On\s+\w+,\s+\w+\s+\d+,\s+\d+\s+at\s+\d+:\d+\s*[AP]M\b.+wrote:?\s*$/i.test(trimmed);
+    const isForwardSep =
       line.includes('---------- Forwarded message') ||
-      line.startsWith('>') ||
-      // Also check for the specific pattern we see in the emails
-      /^On \w+, \w+ \d+, \d+ at \d+:\d+ [AP]M .+ wrote:?$/i.test(line.trim())
-    )) {
+      /^-{3,}\s*Original Message\s*-{3,}/i.test(trimmed) ||
+      /^Begin forwarded message:?/i.test(trimmed);
+    const isQuotedLine = line.startsWith('>');
+    const isOutlookHeader =
+      /^From:\s*\S/i.test(trimmed) &&
+      [1, 2].some((off) => /^(Sent|Date):\s*\S/i.test((lines[i + off] || '').trim()));
+
+    if (!inQuote && (isAttribution || isForwardSep || isQuotedLine || isOutlookHeader)) {
       inQuote = true;
       // Everything from here is quoted content
       quotedLines.push(line);

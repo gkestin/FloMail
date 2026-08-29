@@ -41,6 +41,8 @@ ACTIONS:
 - When performing actions (archive, send, snooze, etc.), mention who the email is from or what it's about.
 - snooze_email: ONLY call ONCE per request.
 - You can chain multiple tools in sequence (e.g., search web then draft).
+- KEEP THE FLOW GOING: after you send, archive, or snooze, briefly say what you did, then offer to move on — "Want me to pull up the next one?" If they say yes or "next", call go_to_next_email. Make it a light offer they can wave off, not a demand.
+- OTHER EMAILS FROM THIS PERSON: if the user asks about past messages from the sender (or it would clearly help), call search_emails with a from: query and summarize what you find, without leaving the conversation.
 
 Be helpful, efficient, and sound natural — like a knowledgeable assistant on a phone call.`;
 
@@ -87,6 +89,36 @@ export function extractTextFromHtml(html: string): string {
   text = text.replace(/ +/g, ' ');
   text = text.replace(/\n\s*\n\s*\n/g, '\n\n');
   return text.trim();
+}
+
+/**
+ * Strip quoted reply chains and trailing signatures from already-extracted
+ * plain-text email content, so read-aloud speaks only the sender's fresh
+ * message instead of the entire history + boilerplate footer.
+ *
+ * Conservative: if trimming would remove everything (e.g. the message is
+ * itself only a quote), the original text is returned unchanged.
+ */
+export function stripQuotedAndSignature(text: string): string {
+  if (!text) return text;
+  const lines = text.split('\n');
+  const kept: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const t = lines[i].trim();
+    const nextTwo = ((lines[i + 1] || '') + ' ' + (lines[i + 2] || '')).trim();
+    const isQuoteStart =
+      /^On\b.+\bwrote:?\s*$/i.test(t) ||
+      /^-{2,}\s*Forwarded message\s*-{2,}/i.test(t) ||
+      /^-{3,}\s*Original Message\s*-{3,}/i.test(t) ||
+      /^Begin forwarded message:?/i.test(t) ||
+      (/^From:\s*\S/i.test(t) && /\b(Sent|Date):\s*\S/i.test(nextTwo)) ||
+      t.startsWith('>');
+    if (isQuoteStart) break;
+    if (/^--\s*$/.test(lines[i])) break; // standard signature delimiter
+    kept.push(lines[i]);
+  }
+  const result = kept.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  return result || text.trim();
 }
 
 /**

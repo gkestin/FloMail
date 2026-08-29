@@ -79,7 +79,7 @@ export function TTSController({ content, id, className = '', compact = true }: T
       const tmp = document.createElement('div');
       tmp.innerHTML = text;
       // Remove style/script/noscript - their textContent is CSS/JS junk
-      tmp.querySelectorAll('style, script, noscript').forEach(el => el.remove());
+      tmp.querySelectorAll('style, script, noscript, .gmail_quote, blockquote').forEach(el => el.remove());
       text = tmp.textContent || tmp.innerText || text;
     }
 

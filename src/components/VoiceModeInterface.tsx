@@ -23,7 +23,7 @@ import { ProfessionalEmailRenderer } from './ProfessionalEmailRenderer';
 import { EmailThread, EmailDraft, AIProvider, AIDraftingPreferences } from '@/types';
 import { buildDraftFromToolCall } from '@/lib/agent-tools';
 import { getDraftForThread } from '@/lib/gmail';
-import { buildVoiceAgentPrompt, buildDynamicFirstMessage, buildEmailContext, extractTextFromHtml, buildSessionLedgerEntry } from '@/lib/voice-agent';
+import { buildVoiceAgentPrompt, buildDynamicFirstMessage, buildEmailContext, extractTextFromHtml, stripQuotedAndSignature, buildSessionLedgerEntry } from '@/lib/voice-agent';
 import { VoiceSoundEffects } from '@/lib/voice-agent';
 import { useAuth } from '@/contexts/AuthContext';
 import { MailFolder } from './InboxList';
@@ -755,6 +755,11 @@ export function VoiceModeInterface({
                 bodyText = bestHtmlText;
               }
             }
+
+            // Read only the sender's fresh content: drop quoted reply chains
+            // and trailing signatures so we don't narrate the whole history.
+            const strippedBody = stripQuotedAndSignature(bodyText);
+            if (strippedBody) bodyText = strippedBody;
 
             // If body is still suspiciously short but HTML exists, note it
             const seemsTruncated = bodyText.length < 30 && msg.bodyHtml && msg.bodyHtml.length > 200;

@@ -496,6 +496,21 @@ export function DraftCard({ draft, thread, userEmail, onSend, onSaveDraft, onDis
   }, [showQuoted, editedDraft.quotedContent, editedDraft.type]);
 
   const handleSendClick = () => {
+    // Guard against sending the quote twice: if the body still contains an inline
+    // "On ... wrote:" quote AND we also carry the quote separately as
+    // quotedContent, send only the user's new text as the body -- the quote is
+    // appended from quotedContent. When there is no separate quotedContent we
+    // leave the body untouched so nothing is ever dropped.
+    if (
+      editedDraft.type === 'reply' &&
+      hasQuotedContent &&
+      !!editedDraft.quotedContent &&
+      editedDraft.quotedContent.trim().length > 0 &&
+      displayedBody !== editedDraft.body
+    ) {
+      onSend({ ...editedDraft, body: displayedBody });
+      return;
+    }
     onSend(editedDraft);
   };
 
