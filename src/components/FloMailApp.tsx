@@ -1229,6 +1229,13 @@ export function FloMailApp() {
       }
     } catch (err) {
       console.error('Snooze failed:', err);
+      // Roll back any snooze record we may have written (covers a thrown fetch,
+      // not just a !ok response) so we never leave an orphan for an email that
+      // is still in the inbox.
+      try {
+        const { deleteSnoozedEmail } = await import('@/lib/snooze-persistence');
+        await deleteSnoozedEmail(user.uid, threadToSnooze.id);
+      } catch {}
       // The email is still in the inbox server-side -- restore the view to match.
       triggerRefresh();
       setErrorToast('Could not snooze that email. It is still in your inbox.');
@@ -1285,6 +1292,11 @@ export function FloMailApp() {
       }
     } catch (err) {
       console.error('Snooze from chat failed:', err);
+      // Roll back any snooze record we may have written (covers a thrown fetch).
+      try {
+        const { deleteSnoozedEmail } = await import('@/lib/snooze-persistence');
+        await deleteSnoozedEmail(user.uid, threadToSnooze.id);
+      } catch {}
       triggerRefresh();
       setErrorToast('Could not snooze that email. It is still in your inbox.');
     }
