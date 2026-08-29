@@ -6,6 +6,20 @@ This document provides comprehensive context about the FloMail codebase for AI a
 
 ---
 
+## Recent overhaul (reliability, rendering, voice)
+
+Invariants introduced in the reliability/rendering/voice pass (2026-08). If you change these areas, preserve these guarantees.
+
+**Send / Undo** (`ChatInterface.tsx` + new `POST /api/gmail/send`): a pending send NEVER deletes the Gmail draft up front. The draft is kept and committed via `drafts.send` (atomic send + delete) after the 5s Undo window. Tab close uses `navigator.sendBeacon('/api/gmail/send', { accessToken, draftId })` because a normal `fetch` is aborted on unload; SPA navigation commits via an `onSendEmailRef` keyed on `thread?.id` (NOT on the callback identity, which changes on every thread refresh). Net effect: the email can never be lost — worst case it stays a saved draft. A re-entry guard (`pendingSendRef`) prevents double-sends.
+
+**Snooze** (`FloMailApp.tsx`): the Firestore snooze record is written BEFORE the Gmail label is applied and rolled back (`deleteSnoozedEmail`) on failure — so an email can never leave the inbox without a tracking record (previously it could vanish permanently). Archive / star / unstar / move roll back local state and surface errors on failure instead of failing silently.
+
+**Rendering:** there is ONE live renderer — `ProfessionalEmailRenderer` (used by `ThreadPreview`, `DraftCard`, `VoiceModeInterface`). The iframe decision is `shouldUseIframe` inside it. The old `isRichHtmlContent` heuristic and the `EmailRenderer`, `SimpleEmailRenderer`, and entire `lib/email-renderer/*` tree were DELETED as dead code. Quote detection now requires a real attribution (`On … wrote:`), a forward/original-message separator, a `>` quote, or an Outlook `From:` + `Sent:/Date:` cluster — a lone `To:`/`Subject:` line is NOT treated as a quote (that bug hid the rest of the message). HTML quoting prefers the `.gmail_quote` container and otherwise takes only top-level `<blockquote>`s (no nested duplication). `DraftCard` won't send a quote twice when the body already contains an inline quote.
+
+**Voice:** read-aloud stops on navigation / voice-mode switch / starting a recording (`stopAllTTS`), and strips quoted chains + signatures via `stripQuotedAndSignature` (`voice-agent.ts`) so it reads only the sender's fresh message. The voice agent proactively offers the next email after send/archive/snooze.
+
+---
+
 ## Project Overview
 
 FloMail is a voice-first, AI-powered email assistant built as a Next.js PWA that integrates with Gmail. The core philosophy is "flow" - enabling users to seamlessly chat with emails, draft responses, and manage their inbox through natural conversation with minimal friction.
