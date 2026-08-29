@@ -73,6 +73,10 @@ export function FloMailApp() {
     return params.get('thread') ? 'chat' : 'inbox';
   });
   const [selectedThread, setSelectedThread] = useState<EmailThread | null>(null);
+  // Always-current ref to the selected thread, so async refreshes can tell
+  // whether the user is still viewing the thread they acted on.
+  const selectedThreadRef = useRef<EmailThread | null>(null);
+  selectedThreadRef.current = selectedThread;
   const [currentDraft, setCurrentDraft] = useState<EmailDraft | null>(null);
   const [isVoiceMode, setIsVoiceMode] = useState(false);
   const [isComposeMode, setIsComposeMode] = useState(false);
@@ -676,8 +680,11 @@ export function FloMailApp() {
         // Fetch the updated thread with the new sent message
         const updatedThread = await fetchThread(token, selectedThread.id);
         if (updatedThread) {
-          // Update the selected thread to show the sent message
-          setSelectedThread(updatedThread);
+          // Only replace the visible thread if the user is STILL viewing it --
+          // otherwise a slow refresh would clobber a thread they just opened.
+          if (selectedThreadRef.current?.id === updatedThread.id) {
+            setSelectedThread(updatedThread);
+          }
           // Also update the thread in the threads lists
           setAllThreads(prev => prev.map((t: EmailThread) => 
             t.id === updatedThread.id ? updatedThread : t
@@ -842,15 +849,17 @@ export function FloMailApp() {
         }
       }
 
-      // BACKGROUND: Actually archive (fire-and-forget with error notification)
+      // BACKGROUND: Actually archive. On failure, restore the list so the UI
+      // never shows an email as archived when it isn't.
       archiveThread(token, threadToArchive.id).catch(err => {
         console.error('Archive failed:', err);
-        setErrorToast('Failed to archive. The email may still be in your inbox.');
+        setErrorToast('Could not archive that email. It is still in your inbox.');
+        triggerRefresh();
       });
     } catch (err) {
       console.error('Failed to archive:', err);
     }
-  }, [selectedThread, getAccessToken, currentMailFolder, folderThreads, allThreads, getCachedThread]);
+  }, [selectedThread, getAccessToken, currentMailFolder, folderThreads, allThreads, getCachedThread, triggerRefresh]);
 
   // Handler for top bar archive button - uses registered handler from ChatInterface for notification
   const handleTopBarArchive = useCallback(() => {
@@ -874,6 +883,7 @@ export function FloMailApp() {
       triggerRefresh();
     } catch (err) {
       console.error('Failed to move to inbox:', err);
+      setErrorToast('Could not move that email to the inbox. Please try again.');
     }
   }, [selectedThread, getAccessToken, triggerRefresh]);
 
@@ -888,6 +898,7 @@ export function FloMailApp() {
       await starThread(token, selectedThread.id);
     } catch (err) {
       console.error('Failed to star:', err);
+      setErrorToast('Could not star that email. Please try again.');
     }
   }, [selectedThread, getAccessToken]);
 
@@ -902,6 +913,7 @@ export function FloMailApp() {
       await unstarThread(token, selectedThread.id);
     } catch (err) {
       console.error('Failed to unstar:', err);
+      setErrorToast('Could not remove the star. Please try again.');
     }
   }, [selectedThread, getAccessToken]);
 
@@ -1175,10 +1187,13 @@ export function FloMailApp() {
     setFolderThreads(prev => prev.filter(t => t.id !== threadToSnooze.id));
     await handleNextEmail();
 
-    // BACKGROUND: API call and Firestore save
+    // BACKGROUND: persist the snooze record FIRST, then apply the Gmail label.
+    // Ordering matters: the auto-unsnooze poller reads the Firestore record, so
+    // the record must exist before the email leaves the inbox -- otherwise a
+    // failure between the two steps would make the email vanish with no way back.
     try {
       const token = await getAccessToken();
-      if (!token) return;
+      if (!token) throw new Error('Not authenticated');
 
       const lastMessage = threadToSnooze.messages[threadToSnooze.messages.length - 1];
       const emailInfo = {
@@ -1187,6 +1202,14 @@ export function FloMailApp() {
         senderName: lastMessage?.from?.name || lastMessage?.from?.email || 'Unknown',
       };
 
+      const { calculateSnoozeUntil, saveSnoozedEmail, deleteSnoozedEmail } =
+        await import('@/lib/snooze-persistence');
+      const snoozeUntil = calculateSnoozeUntil(option, customDate);
+
+      // 1) Write the tracking record first.
+      await saveSnoozedEmail(user.uid, threadToSnooze.id, snoozeUntil, emailInfo);
+
+      // 2) Then apply the Gmail label (this is what removes it from the inbox).
       const response = await fetch('/api/snooze', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1199,16 +1222,18 @@ export function FloMailApp() {
         }),
       });
 
-      if (!response.ok) throw new Error('Failed to snooze');
-
-      const data = await response.json();
-      const { saveSnoozedEmail } = await import('@/lib/snooze-persistence');
-      await saveSnoozedEmail(user.uid, threadToSnooze.id, new Date(data.snoozeUntil), emailInfo);
+      if (!response.ok) {
+        // Roll back the record so we never leave an orphaned snooze.
+        await deleteSnoozedEmail(user.uid, threadToSnooze.id).catch(() => {});
+        throw new Error('Failed to apply snooze label');
+      }
     } catch (err) {
       console.error('Snooze failed:', err);
-      setErrorToast('Failed to snooze. The email may still be in your inbox.');
+      // The email is still in the inbox server-side -- restore the view to match.
+      triggerRefresh();
+      setErrorToast('Could not snooze that email. It is still in your inbox.');
     }
-  }, [selectedThread, user, getAccessToken, handleNextEmail]);
+  }, [selectedThread, user, getAccessToken, handleNextEmail, triggerRefresh]);
 
   // Handler for snooze from chat AI - takes a Date directly
   const handleSnoozeFromChat = useCallback(async (snoozeUntil: Date) => {
@@ -1223,7 +1248,8 @@ export function FloMailApp() {
     setFolderThreads(prev => prev.filter(t => t.id !== threadToSnooze.id));
     await handleNextEmail();
 
-    // BACKGROUND: API call and Firestore save
+    // BACKGROUND: persist the snooze record FIRST, then apply the Gmail label
+    // (see handleSnooze for why the ordering matters).
     try {
       const token = await getAccessToken();
       if (!token) throw new Error('Not authenticated');
@@ -1235,6 +1261,12 @@ export function FloMailApp() {
         senderName: lastMessage?.from?.name || lastMessage?.from?.email || 'Unknown',
       };
 
+      const { saveSnoozedEmail, deleteSnoozedEmail } = await import('@/lib/snooze-persistence');
+
+      // 1) Write the tracking record first.
+      await saveSnoozedEmail(user.uid, threadToSnooze.id, snoozeUntil, emailInfo);
+
+      // 2) Then apply the Gmail label.
       const response = await fetch('/api/snooze', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1247,15 +1279,16 @@ export function FloMailApp() {
         }),
       });
 
-      if (!response.ok) throw new Error('Failed to snooze');
-
-      const { saveSnoozedEmail } = await import('@/lib/snooze-persistence');
-      await saveSnoozedEmail(user.uid, threadToSnooze.id, snoozeUntil, emailInfo);
+      if (!response.ok) {
+        await deleteSnoozedEmail(user.uid, threadToSnooze.id).catch(() => {});
+        throw new Error('Failed to apply snooze label');
+      }
     } catch (err) {
       console.error('Snooze from chat failed:', err);
-      setErrorToast('Failed to snooze. The email may still be in your inbox.');
+      triggerRefresh();
+      setErrorToast('Could not snooze that email. It is still in your inbox.');
     }
-  }, [selectedThread, user, getAccessToken, handleNextEmail]);
+  }, [selectedThread, user, getAccessToken, handleNextEmail, triggerRefresh]);
 
   // Loading state
   if (loading) {

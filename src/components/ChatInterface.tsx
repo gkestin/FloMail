@@ -311,8 +311,12 @@ export function ChatInterface({
     timeoutId: NodeJS.Timeout;
     timestamp: number;
     confirmMessageId: string; // ID of the "Sending to..." message to update
+    accessToken?: string | null; // token captured for the sendBeacon unload path
   } | null>(null);
   const pendingSendRef = useRef<typeof pendingSend>(null);
+  // Always-current ref to onSendEmail so effects don't fire on its identity change.
+  const onSendEmailRef = useRef(onSendEmail);
+  onSendEmailRef.current = onSendEmail;
   const [undoCountdown, setUndoCountdown] = useState(5);
   
   // Track if message region is fully expanded (for mobile action buttons)
@@ -1800,59 +1804,45 @@ export function ChatInterface({
   const handleUndoSend = useCallback(async () => {
     if (!pendingSend) return;
 
-    // Clear the timeout
+    // Cancel the delayed send. The Gmail draft was NEVER deleted (it is only
+    // removed atomically by drafts.send at commit time), so there is nothing to
+    // recreate here -- the draft is still safe in Gmail. We simply reopen it.
     clearTimeout(pendingSend.timeoutId);
+    const restoredDraft = pendingSendRef.current?.draft || pendingSend.draft;
 
-    // Restore the draft (re-save to Gmail to recreate it)
-    let restoredDraft = pendingSend.draft;
-    if (onSaveDraft) {
-      try {
-        restoredDraft = await onSaveDraft(pendingSend.draft);
-      } catch (error) {
-        console.warn('[handleUndoSend] Failed to re-save draft to Gmail:', error);
-      }
-    }
+    // Clear pending state FIRST so nothing can commit after undo.
+    pendingSendRef.current = null;
+    setPendingSend(null);
+    setIsSending(false);
 
     setCurrentDraft(restoredDraft);
 
-    // Un-mark ONLY the specific draft being undone (compare draft objects)
-    // AND remove the confirmation message
+    // Un-mark ONLY the specific draft being undone and remove the "Sending..." message.
     setMessages(prev => prev
-      .filter(m => m.id !== pendingSend.confirmMessageId) // Remove "Sending to..." message
+      .filter(m => m.id !== pendingSend.confirmMessageId)
       .map(m =>
-        // Only reset the specific draft being undone
         m.draft && m.draftSent && m.draft === pendingSend.draft
           ? { ...m, draftSent: false, draft: restoredDraft }
           : m
       )
     );
-
-    // Clear pending send state
-    setPendingSend(null);
-    setIsSending(false);
-  }, [pendingSend, onSaveDraft]);
+  }, [pendingSend]);
   
   const handleSendDraft = async (updatedDraft: EmailDraft) => {
     if (!updatedDraft || !onSendEmail) return;
 
-    setIsSending(true);
+    // Re-entry guard: never allow a second pending send to clobber the first.
+    if (pendingSendRef.current) return;
+
     setCurrentDraft(null);
 
-    // Delete the Gmail draft immediately so it doesn't persist.
-    // We keep the draft data locally for undo capability.
-    const draftToSend = { ...updatedDraft };
-    if (draftToSend.gmailDraftId && onDeleteDraft) {
-      try {
-        await onDeleteDraft(draftToSend.gmailDraftId);
-        console.log('[handleSendDraft] Deleted Gmail draft:', draftToSend.gmailDraftId);
-      } catch (error) {
-        console.warn('[handleSendDraft] Failed to delete Gmail draft:', error);
-      }
-    }
-    // Clear gmailDraftId so sendEmail uses messages/send (draft is already deleted)
-    const finalDraft = { ...draftToSend, gmailDraftId: undefined };
+    // IMPORTANT (reliability): do NOT delete the Gmail draft here. Keeping the
+    // draft means the email can never be lost -- if the tab closes mid-window the
+    // worst case is the message stays saved as a draft. At commit time we send
+    // via drafts.send (with the id), which atomically sends AND deletes it.
+    const finalDraft: EmailDraft = { ...updatedDraft };
 
-    // Mark the draft as sent immediately with a confirmMessageId
+    // Optimistically show the "sent" state with an Undo affordance.
     const confirmMessageId = `sending-${Date.now()}`;
     setMessages(prev => prev.map(m => {
       if (m.draft && !m.draftCancelled && !m.draftSaved && !m.draftSent && !m.isStreaming) {
@@ -1861,73 +1851,113 @@ export function ChatInterface({
       return m;
     }));
 
-    // Immediately set isSending to false so UI updates to show sent state
-    setIsSending(false);
-
-    // Set up delayed actual send (5 seconds) - during this time undo is available
-    const UNDO_DELAY = 5000;
-    const timeoutId = setTimeout(async () => {
-      // IMPORTANT: Clear pending state BEFORE executing send to prevent double-send
+    const commit = async () => {
+      const p = pendingSendRef.current;
+      // Clear pending state BEFORE sending to prevent any double-send.
       setPendingSend(null);
       pendingSendRef.current = null;
-
-      // Actually send the email
+      const draftToCommit = p?.draft || finalDraft;
       try {
-        await onSendEmail(finalDraft);
+        await onSendEmail(draftToCommit);
       } catch (error) {
         console.error('Send error:', error);
-        // Mark the draft as failed to send
         setMessages(prev => prev.map(m =>
           m.id === confirmMessageId && m.draft
             ? { ...m, draftSent: false, draftSendFailed: true }
             : m
         ));
-        // Add an error message
-        const errorMessage: UIMessage = {
+        setMessages(prev => [...prev, {
           id: Date.now().toString(),
           role: 'assistant',
           content: '⚠️ Failed to send email. Please try again.',
           timestamp: new Date(),
           isSystemMessage: true,
-        };
-        setMessages(prev => [...prev, errorMessage]);
+        } as UIMessage]);
       }
-    }, UNDO_DELAY);
+    };
 
-    setPendingSend({
+    // Arm the delayed send FIRST (synchronously) so the pending record always
+    // exists before any await -- closing the tab now is always recoverable.
+    const UNDO_DELAY = 5000;
+    const timeoutId = setTimeout(commit, UNDO_DELAY);
+    const pending = {
       draft: finalDraft,
       timeoutId,
       timestamp: Date.now(),
       confirmMessageId,
-    });
+      accessToken: null as string | null,
+    };
+    pendingSendRef.current = pending;
+    setPendingSend(pending);
+    setIsSending(false);
+
+    // Background: grab a token for the sendBeacon unload path (best effort).
+    getAccessToken().then(tok => {
+      if (pendingSendRef.current?.confirmMessageId === confirmMessageId) {
+        pendingSendRef.current = { ...pendingSendRef.current, accessToken: tok };
+      }
+    }).catch(() => {});
+
+    // Background: persist the draft in Gmail so both the unload beacon
+    // (drafts.send by id) and the normal commit are bulletproof and carry
+    // any attachments. If it was already saved this is skipped.
+    if (!finalDraft.gmailDraftId && onSaveDraft) {
+      onSaveDraft(finalDraft).then(saved => {
+        if (saved?.gmailDraftId && pendingSendRef.current?.confirmMessageId === confirmMessageId) {
+          pendingSendRef.current = {
+            ...pendingSendRef.current,
+            draft: { ...pendingSendRef.current.draft, gmailDraftId: saved.gmailDraftId },
+          };
+        }
+      }).catch(err => console.warn('[handleSendDraft] Background draft save failed:', err));
+    }
   };
   
   // Handle navigation away - complete any pending send immediately
   useEffect(() => {
     const handleBeforeUnload = () => {
-      if (pendingSendRef.current && onSendEmail) {
-        // Clear the timeout and send immediately
-        clearTimeout(pendingSendRef.current.timeoutId);
-        // Try to send - browser may not complete async operation
-        onSendEmail(pendingSendRef.current.draft).catch(console.error);
+      const p = pendingSendRef.current;
+      if (!p) return;
+      clearTimeout(p.timeoutId);
+      pendingSendRef.current = null;
+      // Reliable unload send: sendBeacon survives tab close where fetch does not.
+      // The draft is still in Gmail, so even if this fails the email is preserved.
+      const draftId = p.draft.gmailDraftId;
+      if (draftId && p.accessToken && typeof navigator !== 'undefined' && navigator.sendBeacon) {
+        try {
+          const blob = new Blob(
+            [JSON.stringify({ accessToken: p.accessToken, draftId })],
+            { type: 'application/json' }
+          );
+          navigator.sendBeacon('/api/gmail/send', blob);
+          return;
+        } catch {
+          // fall through to best-effort fetch
+        }
       }
+      // Fallback (draft not yet persisted): best-effort keepalive send.
+      if (onSendEmailRef.current) onSendEmailRef.current(p.draft).catch(() => {});
     };
 
     window.addEventListener('beforeunload', handleBeforeUnload);
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
-  }, [onSendEmail]);
+  }, []);
 
   // Also complete pending send when thread changes (navigating to different email)
   useEffect(() => {
     return () => {
-      // Cleanup: if there's a pending send when thread changes, send it immediately
-      if (pendingSendRef.current && onSendEmail) {
-        clearTimeout(pendingSendRef.current.timeoutId);
-        onSendEmail(pendingSendRef.current.draft).catch(console.error);
+      // On real thread navigation (or unmount), commit any pending send now.
+      // Keyed on thread id only + read the callback via ref, so a background
+      // thread refresh (which changes onSendEmail identity) can't trigger an
+      // early send while the Undo countdown is still running.
+      const p = pendingSendRef.current;
+      if (p && onSendEmailRef.current) {
+        clearTimeout(p.timeoutId);
+        onSendEmailRef.current(p.draft).catch(console.error);
         pendingSendRef.current = null;
       }
     };
-  }, [thread?.id, onSendEmail]);
+  }, [thread?.id]);
 
   const handleSaveDraft = async (updatedDraft: EmailDraft) => {
     if (!updatedDraft || !onSaveDraft) return;
