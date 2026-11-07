@@ -5,6 +5,7 @@ import { useState, useCallback, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useAuth } from '@/contexts/AuthContext';
 import { LoginScreen } from './LoginScreen';
+import { ReconnectBanner } from './ReconnectBanner';
 import { InboxList, MailFolder } from './InboxList';
 import { ChatInterface } from './ChatInterface';
 import { EmailThread, EmailDraft, AIProvider, AIDraftingPreferences, DraftTone, DraftLength, SignOffStyle } from '@/types';
@@ -65,7 +66,7 @@ const FOLDER_LABELS: Record<MailFolder, string> = {
 };
 
 export function FloMailApp() {
-  const { user, loading, signOut, getAccessToken } = useAuth();
+  const { user, loading, signOut, getAccessToken, gmailAuthStatus } = useAuth();
   
   const [currentView, setCurrentView] = useState<View>(() => {
     if (typeof window === 'undefined') return 'inbox';
@@ -1945,8 +1946,11 @@ export function FloMailApp() {
         )}
       </AnimatePresence>
 
+      {/* Gmail re-auth banner (7-day token expiry) — takes the safe-area inset when shown */}
+      <ReconnectBanner />
+
       {/* Top bar */}
-      <div className="flex items-center justify-between px-3 pb-2.5 safe-top" style={{ background: 'var(--bg-sidebar)', borderBottom: '1px solid var(--border-subtle)' }}>
+      <div className={`flex items-center justify-between px-3 pb-2.5 ${gmailAuthStatus === 'reauth_required' ? 'pt-2' : 'safe-top'}`} style={{ background: 'var(--bg-sidebar)', borderBottom: '1px solid var(--border-subtle)' }}>
         <div className="@container flex-1 min-w-0 flex items-center gap-1">
           {/* FloMail logo - always visible, always clickable to go to inbox */}
           <button
