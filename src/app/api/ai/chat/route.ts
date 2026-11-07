@@ -3,8 +3,16 @@ import { agentChat, OPENAI_MODELS } from '@/lib/openai';
 import { agentChatClaude, CLAUDE_MODELS } from '@/lib/anthropic';
 import { EmailThread } from '@/types';
 import { ToolCall } from '@/lib/agent-tools';
+import { requireUser, errorResponse } from '@/lib/server/auth';
 
 export async function POST(request: NextRequest) {
+  // Auth first: this route spends LLM tokens.
+  try {
+    await requireUser(request);
+  } catch (e) {
+    return errorResponse(e);
+  }
+
   try {
     const body = await request.json();
     const { 
@@ -69,10 +77,10 @@ export async function POST(request: NextRequest) {
     }
 
     return NextResponse.json(result);
-  } catch (error: any) {
+  } catch (error) {
     console.error('[FloMail] AI agent error:', error);
     return NextResponse.json(
-      { error: error.message || 'Failed to process request' },
+      { error: error instanceof Error ? error.message : 'Failed to process request' },
       { status: 500 }
     );
   }

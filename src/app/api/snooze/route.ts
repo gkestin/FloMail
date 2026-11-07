@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { requireUser, errorResponse } from '@/lib/server/auth';
 import { snoozeThread, unsnoozeThread } from '@/lib/gmail';
 import { calculateSnoozeUntil, SnoozeOption } from '@/lib/snooze-server';
 
@@ -19,6 +20,13 @@ import { calculateSnoozeUntil, SnoozeOption } from '@/lib/snooze-server';
  * - customDate?: string (ISO date for custom snooze)
  */
 export async function POST(request: NextRequest) {
+  // Auth first: modifies the user's mailbox labels.
+  try {
+    await requireUser(request);
+  } catch (e) {
+    return errorResponse(e);
+  }
+
   try {
     const body = await request.json();
     const { action, threadId, accessToken, snoozeOption, customDate } = body;
@@ -66,10 +74,10 @@ export async function POST(request: NextRequest) {
           { status: 400 }
         );
     }
-  } catch (error: any) {
+  } catch (error) {
     console.error('[Snooze API] Error:', error);
     return NextResponse.json(
-      { error: error.message || 'Failed to process snooze action' },
+      { error: error instanceof Error ? error.message : 'Failed to process snooze action' },
       { status: 500 }
     );
   }

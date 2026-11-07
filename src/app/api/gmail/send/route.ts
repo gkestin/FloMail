@@ -1,33 +1,47 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { requireUserFromHeaderOrBody, errorResponse, HttpError } from '@/lib/server/auth';
 
 const GMAIL_API_BASE = 'https://gmail.googleapis.com/gmail/v1/users/me';
 
 /**
  * POST /api/gmail/send
  *
- * Reliable send endpoint that accepts the access token IN THE REQUEST BODY,
- * so it can be invoked from navigator.sendBeacon() during `beforeunload`
+ * Reliable send endpoint that accepts the Gmail access token IN THE REQUEST
+ * BODY, so it can be invoked from navigator.sendBeacon() during `beforeunload`
  * (sendBeacon cannot set an Authorization header, and normal fetch() is
  * aborted by the browser on unload).
  *
+ * Auth: Firebase ID token, either `Authorization: Bearer <idToken>` or, for the
+ * beacon path, `idToken` in the JSON body (see authedBeacon in src/lib/api-client.ts).
+ *
  * Body (one of):
- *   { accessToken, draftId }        -> drafts.send (atomically sends + deletes the draft)
- *   { accessToken, raw, threadId? } -> messages.send with a prebuilt RFC822 (base64url)
+ *   { accessToken, draftId, idToken? }        -> drafts.send (atomically sends + deletes the draft)
+ *   { accessToken, raw, threadId?, idToken? } -> messages.send with a prebuilt RFC822 (base64url)
  *
  * drafts.send is idempotent-friendly here: a 404 (draft already sent/deleted)
  * is treated as success so a duplicate unload beacon can't surface an error.
  */
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json().catch(() => ({}));
-    const { accessToken, draftId, raw, threadId } = body || {};
+    const body = (await request.json().catch(() => ({}))) as {
+      accessToken?: unknown;
+      draftId?: unknown;
+      raw?: unknown;
+      threadId?: unknown;
+      idToken?: unknown;
+    };
 
-    if (!accessToken) {
-      return NextResponse.json({ error: 'Missing accessToken' }, { status: 401 });
-    }
+    await requireUserFromHeaderOrBody(request, body);
+
+    const accessToken = typeof body.accessToken === 'string' ? body.accessToken : '';
+    const draftId = typeof body.draftId === 'string' ? body.draftId : '';
+    const raw = typeof body.raw === 'string' ? body.raw : '';
+    const threadId = typeof body.threadId === 'string' ? body.threadId : undefined;
+
+    if (!accessToken) throw new HttpError(401, 'Missing accessToken');
 
     if (draftId) {
-      const resp = await fetch(`${GMAIL_API_BASE}/drafts/${draftId}/send`, {
+      const resp = await fetch(`${GMAIL_API_BASE}/drafts/${encodeURIComponent(draftId)}/send`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({}),
@@ -61,11 +75,8 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: true, via: 'raw' });
     }
 
-    return NextResponse.json({ error: 'Missing draftId or raw' }, { status: 400 });
+    throw new HttpError(400, 'Missing draftId or raw');
   } catch (error) {
-    return NextResponse.json(
-      { error: error instanceof Error ? error.message : 'Unknown error' },
-      { status: 500 }
-    );
+    return errorResponse(error);
   }
 }

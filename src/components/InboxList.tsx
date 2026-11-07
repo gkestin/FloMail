@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { EmailThread } from '@/types';
 import { useAuth } from '@/contexts/AuthContext';
+import { authedFetch } from '@/lib/api-client';
 import { fetchInbox, archiveThread, markAsRead, listGmailDrafts, GmailDraftInfo, getThreadsWithDrafts, fetchThread, moveToInbox, getSnoozedThreads, SNOOZE_LABEL_NAME, UNSNOOZED_LABEL_NAME, clearUnsnoozedLabel, hasSnoozedLabel, hasUnsnoozedLabel } from '@/lib/gmail';
 import { getSnoozedEmails, SnoozedEmail, formatSnoozeTime, SnoozeOption, getRecentlyUnsnoozed, RecentlyUnsnoozedEmail } from '@/lib/snooze-persistence';
 import { SnoozePicker } from './SnoozePicker';
@@ -807,7 +808,7 @@ export function InboxList({ onSelectThread, selectedThreadId, defaultFolder = 'i
       };
 
       // Call the snooze API (handles Gmail labels)
-      const response = await fetch('/api/snooze', {
+      const response = await authedFetch('/api/snooze', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

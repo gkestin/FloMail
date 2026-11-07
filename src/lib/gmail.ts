@@ -663,13 +663,13 @@ export async function sendEmail(accessToken: string, draft: EmailDraft): Promise
       console.warn('[sendEmail] Draft ID looks like a message ID, skipping draft send and using regular send');
       // Skip the draft send attempt and go directly to regular send
     } else {
-      const response = await fetch('/api/gmail/send-draft', {
+      // Our own route: Firebase ID token in the header (authedFetch), Gmail token in the body.
+      // Lazy import keeps this module free of client-auth code for the server routes that import it.
+      const { authedFetch } = await import('./api-client');
+      const response = await authedFetch('/api/gmail/send-draft', {
         method: 'POST',
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ draftId: draftIdToCleanup }),
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ draftId: draftIdToCleanup, accessToken }),
       });
 
       if (response.ok) {

@@ -2,7 +2,8 @@
 
 import React, { useState } from 'react';
 import { Mail, ExternalLink, Loader2, Check, AlertCircle } from 'lucide-react';
-import { getListUnsubscribeAction, ListUnsubscribeAction } from '@/lib/gmail';
+import { getListUnsubscribeAction } from '@/lib/gmail';
+import { authedFetch } from '@/lib/api-client';
 
 interface UnsubscribeButtonProps {
   listUnsubscribe?: string;
@@ -42,7 +43,7 @@ export function UnsubscribeButton({
       switch (action.type) {
         case 'post':
           // RFC 8058 one-click unsubscribe via POST
-          const response = await fetch('/api/unsubscribe', {
+          const response = await authedFetch('/api/unsubscribe', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ url: action.url, body: action.body }),
