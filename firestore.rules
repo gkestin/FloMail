@@ -29,6 +29,37 @@ service cloud.firestore {
       match /settings/{document=**} {
         allow read, write: if request.auth != null && request.auth.uid == userId;
       }
+
+      // v2 agent sessions: the server (admin SDK) writes; the client reads the
+      // session and subscribes to its event stream. Client may patch `draft`
+      // and `focus` only (done through the API in practice).
+      match /agentSessions/{sessionId} {
+        allow read: if request.auth != null && request.auth.uid == userId;
+        allow write: if false;
+        match /events/{eventId} {
+          allow read: if request.auth != null && request.auth.uid == userId;
+          allow write: if false;
+        }
+      }
+
+      // v2 inbox intelligence (server-written, client-readable)
+      match /inboxBrief/{docId} {
+        allow read: if request.auth != null && request.auth.uid == userId;
+        allow write: if false;
+      }
+      match /contacts/{contactId} {
+        allow read: if request.auth != null && request.auth.uid == userId;
+        allow write: if false;
+      }
+      match /events/{eventId} {
+        allow read: if request.auth != null && request.auth.uid == userId;
+        allow write: if false;
+      }
+    }
+
+    // One-time OAuth handoff codes for the native app (server-only)
+    match /authHandoffs/{code} {
+      allow read, write: if false;
     }
 
     // Deny all other access by default
