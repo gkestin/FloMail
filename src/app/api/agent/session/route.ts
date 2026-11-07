@@ -8,8 +8,8 @@
  */
 import type { NextRequest } from 'next/server';
 import { parseDraftPatch, parseFocusPatch, parseMode, readJson, requireSessionId } from '@/lib/agent/http';
+import { mergeFocus } from '@/lib/agent/loop';
 import { defaultFocus, getSession, newSession, replaceSessionFields, saveSession } from '@/lib/agent/session';
-import type { SessionFocus } from '@/lib/agent/types';
 import { errorResponse, requireUser } from '@/lib/server/auth';
 
 export const runtime = 'nodejs';
@@ -24,13 +24,6 @@ export async function GET(req: NextRequest): Promise<Response> {
   } catch (e) {
     return errorResponse(e);
   }
-}
-
-function mergeFocus(current: SessionFocus, patch: Partial<SessionFocus>): SessionFocus {
-  const next: SessionFocus = { ...current, ...patch };
-  if (next.threadId && next.queue.length) next.index = next.queue.indexOf(next.threadId);
-  if (!next.threadId) next.index = -1;
-  return next;
 }
 
 export async function PATCH(req: NextRequest): Promise<Response> {

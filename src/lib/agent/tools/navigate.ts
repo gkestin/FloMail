@@ -49,7 +49,8 @@ function continueHint(ctx: AgentContext): string {
 
 async function goToInbox(ctx: AgentContext): Promise<ToolResult> {
   const folder = ctx.session.focus.folder;
-  setFocus(ctx, { ...ctx.session.focus, threadId: undefined, index: -1 });
+  // Exits triage: drop the priority queue so the client's folder list can take over again.
+  setFocus(ctx, { ...ctx.session.focus, threadId: undefined, index: -1, queue: [], queueSource: 'folder' });
   ctx.emit({ type: 'navigate', target: { kind: 'inbox', folder } });
   ctx.log({ kind: 'navigate', label: 'Went back to the inbox' });
   return ok('Back at the inbox list. Ask how you can help.', ctx.mode === 'text');

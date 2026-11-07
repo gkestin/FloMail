@@ -1,19 +1,21 @@
 /**
  * Loads the per-user context the prompt needs: drafting preferences
- * (users/{uid}/settings/preferences), the style profile and contact notes.
- *
- * The style profile and contacts are written by another workstream; they are
- * read DEFENSIVELY (any shape, any failure → ignored).
+ * (users/{uid}/settings/preferences), the learned style profile
+ * (lib/intelligence/style-profile) and contact notes for the focus thread's
+ * participants (lib/intelligence/contacts). Every loader is isolated: a
+ * failure logs a warning and the prompt simply omits that section.
  */
 import 'server-only';
 import type { AIDraftingPreferences, EmailThread } from '@/types';
 import { adminDb } from '@/lib/server/firebase-admin';
-import type { ContactNote } from './prompt';
+import { contactNotesToPrompt, touchContactFromThread } from '@/lib/intelligence/contacts';
+import { getStylePromptText } from '@/lib/intelligence/style-profile';
 
 export interface UserContext {
   draftingPreferences?: AIDraftingPreferences;
   styleProfileText?: string;
-  contactNotes?: ContactNote[];
+  /** "Known contacts:\n- …" block from contactNotesToPrompt, or undefined when nothing is known. */
+  contactNotesText?: string;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -36,30 +38,19 @@ async function loadPreferences(uid: string): Promise<AIDraftingPreferences | und
 }
 
 async function loadStyleProfile(uid: string): Promise<string | undefined> {
-  const snap = await adminDb().doc(`users/${uid}/settings/styleProfile`).get();
-  const text = snap.get('promptText');
-  return typeof text === 'string' && text.trim() ? text : undefined;
+  const text = await getStylePromptText(uid);
+  return text.trim() ? text : undefined;
 }
 
-async function loadContactNotes(uid: string, emails: string[]): Promise<ContactNote[]> {
-  const unique = Array.from(new Set(emails.map((e) => e.toLowerCase()).filter(Boolean))).slice(0, 8);
-  if (!unique.length) return [];
-  const refs = unique.map((e) => adminDb().doc(`users/${uid}/contacts/${e}`));
-  const snaps = await adminDb().getAll(...refs);
-  const notes: ContactNote[] = [];
-  snaps.forEach((snap, i) => {
-    if (!snap.exists) return;
-    const data = asRecord(snap.data()) || {};
-    const text = typeof data.notes === 'string' ? data.notes : typeof data.summary === 'string' ? data.summary : '';
-    if (!text.trim()) return;
-    notes.push({ email: unique[i], name: typeof data.name === 'string' ? data.name : undefined, notes: text });
-  });
-  return notes;
+async function loadContactNotes(uid: string, emails: string[]): Promise<string | undefined> {
+  if (!emails.length) return undefined;
+  const text = await contactNotesToPrompt(uid, emails);
+  return text.trim() ? text : undefined;
 }
 
 function participantEmails(thread: EmailThread | null, userEmail: string): string[] {
   if (!thread) return [];
-  return thread.participants.map((p) => p.email).filter((e) => e.toLowerCase() !== userEmail.toLowerCase());
+  return thread.participants.map((p) => p.email).filter((e) => e && e.toLowerCase() !== userEmail.toLowerCase());
 }
 
 async function safe<T>(label: string, p: Promise<T>): Promise<T | undefined> {
@@ -72,10 +63,21 @@ async function safe<T>(label: string, p: Promise<T>): Promise<T | undefined> {
 }
 
 export async function loadUserContext(uid: string, userEmail: string, thread: EmailThread | null): Promise<UserContext> {
-  const [draftingPreferences, styleProfileText, contactNotes] = await Promise.all([
+  const [draftingPreferences, styleProfileText, contactNotesText] = await Promise.all([
     safe('preferences', loadPreferences(uid)),
     safe('styleProfile', loadStyleProfile(uid)),
     safe('contacts', loadContactNotes(uid, participantEmails(thread, userEmail))),
   ]);
-  return { draftingPreferences, styleProfileText, contactNotes };
+  return { draftingPreferences, styleProfileText, contactNotesText };
+}
+
+/**
+ * Fire-and-forget: bump interaction stats for everyone on the focus thread so
+ * "who is this?" has an answer next time. Never throws, never awaited by the turn.
+ */
+export function touchFocusThreadContacts(uid: string, thread: EmailThread | null, userEmail: string): void {
+  if (!thread) return;
+  touchContactFromThread(uid, thread, userEmail).catch((e) => {
+    console.warn('[agent/context] contact touch failed', e instanceof Error ? e.message : e);
+  });
 }

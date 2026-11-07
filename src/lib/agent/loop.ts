@@ -11,7 +11,7 @@ import 'server-only';
 import type { EmailDraft, EmailThread } from '@/types';
 import { fetchThread } from '@/lib/gmail';
 import { getAccessTokenForUser } from '@/lib/server/google-tokens';
-import { loadUserContext } from './context';
+import { loadUserContext, touchFocusThreadContacts } from './context';
 import type { EventSink } from './events';
 import { resolveModel } from './models';
 import { buildSystemPrompt } from './prompt';
@@ -59,18 +59,31 @@ interface LiveContext {
   consumedContext: string[];
 }
 
+/**
+ * Merge a client focus patch into the session focus (used here and by PATCH /api/agent/session).
+ * A triage (priority) queue is server-owned: the client's folder-ordered list must not
+ * replace it. Only an explicit priority patch, or go_to_inbox (which resets queueSource
+ * to 'folder' server-side), leaves triage. threadId/folder still apply and index is
+ * recomputed against the kept queue.
+ */
+export function mergeFocus(current: SessionFocus, patch: Partial<SessionFocus>): SessionFocus {
+  const keepPriorityQueue = current.queueSource === 'priority' && patch.queueSource !== 'priority';
+  const effective: Partial<SessionFocus> = { ...patch };
+  if (keepPriorityQueue) {
+    delete effective.queue;
+    delete effective.queueSource;
+  }
+  const next: SessionFocus = { ...current, ...effective };
+  if (!Array.isArray(next.queue)) next.queue = current.queue;
+  if (next.threadId && next.queue.length) next.index = next.queue.indexOf(next.threadId);
+  else if (!next.threadId) next.index = -1;
+  return next;
+}
+
 function applyFocusPatch(session: AgentSession, patch: Partial<SessionFocus> | undefined, dirty: Set<keyof AgentSession>): void {
   if (!patch) return;
   dirty.add('focus');
-  const next: SessionFocus = { ...session.focus, ...patch };
-  if (!Array.isArray(next.queue)) next.queue = session.focus.queue;
-  if (next.threadId && next.queue.length) {
-    const idx = next.queue.indexOf(next.threadId);
-    next.index = idx;
-  } else if (!next.threadId) {
-    next.index = -1;
-  }
-  session.focus = next;
+  session.focus = mergeFocus(session.focus, patch);
 }
 
 function applyDraftPatch(session: AgentSession, patch: EmailDraft | null | undefined, dirty: Set<keyof AgentSession>): void {
@@ -205,7 +218,7 @@ async function buildPrompt(ctx: AgentContext, mode: AgentMode, tz: string | unde
     folder: ctx.session.focus.folder,
     session: ctx.session,
     styleProfileText: user.styleProfileText,
-    contactNotes: user.contactNotes,
+    contactNotesText: user.contactNotesText,
   });
 }
 
@@ -262,6 +275,8 @@ export async function runTurn(params: RunTurnParams): Promise<TurnResult> {
     let spokenText = '';
     try {
       const system = await buildPrompt(ctx, params.mode, params.tz);
+      // Contact memory accrues passively: fire-and-forget, errors swallowed (cached thread, no extra Gmail call).
+      touchFocusThreadContacts(ctx.uid, await ctx.getFocusThread(), ctx.userEmail);
       live.consumedContext = [...(ctx.session.pendingContext || [])];
       ctx.session.pendingContext = [];
       ctx.session.history.push({ role: 'user', content: params.userText, at: Date.now() });
