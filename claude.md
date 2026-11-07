@@ -20,12 +20,33 @@ Invariants introduced in the reliability/rendering/voice pass (2026-08). If you 
 
 ---
 
+## v2 (2026-11): one brain, two faces — READ docs/ARCHITECTURE-V2.md and docs/UX-INTENT.md FIRST
+
+v2 lives behind the user setting `agentV2` (default off until first live run; see `docs/RUNBOOK.md`). Invariants that supersede anything below when the toggle is on:
+
+- **One agent loop on the server** (`src/lib/agent/`): Claude + tools executed server-side with a token minted from `users/{uid}.refreshToken`. Text mode → `POST /api/agent/turn` (SSE). Voice mode → ElevenLabs Agents in **Custom LLM** mode calling `POST /api/agent/llm`; the browser is ears/mouth/screen only. No dual-session hot-swap. `VoiceModeInterfaceV2.tsx` is the voice UI; `useAgentTurn.ts` is the text path inside `ChatInterface.tsx`.
+- **Sessions** at `users/{uid}/agentSessions/{id}` (`thread:{id}`, `compose:{uuid}`, `voice:{uuid}`): focus/queue, server-owned draft, `pendingSend`, `lastAction`, ledger, history. Screen events: SSE for text turns, Firestore `events` subcollection for voice turns; ONE reducer `applyUIEvent` in `src/lib/agent-client.ts`.
+- **Undo always works in both modes**: `send_email` arms a 5 s `pendingSend` written THROUGH to Firestore before the event is emitted; commit is a Firestore transaction (`committing` claim) run by the client after 5 s and by the cron sweeper as backstop; cancel refuses once claimed. Archive/star/snooze/batch execute immediately and are undoable 5 s via `lastAction` (also written through). Agent snooze no longer uses a confirmation card.
+- **Every API route authenticates** (`src/lib/server/auth.ts`); clients use `authedFetch` from `src/lib/api-client.ts`. `/api/cron/process` uses `x-cron-secret`; `/api/agent/llm` uses `x-flomail-llm-secret` + an HMAC session token; `/api/gmail/push` uses a query token.
+- **Admin SDK only on the server** (`src/lib/server/firebase-admin.ts`). Never the client Firebase SDK in API routes (v1 `snooze-server.ts` was deleted for this reason).
+- **Background jobs** (`src/lib/server/jobs/`): expired snoozes, pending sends, Gmail watch renewal; registry in `jobs/index.ts`.
+- **One snooze table** `src/lib/snooze-options.ts` (Gmail-like: later today 6 PM/+4 h, tomorrow 8 AM, Sat 8 AM, Mon 8 AM, 30 m/1 h/3 h, custom) used by the picker, the agents, batch and `/api/snooze`.
+- **Speech**: transcription = ElevenLabs Scribe v2 (OpenAI `gpt-transcribe` fallback); read-aloud = ElevenLabs `eleven_flash_v2_5` (system voice fallback). `whisper-1`/`tts-1` are gone (OpenAI shutdowns Jan/Feb 2027). ONE voice setting (`voiceSettings`) for read-aloud and voice mode; settings migrate once (`settingsVersion: 2`).
+- **Inbox intelligence** (`src/lib/intelligence/`): brief (needs you / FYI / noise, Haiku-classified, cached), priority triage queue (`start_triage`), batch actions with preview + undo, waiting-on, style profile learned from sent mail (`settings/styleProfile.promptText`), contact memory (`contacts/{emailLower}`), Gmail push via Pub/Sub → `users/{uid}/events`. UI: `BriefCard`, `BatchPreview`, `AgentIntelCards`, `StyleProfileSettings`, `NewMailToast`.
+- **iOS**: Capacitor shell (`ios/`, `capacitor.config.ts`) loading the deployed site with `UIBackgroundModes: audio`; Google OAuth in the system browser → `authHandoffs/{code}` → `flomail://auth?code=` → `/api/auth/exchange`. `src/lib/native.ts` is the only place that touches Capacitor APIs. Web flow unchanged.
+- **Re-auth**: `invalid_grant` no longer signs the user out; `gmailAuthStatus: 'reauth_required'` + `ReconnectBanner` + `reconnectGmail()` in `AuthContext`.
+- Commit rule stands: no Co-Authored-By / Claude attribution lines.
+
+Drift notes for the v1 sections below: line count is now ~40k (not 16.8k); the `isRichHtmlContent`/`EmailHtmlViewer` rendering path described later is gone (see the overhaul section above); preferences live in Firestore (`user-settings-persistence.ts`) mirrored to localStorage; v1 tools also include `go_to_previous_email`, and voice-only `discard_draft`/`get_email_content`/`get_draft_content`.
+
+---
+
 ## Project Overview
 
 FloMail is a voice-first, AI-powered email assistant built as a Next.js PWA that integrates with Gmail. The core philosophy is "flow" - enabling users to seamlessly chat with emails, draft responses, and manage their inbox through natural conversation with minimal friction.
 
 **Key Stats:**
-- ~16,800 lines of TypeScript/TSX
+- ~40,000 lines of TypeScript/TSX (v2 included)
 - Next.js 15 with React 19
 - Production deployment on Google Cloud Run
 - Live at: https://flomail-n6a6ot4xyq-uc.a.run.app
@@ -993,7 +1014,7 @@ const clean = DOMPurify.sanitize(dirtyHtml, {
 
 ---
 
-*Last Updated: 2026-01-24*
+*Last Updated: 2026-11-07 (v2 section added)*
 *Claude.md - Comprehensive context for AI assistants working on FloMail*
 
 ## Commiting to Github

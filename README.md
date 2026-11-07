@@ -6,6 +6,10 @@
 
 A **voice-first, AI-powered email assistant** that integrates with Gmail. The core concept is "flow" - seamlessly chat, draft, send, and navigate emails without friction.
 
+## v2 (November 2026)
+
+Branch `v2-overhaul`: one server-side agent brain for text and voice, authenticated API routes, server-side snooze wake and undo-send, inbox brief / triage / batch cleanup / waiting-on / style learning / contact memory, ElevenLabs speech stack (OpenAI `whisper-1` and `tts-1` are shut down in early 2027), and a Capacitor iOS shell so voice keeps working with the phone locked in your pocket. Start with **`docs/RUNBOOK.md`** (ordered bring-up steps), then `docs/ARCHITECTURE-V2.md` and `docs/UX-INTENT.md`.
+
 ## Intent
 
 - **Voice-first**: Tap mic, speak, send - one-click voice input with waveform visualization

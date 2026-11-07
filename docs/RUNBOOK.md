@@ -1,0 +1,82 @@
+# FloMail v2 — bring-up runbook (do these in order)
+
+Branch `v2-overhaul` contains the whole v2 build: forced speech-stack swap, authenticated API routes, server-side snooze wake, Capacitor iOS shell with system-browser OAuth, the single server-side agent brain (text + voice), and the inbox-intelligence layer. Everything type-checks and builds; **nothing has been run against live Gmail / Firestore / ElevenLabs yet**. This file is the ordered checklist for the first live run. Each step links to the detailed runbook.
+
+## 0. On your Mac (5 min)
+
+```bash
+cd ~/Dropbox/Mac/Documents/FloMail25
+git checkout v2-overhaul
+npm install            # new deps: firebase-admin, @capacitor/*, server-only
+npx tsc --noEmit       # should be clean
+npm run dev
+```
+
+Everything v1 keeps working with the **Agent v2** toggle off (settings → "Agent v2"). The voice/TTS settings are merged into one "Voice" section; your old settings migrate automatically on first load.
+
+## 1. Required now: deprecated OpenAI speech models (deadline Jan 6 / Feb 26, 2027)
+
+Read-aloud and push-to-talk now use ElevenLabs (Scribe v2 for transcription, `eleven_flash_v2_5` for TTS) with OpenAI `gpt-transcribe` as the transcription fallback. Nothing to configure beyond `ELEVENLABS_API_KEY`, which you already have. Details and curl tests: `docs/runbook/speech-and-auth.md`.
+
+## 2. Required now: server access to Firestore (firebase-admin)
+
+The server now uses the Firebase Admin SDK (snooze wake, pending sends, agent sessions, native OAuth handoff).
+
+- Cloud Run: grant the service's service account `roles/datastore.user` (one `gcloud` command in `docs/runbook/cron.md` §2).
+- Local dev: put a service-account key JSON in `FIREBASE_SERVICE_ACCOUNT_JSON` in `.env.local` (`docs/runbook/cron.md` §6).
+- Deploy the updated rules and indexes: `firebase deploy --only firestore:rules,firestore:indexes` (`docs/runbook/cron.md` §3). The rules add `agentSessions`, `inboxBrief`, `contacts`, `events`, `authHandoffs`.
+
+## 3. Required now: API routes are authenticated
+
+Every paid or mail-touching route now requires a Firebase ID token; the client sends it automatically via `authedFetch`. If you have any external scripts hitting `/api/*`, they need a token (`docs/runbook/speech-and-auth.md` §"Route authentication").
+
+## 4. Server-side snooze wake + pending sends (10 min)
+
+```bash
+openssl rand -hex 32   # → CRON_SECRET in .env.local
+```
+
+Create the Cloud Scheduler job that POSTs `/api/cron/process` every minute with header `x-cron-secret` (`docs/runbook/cron.md` §4). After this, snoozes wake on time with the app closed and undo-send windows commit even if you close the tab.
+
+## 5. New env vars (add to `.env.local`; `deploy.sh` passes them through)
+
+| Var | Needed for | Where |
+|---|---|---|
+| `CRON_SECRET` | step 4 | cron.md |
+| `PUBLIC_BASE_URL` | v2 voice (ElevenLabs must call back to your public URL) | brain.md |
+| `ELEVENLABS_CUSTOM_LLM_SECRET` | v2 voice (`openssl rand -hex 32`) | brain.md |
+| `GCP_PROJECT`, `GMAIL_PUBSUB_TOPIC`, `PUBSUB_VERIFICATION_TOKEN` | new-mail push (optional) | intelligence.md |
+| `FIREBASE_SERVICE_ACCOUNT_JSON` | local dev only | cron.md |
+| `AGENT_V2=1` | optional: force v2 voice agent creation server-side | brain.md |
+
+Then `./deploy.sh`.
+
+## 6. Turn on the v2 brain (text mode first)
+
+Settings → **Agent v2** → on. Text/push-to-talk chat now runs through `/api/agent/turn` (one server-side Claude loop, tools executed on the server, 5 s undo for send **and** for archive/snooze/star). Test list in `docs/runbook/brain.md` §"Testing v2 text mode". Try: "summarize", "reply saying I'll be there", "send it", "undo", "archive", "next", "what's in my inbox?", "archive all the newsletters" (batch preview → confirm → undo).
+
+## 7. v2 voice mode (ElevenLabs Custom LLM)
+
+With `PUBLIC_BASE_URL` and `ELEVENLABS_CUSTOM_LLM_SECRET` set and deployed, the app creates the v2 ElevenLabs agent itself (custom LLM → `/api/agent/llm`, no client tools, signed session token). Exact config and what to check in the ElevenLabs dashboard: `docs/runbook/brain.md` §"ElevenLabs agent configuration". The dual-session hot-swap is gone; moving between emails patches the server session.
+
+## 8. Inbox intelligence (optional pieces)
+
+- The **Brief** card (needs you / FYI / noise, waiting-on) appears at the top of the inbox automatically; "Start triage" walks the priority queue.
+- **Learn my style**: Settings → Drafting Preferences → "Learn my style from sent mail" (reads ~40 sent messages once; editable profile).
+- **New-mail push** (optional): create the Pub/Sub topic + push subscription (`docs/runbook/intelligence.md` §"Gmail push setup"); the app registers the watch on sign-in.
+
+## 9. iPhone in your pocket (Capacitor shell)
+
+Needs Xcode and an Apple Developer account ($99/yr for TestFlight). `npx cap sync ios && npx cap open ios`, sign, run on device, then TestFlight internal (`docs/runbook/ios.md`). Background audio keeps the mic alive with the screen locked; Google sign-in opens in Safari and hands back via `flomail://`. Nothing new to configure in Google Cloud.
+
+## 10. Weekly re-login
+
+Google issues 7-day refresh tokens while the OAuth app is in Testing status. v2 keeps you signed in and shows a one-tap **"Gmail session expired — tap to reconnect"** banner instead of logging you out; the server marks the account when it notices first. Removing the limit means Google verification + CASA (see the strategic review).
+
+## Known gaps / what to watch on first live run
+
+- Firestore transactions (undo-send claim), Gmail attachment round-trip through drafts, and the ElevenLabs custom-LLM path (`/chat/completions` suffix, `custom_llm_extra_body`) are implemented from docs, not exercised live.
+- Eight ElevenLabs voice ids were carried over from v1 unverified (`src/lib/voices.ts`).
+- Snoozes that fail to wake 5× are pushed +24 h and flagged `deadLetter` (visible in Firestore) rather than retried every minute.
+- v2 brain is Claude-only; choosing a GPT model with Agent v2 on shows a notice and uses Claude.
+- Lint: 118 pre-existing v1 errors remain (none in new code); `npm run lint` is not a gate yet.
