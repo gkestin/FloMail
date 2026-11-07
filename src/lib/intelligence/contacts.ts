@@ -32,8 +32,13 @@ export function normalizeEmail(email: string): string {
   return email.trim().toLowerCase().replace(/^<|>$/g, '');
 }
 
+/** Doc id = lower-cased email; '/' is the only character Firestore forbids in an id. */
+export function contactDocId(email: string): string {
+  return normalizeEmail(email).replace(/\//g, '%2F');
+}
+
 function contactRef(uid: string, email: string) {
-  return adminDb().doc(`users/${uid}/contacts/${encodeURIComponent(normalizeEmail(email))}`);
+  return adminDb().doc(`users/${uid}/contacts/${contactDocId(email)}`);
 }
 
 export async function rememberContact(

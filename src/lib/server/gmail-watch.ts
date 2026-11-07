@@ -146,13 +146,14 @@ export async function handlePushNotification(payload: { emailAddress: string; hi
   const prev = inflight.get(uid) ?? Promise.resolve();
   let resolveDone: () => void = () => undefined;
   const mine = new Promise<void>((r) => (resolveDone = r));
-  inflight.set(uid, prev.then(() => mine));
+  const chain = prev.then(() => mine);
+  inflight.set(uid, chain);
   try {
     await prev;
     return await processForUser(uid, payload.emailAddress, String(payload.historyId));
   } finally {
     resolveDone();
-    if (inflight.get(uid) === mine) inflight.delete(uid);
+    if (inflight.get(uid) === chain) inflight.delete(uid);
   }
 }
 
