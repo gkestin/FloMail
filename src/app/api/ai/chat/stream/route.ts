@@ -1,5 +1,8 @@
 import { NextRequest } from 'next/server';
 import { EmailThread, AIDraftingPreferences } from '@/types';
+import { requireUser, errorResponse } from '@/lib/server/auth';
+import { webSearch, formatWebSearchForLlm } from '@/lib/server/web-search';
+import { browseUrl, formatBrowseForLlm } from '@/lib/server/browse';
 
 // Stream event types
 export type StreamEventType = 
@@ -58,65 +61,23 @@ const TOOL_STATUS_MESSAGES: Record<string, string> = {
   'unsnooze_email': '🔔 Unsnoozing email...',
 };
 
-// Execute web search tool
+// Execute web search tool (direct call into the shared server helper — no
+// self-HTTP, so the now-authenticated /api/search route needs no internal auth)
 async function executeWebSearch(query: string): Promise<string> {
   try {
-    const baseUrl = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000';
-    const response = await fetch(`${baseUrl}/api/search`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ query }),
-    });
-    
-    if (!response.ok) {
-      return `Search failed with status ${response.status}`;
-    }
-    
-    const data = await response.json();
-    
-    let resultText = `Web search results for "${query}":\n\n`;
-    
-    if (data.answer) {
-      resultText += `Summary: ${data.answer}\n\n`;
-    }
-    
-    if (data.results && data.results.length > 0) {
-      resultText += 'Sources:\n';
-      for (const result of data.results) {
-        resultText += `\n${result.rank}. ${result.title}\n   URL: ${result.url}\n   ${result.snippet}\n`;
-      }
-    } else {
-      resultText += 'No results found.';
-    }
-    
-    return resultText;
+    const data = await webSearch(query);
+    return formatWebSearchForLlm(query, data);
   } catch (error) {
     console.error('[WebSearch Execute] Error:', error);
     return `Web search failed: ${error instanceof Error ? error.message : 'Unknown error'}`;
   }
 }
 
-// Execute URL browse tool
+// Execute URL browse tool (direct call; SSRF-guarded in src/lib/server/browse.ts)
 async function executeBrowseUrl(url: string): Promise<string> {
   try {
-    const baseUrl = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000';
-    const response = await fetch(`${baseUrl}/api/browse`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url }),
-    });
-    
-    if (!response.ok) {
-      return `Failed to fetch URL with status ${response.status}`;
-    }
-    
-    const data = await response.json();
-    
-    if (!data.success) {
-      return `Failed to fetch URL: ${data.error || 'Unknown error'}`;
-    }
-    
-    return `Content from ${data.title || url}:\n\n${data.content}`;
+    const data = await browseUrl(url);
+    return formatBrowseForLlm(url, data);
   } catch (error) {
     console.error('[Browse Execute] Error:', error);
     return `Failed to browse URL: ${error instanceof Error ? error.message : 'Unknown error'}`;
@@ -536,6 +497,13 @@ async function* streamAgentCall(
 }
 
 export async function POST(request: NextRequest) {
+  // Auth first: this route spends LLM tokens and reads the user's mail.
+  try {
+    await requireUser(request);
+  } catch (e) {
+    return errorResponse(e);
+  }
+
   try {
     const body = await request.json();
     const {
