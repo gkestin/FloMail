@@ -104,7 +104,8 @@ export function useAgentTurn(opts: UseAgentTurnOptions): AgentTurnApi {
     if (!pending || !sessionId) return;
     try {
       const outcome = await commitSend(sessionId);
-      if (outcome.status === 'sent' || outcome.status === 'already_gone') {
+      // 'none' = already committed elsewhere (cron sweeper / another tab) — the mail went out.
+      if (outcome.status === 'sent' || outcome.status === 'already_gone' || outcome.status === 'none') {
         dispatch({ type: 'send_committed', draftId: pending.draftId, to: pending.to });
       } else if (outcome.status === 'failed') {
         dispatch({ type: 'send_cancelled', draftId: pending.draftId });
