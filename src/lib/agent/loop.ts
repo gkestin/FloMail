@@ -200,14 +200,21 @@ async function buildPrompt(ctx: AgentContext, mode: AgentMode, tz: string | unde
   });
 }
 
-async function runModelLoop(ctx: AgentContext, params: RunTurnParams, system: string): Promise<string> {
+async function runModelLoop(ctx: AgentContext, params: RunTurnParams, initialSystem: string): Promise<string> {
   const resolved = resolveModel(params.modelId);
   maybeEmitModelNotice(ctx, resolved.notice);
   const provider = getProvider(resolved.provider);
   const tools = toolsForMode(params.mode);
   const spoken: string[] = [];
+  let system = initialSystem;
+  let promptThreadId = ctx.session.focus.threadId;
   for (let i = 0; i < MAX_ITERATIONS; i++) {
     if (params.signal?.aborted) break;
+    if (ctx.session.focus.threadId !== promptThreadId) {
+      // A navigation tool moved the focus: rebuild the prompt around the new thread.
+      promptThreadId = ctx.session.focus.threadId;
+      system = await buildPrompt(ctx, params.mode, params.tz);
+    }
     let first = true;
     const step = await provider.step({
       modelId: resolved.modelId,

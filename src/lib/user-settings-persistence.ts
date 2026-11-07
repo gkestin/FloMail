@@ -28,6 +28,9 @@ export interface UserSettings {
   // Voice Mode Settings (ElevenLabs)
   voiceModeSettings: VoiceModeSettings;
 
+  // v2 brain: one server-side agent for text + voice (beta). Off = v1 paths.
+  agentV2?: boolean;
+
   // Metadata
   lastUpdated: Date;
 }
@@ -55,6 +58,7 @@ const DEFAULT_USER_SETTINGS: UserSettings = {
     speed: 1.0,
     stability: 0.5,
   },
+  agentV2: false,
   lastUpdated: new Date(),
 };
 
@@ -110,12 +114,13 @@ export async function saveUserSettings(userId: string, settings: Partial<UserSet
       ...cleanedDraftingPrefs,
     };
 
-    // Replace undefined with null for Firestore compatibility
-    if (aiDraftingPreferences.length === undefined) {
-      delete (aiDraftingPreferences as any).length;
+    // Firestore rejects undefined: drop unset optional keys entirely
+    const prefsRecord: Partial<AIDraftingPreferences> = aiDraftingPreferences;
+    if (prefsRecord.length === undefined) {
+      delete prefsRecord.length;
     }
-    if (aiDraftingPreferences.useExclamations === undefined) {
-      delete (aiDraftingPreferences as any).useExclamations;
+    if (prefsRecord.useExclamations === undefined) {
+      delete prefsRecord.useExclamations;
     }
 
     const updated: UserSettings = {

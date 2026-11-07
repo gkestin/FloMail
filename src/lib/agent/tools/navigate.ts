@@ -3,6 +3,10 @@
  * `navigate` + the updated `focus`; the client never guesses. When the server
  * has no queue (text mode without a list), a relative `next`/`previous` target
  * lets the client resolve it from its own list.
+ *
+ * Text mode ends the turn (the screen opens a fresh per-thread chat). Voice
+ * mode continues: the loop rebuilds the prompt around the new thread so the
+ * agent can introduce it in the same breath ("Next up, Sarah about …").
  */
 import type { AgentContext, AgentTool, JSONSchema, SessionFocus, ToolResult } from '../types';
 import { describeThread, fail, ok, stringArg } from './helpers';
@@ -25,7 +29,7 @@ async function step(ctx: AgentContext, direction: 1 | -1): Promise<ToolResult> {
   if (!queue.length || pos < 0) {
     ctx.emit({ type: 'navigate', target: { kind: direction === 1 ? 'next' : 'previous' } });
     ctx.log({ kind: 'navigate', label: `Moved to the ${word} email` });
-    return ok(`Moving to the ${word} email. Wait for the new context before describing it.`, true);
+    return ok(`Moving to the ${word} email. The screen will show it; do not describe it (you cannot see it yet).`, true);
   }
   const target = pos + direction;
   if (target < 0) return fail('This is the first email in the list.');
@@ -35,7 +39,12 @@ async function step(ctx: AgentContext, direction: 1 | -1): Promise<ToolResult> {
   ctx.emit({ type: 'navigate', target: { kind: 'thread', threadId: nextId } });
   const label = await describeTarget(ctx, nextId);
   ctx.log({ kind: 'navigate', label: `Opened ${label}`, threadId: nextId });
-  return ok(`Now viewing ${label} (${target + 1} of ${queue.length}).`, true);
+  return ok(`Now viewing ${label} (${target + 1} of ${queue.length}).${continueHint(ctx)}`, ctx.mode === 'text');
+}
+
+/** Voice keeps going (prompt is rebuilt around the new thread); text hands over to the screen. */
+function continueHint(ctx: AgentContext): string {
+  return ctx.mode === 'voice' ? ' Its content is now in your context: introduce it in one sentence and offer to read it.' : '';
 }
 
 async function goToInbox(ctx: AgentContext): Promise<ToolResult> {
@@ -43,7 +52,7 @@ async function goToInbox(ctx: AgentContext): Promise<ToolResult> {
   setFocus(ctx, { ...ctx.session.focus, threadId: undefined, index: -1 });
   ctx.emit({ type: 'navigate', target: { kind: 'inbox', folder } });
   ctx.log({ kind: 'navigate', label: 'Went back to the inbox' });
-  return ok('Back at the inbox list.', true);
+  return ok('Back at the inbox list. Ask how you can help.', ctx.mode === 'text');
 }
 
 async function openThread(ctx: AgentContext, args: Record<string, unknown>): Promise<ToolResult> {
@@ -55,7 +64,7 @@ async function openThread(ctx: AgentContext, args: Record<string, unknown>): Pro
   setFocus(ctx, { ...ctx.session.focus, threadId, index });
   ctx.emit({ type: 'navigate', target: { kind: 'thread', threadId } });
   ctx.log({ kind: 'navigate', label: `Opened ${describeThread(thread)}`, threadId });
-  return ok(`Opened ${describeThread(thread)}. Its content will be in your context on the next turn.`, true);
+  return ok(`Opened ${describeThread(thread)}.${continueHint(ctx)}`, ctx.mode === 'text');
 }
 
 const EMPTY: JSONSchema = { type: 'object', properties: {}, required: [] };
