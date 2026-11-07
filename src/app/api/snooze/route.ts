@@ -1,29 +1,64 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { snoozeThread, unsnoozeThread } from '@/lib/gmail';
-import { calculateSnoozeUntil, SnoozeOption } from '@/lib/snooze-server';
+import { computeSnoozeUntil, isSnoozeOptionId } from '@/lib/snooze-options';
 
 // ============================================================================
-// SNOOZE API ROUTE
+// SNOOZE API ROUTE (v1 client flow)
 // ============================================================================
-// Handles Gmail label operations for snoozing/unsnoozing.
-// Firestore operations are handled client-side where auth context is available.
+// Applies the Gmail label changes for snoozing/unsnoozing with the access token
+// the browser sends. The Firestore tracking record is written by the CLIENT
+// (client SDK, authenticated) BEFORE it calls this route, and rolled back if
+// this route fails -- see handleSnooze in FloMailApp.tsx / InboxList.tsx.
+//
+// Server-side flows (the v2 agent tool, the cron wake job) do not use this
+// route; they use the admin-SDK helpers in src/lib/server/snooze.ts, which
+// enforce the same record-before-label invariant.
+//
+// Background wake-up of expired snoozes runs in /api/cron/process.
+
+export const dynamic = 'force-dynamic';
+
+interface SnoozeRequestBody {
+  action?: unknown;
+  threadId?: unknown;
+  accessToken?: unknown;
+  /** Preset id from the shared table (src/lib/snooze-options.ts). */
+  snoozeOption?: unknown;
+  /** ISO date for the `custom` preset. */
+  customDate?: unknown;
+  /**
+   * Preferred: the wake-up instant the client already computed in the user's
+   * local time (ISO). When present it wins over snoozeOption/customDate, which
+   * the server can only resolve in its own (UTC) time zone.
+   */
+  snoozeUntil?: unknown;
+}
+
+function parseIsoDate(value: unknown): Date | null {
+  if (typeof value !== 'string' || !value) return null;
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
 
 /**
- * POST /api/snooze - Apply Gmail label changes for snoozing
- * 
+ * POST /api/snooze
+ *
  * Body:
  * - action: 'snooze' | 'unsnooze'
  * - threadId: string
  * - accessToken: string
- * - snoozeOption?: SnoozeOption (for snooze action, to calculate snoozeUntil)
- * - customDate?: string (ISO date for custom snooze)
+ * - snoozeUntil?: string (ISO)      — preferred for 'snooze'
+ * - snoozeOption?: SnoozeOptionId   — fallback for 'snooze' (resolved server-side)
+ * - customDate?: string (ISO)       — with snoozeOption === 'custom'
+ *
+ * Response: { success: true, snoozeUntil: ISO } for snooze, { success: true } for unsnooze.
  */
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json();
-    const { action, threadId, accessToken, snoozeOption, customDate } = body;
+    const body = (await request.json()) as SnoozeRequestBody;
+    const { action, threadId, accessToken } = body;
 
-    if (!action || !threadId || !accessToken) {
+    if (typeof action !== 'string' || typeof threadId !== 'string' || !threadId || typeof accessToken !== 'string' || !accessToken) {
       return NextResponse.json(
         { error: 'Missing required fields: action, threadId, accessToken' },
         { status: 400 }
@@ -32,20 +67,26 @@ export async function POST(request: NextRequest) {
 
     switch (action) {
       case 'snooze': {
-        if (!snoozeOption) {
-          return NextResponse.json(
-            { error: 'Missing snoozeOption for snooze action' },
-            { status: 400 }
-          );
+        // Resolve when to unsnooze. The client's instant wins (correct time zone).
+        let snoozeUntil = parseIsoDate(body.snoozeUntil);
+        if (!snoozeUntil) {
+          if (!isSnoozeOptionId(body.snoozeOption)) {
+            return NextResponse.json(
+              { error: 'Missing snoozeUntil (ISO) or a valid snoozeOption for snooze action' },
+              { status: 400 }
+            );
+          }
+          const customDate = parseIsoDate(body.customDate) ?? undefined;
+          if (body.snoozeOption === 'custom' && !customDate) {
+            return NextResponse.json({ error: 'customDate (ISO) is required for the custom option' }, { status: 400 });
+          }
+          snoozeUntil = computeSnoozeUntil(body.snoozeOption, new Date(), { customDate });
+        }
+        if (snoozeUntil.getTime() <= Date.now()) {
+          return NextResponse.json({ error: 'snoozeUntil must be in the future' }, { status: 400 });
         }
 
-        // Calculate when to unsnooze (so client knows when to save)
-        const snoozeUntil = calculateSnoozeUntil(
-          snoozeOption as SnoozeOption,
-          customDate ? new Date(customDate) : undefined
-        );
-
-        // Apply Gmail label changes
+        // Apply Gmail label changes (remove INBOX, add FloMail/Snoozed)
         await snoozeThread(accessToken, threadId);
 
         return NextResponse.json({
@@ -66,11 +107,9 @@ export async function POST(request: NextRequest) {
           { status: 400 }
         );
     }
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error('[Snooze API] Error:', error);
-    return NextResponse.json(
-      { error: error.message || 'Failed to process snooze action' },
-      { status: 500 }
-    );
+    const message = error instanceof Error ? error.message : 'Failed to process snooze action';
+    return NextResponse.json({ error: message }, { status: 500 });
   }
 }

@@ -1324,9 +1324,23 @@ export async function getDraftForThread(accessToken: string, threadId: string): 
 // 2. Firestore to track snooze times
 // 3. A scheduled function to unsnooze at the right time
 
-// Cache for label IDs to avoid repeated lookups
-let snoozeLabelId: string | null = null;
-let unsnoozedLabelId: string | null = null;
+// Cache for label IDs to avoid repeated lookups.
+// Label IDs are per Gmail account, so the cache is keyed by access token: this
+// module also runs on the server (/api/snooze, the cron snooze-wake job) where
+// one process serves many users and a single global would hand user B the
+// label id of user A. Tokens rotate hourly, so the map stays small; it is
+// trimmed defensively anyway.
+const labelIdCache = new Map<string, string>();
+const LABEL_CACHE_MAX = 500;
+
+function cachedLabelId(accessToken: string, labelName: string): string | undefined {
+  return labelIdCache.get(`${labelName}\u0000${accessToken}`);
+}
+
+function rememberLabelId(accessToken: string, labelName: string, id: string): void {
+  if (labelIdCache.size >= LABEL_CACHE_MAX) labelIdCache.clear();
+  labelIdCache.set(`${labelName}\u0000${accessToken}`, id);
+}
 
 // Label names (visible in Gmail)
 export const SNOOZE_LABEL_NAME = 'FloMail/Snoozed';
@@ -1392,18 +1406,22 @@ async function getOrCreateLabel(accessToken: string, labelName: string): Promise
   return newLabel.id;
 }
 
-// Get the Snoozed label ID (cached)
+// Get the Snoozed label ID (cached per account/token)
 export async function getSnoozeLabelId(accessToken: string): Promise<string> {
-  if (snoozeLabelId) return snoozeLabelId;
-  snoozeLabelId = await getOrCreateLabel(accessToken, SNOOZE_LABEL_NAME);
-  return snoozeLabelId;
+  const hit = cachedLabelId(accessToken, SNOOZE_LABEL_NAME);
+  if (hit) return hit;
+  const id = await getOrCreateLabel(accessToken, SNOOZE_LABEL_NAME);
+  rememberLabelId(accessToken, SNOOZE_LABEL_NAME, id);
+  return id;
 }
 
-// Get the Unsnoozed label ID (cached)
+// Get the Unsnoozed label ID (cached per account/token)
 export async function getUnsnoozedLabelId(accessToken: string): Promise<string> {
-  if (unsnoozedLabelId) return unsnoozedLabelId;
-  unsnoozedLabelId = await getOrCreateLabel(accessToken, UNSNOOZED_LABEL_NAME);
-  return unsnoozedLabelId;
+  const hit = cachedLabelId(accessToken, UNSNOOZED_LABEL_NAME);
+  if (hit) return hit;
+  const id = await getOrCreateLabel(accessToken, UNSNOOZED_LABEL_NAME);
+  rememberLabelId(accessToken, UNSNOOZED_LABEL_NAME, id);
+  return id;
 }
 
 // Snooze a thread (remove from inbox, add Snoozed label)

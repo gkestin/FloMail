@@ -806,28 +806,41 @@ export function InboxList({ onSelectThread, selectedThreadId, defaultFolder = 'i
         senderName: lastMessage?.from?.name || lastMessage?.from?.email || 'Unknown',
       };
 
-      // Call the snooze API (handles Gmail labels)
-      const response = await fetch('/api/snooze', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'snooze',
-          threadId: snoozeTargetThread.id,
-          accessToken: token,
-          snoozeOption: option,
-          customDate: customDate?.toISOString(),
-        }),
-      });
+      // Resolve the wake-up time here (shared preset table, user's local time).
+      const { calculateSnoozeUntil, saveSnoozedEmail, deleteSnoozedEmail } =
+        await import('@/lib/snooze-persistence');
+      const snoozeUntil = calculateSnoozeUntil(option, customDate);
 
-      if (!response.ok) {
-        throw new Error('Failed to snooze');
+      // 1) Write the Firestore tracking record FIRST (client SDK, authenticated).
+      //    Invariant (claude.md): the record exists before the email leaves the
+      //    inbox, and is rolled back if the label change fails.
+      await saveSnoozedEmail(user.uid, snoozeTargetThread.id, snoozeUntil, emailInfo);
+
+      // 2) Then apply the Gmail label via the API.
+      let response: Response;
+      try {
+        response = await fetch('/api/snooze', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'snooze',
+            threadId: snoozeTargetThread.id,
+            accessToken: token,
+            snoozeUntil: snoozeUntil.toISOString(),
+            snoozeOption: option,
+            customDate: customDate?.toISOString(),
+          }),
+        });
+      } catch (fetchErr) {
+        await deleteSnoozedEmail(user.uid, snoozeTargetThread.id).catch(() => {});
+        throw fetchErr;
       }
 
-      const data = await response.json();
-      
-      // Save to Firestore client-side (where auth context is available)
-      const { saveSnoozedEmail } = await import('@/lib/snooze-persistence');
-      await saveSnoozedEmail(user.uid, snoozeTargetThread.id, new Date(data.snoozeUntil), emailInfo);
+      if (!response.ok) {
+        // Roll back the record so we never leave an orphaned snooze.
+        await deleteSnoozedEmail(user.uid, snoozeTargetThread.id).catch(() => {});
+        throw new Error('Failed to snooze');
+      }
 
       // Update behavior based on current folder
       if (currentFolder === 'all') {
