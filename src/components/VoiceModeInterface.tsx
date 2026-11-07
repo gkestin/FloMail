@@ -26,6 +26,7 @@ import { getDraftForThread } from '@/lib/gmail';
 import { buildVoiceAgentPrompt, buildDynamicFirstMessage, buildEmailContext, extractTextFromHtml, stripQuotedAndSignature, buildSessionLedgerEntry } from '@/lib/voice-agent';
 import { VoiceSoundEffects } from '@/lib/voice-agent';
 import { useAuth } from '@/contexts/AuthContext';
+import { useNativeVoiceSession } from '@/hooks/useNativeVoiceSession';
 import { MailFolder } from './InboxList';
 import {
   generateSessionId,
@@ -1034,6 +1035,7 @@ export function VoiceModeInterface({
   const conversation = activeSlot === 'a' ? conversationA : conversationB;
   const standbyConversation = activeSlot === 'a' ? conversationB : conversationA;
   const standbySlot = activeSlot === 'a' ? 'b' : 'a';
+  useNativeVoiceSession(conversation.status === 'connected'); // iOS shell: keep screen awake during a session
 
   // Sync isSpeaking ref for use in SpeechRecognition callback.
   // Also clear tentative transcript when agent starts speaking — any leftover
