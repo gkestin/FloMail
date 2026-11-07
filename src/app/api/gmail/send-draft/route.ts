@@ -1,35 +1,36 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { requireUser, errorResponse, HttpError } from '@/lib/server/auth';
 
 const GMAIL_API_BASE = 'https://gmail.googleapis.com/gmail/v1/users/me';
 
 /**
  * POST /api/gmail/send-draft
  * Proxies the Gmail drafts.send endpoint to avoid CORS issues
- * 
- * Body: { draftId: string }
- * Headers: Authorization: Bearer <access_token>
+ *
+ * Headers: Authorization: Bearer <Firebase ID token>
+ * Body: { draftId: string, accessToken: string }   (accessToken = Gmail OAuth token)
+ *
+ * (Before v2 the Gmail token travelled in the Authorization header; it now
+ * lives in the body so the header can carry the FloMail identity.)
  */
 export async function POST(request: NextRequest) {
   try {
-    const authHeader = request.headers.get('Authorization');
-    if (!authHeader) {
-      return NextResponse.json({ error: 'No authorization header' }, { status: 401 });
-    }
+    await requireUser(request);
 
-    const body = await request.json();
-    const { draftId } = body;
-    
-    if (!draftId) {
-      return NextResponse.json({ error: 'Missing draftId' }, { status: 400 });
-    }
+    const body = (await request.json().catch(() => ({}))) as { draftId?: unknown; accessToken?: unknown };
+    const draftId = typeof body.draftId === 'string' ? body.draftId : '';
+    const accessToken = typeof body.accessToken === 'string' ? body.accessToken : '';
+
+    if (!draftId) throw new HttpError(400, 'Missing draftId');
+    if (!accessToken) throw new HttpError(401, 'Missing accessToken');
 
     console.log('[send-draft] Sending draft:', draftId);
 
     // Call Gmail API server-side (no CORS issues)
-    const response = await fetch(`${GMAIL_API_BASE}/drafts/${draftId}/send`, {
+    const response = await fetch(`${GMAIL_API_BASE}/drafts/${encodeURIComponent(draftId)}/send`, {
       method: 'POST',
       headers: {
-        'Authorization': authHeader,
+        'Authorization': `Bearer ${accessToken}`,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({}),
@@ -37,7 +38,7 @@ export async function POST(request: NextRequest) {
 
     // Get response as text first to handle both JSON and HTML responses
     const responseText = await response.text();
-    
+
     console.log('[send-draft] Response status:', response.status);
     console.log('[send-draft] Response text (first 500 chars):', responseText.substring(0, 500));
 
@@ -57,7 +58,7 @@ export async function POST(request: NextRequest) {
           errorMessage = `Gmail error (${response.status}): ${responseText.substring(0, 200)}`;
         }
       }
-      
+
       console.error('[send-draft] Error:', errorMessage);
       return NextResponse.json({ error: errorMessage }, { status: response.status });
     }
@@ -77,9 +78,6 @@ export async function POST(request: NextRequest) {
     return NextResponse.json(data);
   } catch (error) {
     console.error('[send-draft] Exception:', error);
-    return NextResponse.json(
-      { error: error instanceof Error ? error.message : 'Unknown error' },
-      { status: 500 }
-    );
+    return errorResponse(error);
   }
 }

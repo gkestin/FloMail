@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { requireUser, errorResponse } from '@/lib/server/auth';
 import { snoozeThread, unsnoozeThread } from '@/lib/gmail';
 import { computeSnoozeUntil, isSnoozeOptionId } from '@/lib/snooze-options';
 
@@ -54,6 +55,13 @@ function parseIsoDate(value: unknown): Date | null {
  * Response: { success: true, snoozeUntil: ISO } for snooze, { success: true } for unsnooze.
  */
 export async function POST(request: NextRequest) {
+  // Auth first: modifies the user's mailbox labels.
+  try {
+    await requireUser(request);
+  } catch (e) {
+    return errorResponse(e);
+  }
+
   try {
     const body = (await request.json()) as SnoozeRequestBody;
     const { action, threadId, accessToken } = body;

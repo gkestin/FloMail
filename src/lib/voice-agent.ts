@@ -551,6 +551,8 @@ export interface ElevenLabsAgentConfig {
 export function buildAgentConfig(options: {
   voiceId?: string;
   llmModel?: string;
+  /** ElevenLabs TTS speed, 0.7–1.2 (from the unified voice setting). */
+  speed?: number;
 }): ElevenLabsAgentConfig {
   return {
     conversation_config: {
@@ -569,7 +571,7 @@ export function buildAgentConfig(options: {
         voice_id: options.voiceId || '21m00Tcm4TlvDq8ikWAM', // Rachel
         stability: 0.5,
         similarity_boost: 0.8,
-        speed: 1.0,
+        speed: typeof options.speed === 'number' ? Math.min(1.2, Math.max(0.7, options.speed)) : 1.0,
       },
       asr: {
         quality: 'high',

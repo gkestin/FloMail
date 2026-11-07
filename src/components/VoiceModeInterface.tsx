@@ -27,6 +27,7 @@ import { getDraftForThread } from '@/lib/gmail';
 import { buildVoiceAgentPrompt, buildDynamicFirstMessage, buildEmailContext, extractTextFromHtml, stripQuotedAndSignature, buildSessionLedgerEntry } from '@/lib/voice-agent';
 import { VoiceSoundEffects } from '@/lib/voice-agent';
 import { useAuth } from '@/contexts/AuthContext';
+import { authedFetch } from '@/lib/api-client';
 import { MailFolder } from './InboxList';
 import {
   generateSessionId,
@@ -79,11 +80,10 @@ interface VoiceModeInterfaceProps {
   onGoToInbox?: () => void;
   onExitVoiceMode: () => void;
   onVoiceHistoryChange?: (threadId: string, hasHistory: boolean) => void;
+  /** The unified voice setting (src/lib/voice-settings.ts): shared with read-aloud. */
   voiceModeSettings?: {
     voiceId?: string;
     speed?: number;
-    stability?: number;
-    llmModel?: string;
   };
 }
 
@@ -582,7 +582,7 @@ export function VoiceModeInterface({
         soundsRef.current.startProcessingLoop();
         addToolMessage('web_search', `Searching: "${params.query}"...`);
         try {
-          const res = await fetch('/api/search', {
+          const res = await authedFetch('/api/search', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ query: params.query }),
@@ -617,7 +617,7 @@ export function VoiceModeInterface({
         soundsRef.current.startProcessingLoop();
         addToolMessage('browse_url', 'Opening link...');
         try {
-          const res = await fetch('/api/browse', {
+          const res = await authedFetch('/api/browse', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ url: params.url }),
@@ -641,7 +641,7 @@ export function VoiceModeInterface({
           const token = await getAccessToken();
           if (!token) return 'Not authenticated. Please sign in again.';
           const maxResults = params.max_results ? parseInt(params.max_results) : 5;
-          const res = await fetch('/api/gmail/search', {
+          const res = await authedFetch('/api/gmail/search', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ query: params.query, accessToken: token, maxResults }),
@@ -1123,12 +1123,13 @@ export function VoiceModeInterface({
 
     setIsInitializing(true);
     try {
-      const res = await fetch('/api/voice/elevenlabs', {
+      const res = await authedFetch('/api/voice/elevenlabs', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           action: 'get_agent',
           voiceId: voiceModeSettings?.voiceId,
+          speed: voiceModeSettings?.speed,
           llmModel: model, // Use the main AI model setting (mapped to ElevenLabs ID server-side)
         }),
       });

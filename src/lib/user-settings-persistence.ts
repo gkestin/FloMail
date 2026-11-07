@@ -1,20 +1,18 @@
-import { doc, getDoc, setDoc, onSnapshot, Unsubscribe } from 'firebase/firestore';
+import { doc, getDoc, setDoc, onSnapshot, deleteField, Unsubscribe, DocumentData } from 'firebase/firestore';
 import { db } from './firebase';
 import { AIDraftingPreferences, AIProvider } from '@/types';
+import {
+  VoiceSettings,
+  DEFAULT_VOICE_SETTINGS,
+  coerceVoiceSettings,
+  migrateLegacyVoiceSettings,
+  LEGACY_TTS_STORAGE_KEY,
+} from './voice-settings';
 
-export interface TTSSettings {
-  voice: string;
-  speed: number;
-  useNaturalVoice: boolean;
-}
+export type { VoiceSettings } from './voice-settings';
 
-export interface VoiceModeSettings {
-  voiceId: string;
-  voiceLabel: string;
-  speed: number;
-  stability: number;
-  llmModel?: string; // Deprecated — voice mode now uses the main AI model setting
-}
+/** Bumped when stored settings need a one-time migration. 2 = unified voiceSettings. */
+export const SETTINGS_VERSION = 2;
 
 export interface UserSettings {
   // AI Settings
@@ -22,11 +20,11 @@ export interface UserSettings {
   aiModel: string;
   aiDraftingPreferences: AIDraftingPreferences;
 
-  // TTS Settings
-  ttsSettings: TTSSettings;
+  // One voice setting shared by read-aloud (TTS) and voice mode.
+  // Replaces the former `ttsSettings` (OpenAI voices) and `voiceModeSettings`.
+  voiceSettings: VoiceSettings;
 
-  // Voice Mode Settings (ElevenLabs)
-  voiceModeSettings: VoiceModeSettings;
+  settingsVersion: number;
 
   // Metadata
   lastUpdated: Date;
@@ -44,37 +42,81 @@ const DEFAULT_USER_SETTINGS: UserSettings = {
     customSignOff: '',
     customInstructions: '',
   },
-  ttsSettings: {
-    voice: 'nova',
-    speed: 1.0,
-    useNaturalVoice: true,
-  },
-  voiceModeSettings: {
-    voiceId: '21m00Tcm4TlvDq8ikWAM', // Rachel
-    voiceLabel: 'Rachel',
-    speed: 1.0,
-    stability: 0.5,
-  },
+  voiceSettings: DEFAULT_VOICE_SETTINGS,
+  settingsVersion: SETTINGS_VERSION,
   lastUpdated: new Date(),
 };
+
+function settingsDocRef(userId: string) {
+  return doc(db, 'users', userId, 'settings', 'preferences');
+}
+
+/**
+ * Normalises a raw Firestore document into UserSettings. Legacy docs (no
+ * `voiceSettings`) get their `ttsSettings` + `voiceModeSettings` folded into
+ * the unified shape in memory; `migrateStoredSettings` persists that once.
+ */
+function fromFirestore(data: DocumentData): UserSettings {
+  const hasUnified = data.voiceSettings && typeof data.voiceSettings === 'object';
+  const voiceSettings = hasUnified
+    ? coerceVoiceSettings(data.voiceSettings)
+    : migrateLegacyVoiceSettings(data.ttsSettings, data.voiceModeSettings);
+
+  // Strip legacy keys so they never round-trip through saveUserSettings.
+  const rest: DocumentData = { ...data };
+  delete rest.ttsSettings;
+  delete rest.voiceModeSettings;
+
+  return {
+    ...DEFAULT_USER_SETTINGS,
+    ...rest,
+    voiceSettings,
+    settingsVersion: hasUnified ? (typeof data.settingsVersion === 'number' ? data.settingsVersion : SETTINGS_VERSION) : 1,
+    lastUpdated: data.lastUpdated?.toDate?.() || new Date(),
+  };
+}
+
+/**
+ * One-time migration of a stored settings doc to SETTINGS_VERSION.
+ * v1 → v2: write `voiceSettings` derived from the legacy blobs and delete them.
+ * Idempotent; safe to call on every load.
+ */
+export async function migrateStoredSettings(userId: string): Promise<void> {
+  try {
+    const docRef = settingsDocRef(userId);
+    const docSnap = await getDoc(docRef);
+    if (!docSnap.exists()) return;
+    const data = docSnap.data();
+    const hasUnified = data.voiceSettings && typeof data.voiceSettings === 'object';
+    if (hasUnified && data.settingsVersion === SETTINGS_VERSION) return;
+
+    const voiceSettings = hasUnified
+      ? coerceVoiceSettings(data.voiceSettings)
+      : migrateLegacyVoiceSettings(data.ttsSettings, data.voiceModeSettings);
+
+    await setDoc(
+      docRef,
+      {
+        voiceSettings,
+        settingsVersion: SETTINGS_VERSION,
+        ttsSettings: deleteField(),
+        voiceModeSettings: deleteField(),
+      },
+      { merge: true }
+    );
+    console.log('[Settings] Migrated voice settings to v' + SETTINGS_VERSION, voiceSettings);
+  } catch (error) {
+    console.error('Error migrating stored settings:', error);
+  }
+}
 
 /**
  * Get user settings from Firestore
  */
 export async function getUserSettings(userId: string): Promise<UserSettings> {
   try {
-    const docRef = doc(db, 'users', userId, 'settings', 'preferences');
-    const docSnap = await getDoc(docRef);
-
-    if (docSnap.exists()) {
-      const data = docSnap.data();
-      return {
-        ...DEFAULT_USER_SETTINGS,
-        ...data,
-        lastUpdated: data.lastUpdated?.toDate() || new Date(),
-      };
-    }
-
+    const docSnap = await getDoc(settingsDocRef(userId));
+    if (docSnap.exists()) return fromFirestore(docSnap.data());
     // If no settings exist, return defaults
     return DEFAULT_USER_SETTINGS;
   } catch (error) {
@@ -88,7 +130,7 @@ export async function getUserSettings(userId: string): Promise<UserSettings> {
  */
 export async function saveUserSettings(userId: string, settings: Partial<UserSettings>): Promise<void> {
   try {
-    const docRef = doc(db, 'users', userId, 'settings', 'preferences');
+    const docRef = settingsDocRef(userId);
 
     // Get current settings to merge with updates
     const current = await getUserSettings(userId);
@@ -105,31 +147,28 @@ export async function saveUserSettings(userId: string, settings: Partial<UserSet
       }, {} as Partial<AIDraftingPreferences>) : {};
 
     // Create updated settings, handling undefined values properly
-    const aiDraftingPreferences = {
+    const aiDraftingPreferences: AIDraftingPreferences = {
       ...current.aiDraftingPreferences,
       ...cleanedDraftingPrefs,
     };
 
-    // Replace undefined with null for Firestore compatibility
+    // Firestore rejects undefined: drop optional keys that are unset
     if (aiDraftingPreferences.length === undefined) {
-      delete (aiDraftingPreferences as any).length;
+      delete aiDraftingPreferences.length;
     }
     if (aiDraftingPreferences.useExclamations === undefined) {
-      delete (aiDraftingPreferences as any).useExclamations;
+      delete aiDraftingPreferences.useExclamations;
     }
 
     const updated: UserSettings = {
       ...current,
       ...settings,
       aiDraftingPreferences,
-      ttsSettings: {
-        ...current.ttsSettings,
-        ...(settings.ttsSettings || {}),
-      },
-      voiceModeSettings: {
-        ...current.voiceModeSettings,
-        ...(settings.voiceModeSettings || {}),
-      },
+      voiceSettings: coerceVoiceSettings({
+        ...current.voiceSettings,
+        ...(settings.voiceSettings || {}),
+      }),
+      settingsVersion: SETTINGS_VERSION,
       lastUpdated: new Date(),
     };
 
@@ -148,17 +187,9 @@ export function subscribeToUserSettings(
   userId: string,
   onSettingsChange: (settings: UserSettings) => void
 ): Unsubscribe {
-  const docRef = doc(db, 'users', userId, 'settings', 'preferences');
-
-  return onSnapshot(docRef, (docSnap) => {
+  return onSnapshot(settingsDocRef(userId), (docSnap) => {
     if (docSnap.exists()) {
-      const data = docSnap.data();
-      const settings: UserSettings = {
-        ...DEFAULT_USER_SETTINGS,
-        ...data,
-        lastUpdated: data.lastUpdated?.toDate() || new Date(),
-      };
-      onSettingsChange(settings);
+      onSettingsChange(fromFirestore(docSnap.data()));
     } else {
       // If no settings exist, use defaults
       onSettingsChange(DEFAULT_USER_SETTINGS);
@@ -174,8 +205,7 @@ export function subscribeToUserSettings(
 export async function migrateSettingsFromLocalStorage(userId: string): Promise<void> {
   try {
     // Check if we've already migrated
-    const docRef = doc(db, 'users', userId, 'settings', 'preferences');
-    const docSnap = await getDoc(docRef);
+    const docSnap = await getDoc(settingsDocRef(userId));
 
     if (docSnap.exists()) {
       // Settings already exist in Firestore, no need to migrate
@@ -197,11 +227,11 @@ export async function migrateSettingsFromLocalStorage(userId: string): Promise<v
       } catch {}
     }
 
-    // Get TTS settings
-    const ttsSettingsStr = localStorage.getItem('flomail_tts_settings');
+    // Get legacy TTS settings (OpenAI voice names map to the default ElevenLabs voice)
+    const ttsSettingsStr = localStorage.getItem(LEGACY_TTS_STORAGE_KEY);
     if (ttsSettingsStr) {
       try {
-        settings.ttsSettings = JSON.parse(ttsSettingsStr);
+        settings.voiceSettings = migrateLegacyVoiceSettings(JSON.parse(ttsSettingsStr), null);
       } catch {}
     }
 

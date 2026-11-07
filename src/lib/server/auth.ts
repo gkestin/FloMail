@@ -20,17 +20,36 @@ export class HttpError extends Error {
   }
 }
 
-/** Verifies `Authorization: Bearer <Firebase ID token>`. */
-export async function requireUser(req: NextRequest): Promise<AuthedUser> {
-  const header = req.headers.get('authorization') || '';
-  const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
-  if (!token) throw new HttpError(401, 'Missing bearer token');
+/** Verifies a raw Firebase ID token string (header or body). */
+export async function verifyIdToken(token: string): Promise<AuthedUser> {
+  if (!token) throw new HttpError(401, 'Missing ID token');
   try {
     const decoded = await adminAuth().verifyIdToken(token);
     return { uid: decoded.uid, email: decoded.email || '', name: decoded.name as string | undefined };
   } catch {
     throw new HttpError(401, 'Invalid or expired ID token');
   }
+}
+
+/** Verifies `Authorization: Bearer <Firebase ID token>`. */
+export async function requireUser(req: NextRequest): Promise<AuthedUser> {
+  const header = req.headers.get('authorization') || '';
+  const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+  if (!token) throw new HttpError(401, 'Missing bearer token');
+  return verifyIdToken(token);
+}
+
+/**
+ * Like requireUser, but also accepts `idToken` inside an already-parsed JSON
+ * body. Only for routes that must be reachable from `navigator.sendBeacon`
+ * (which cannot set headers), e.g. /api/gmail/send on page unload.
+ */
+export async function requireUserFromHeaderOrBody(req: NextRequest, body: unknown): Promise<AuthedUser> {
+  const header = req.headers.get('authorization') || '';
+  if (header.startsWith('Bearer ')) return requireUser(req);
+  const bodyToken = body && typeof body === 'object' ? (body as { idToken?: unknown }).idToken : undefined;
+  if (typeof bodyToken !== 'string' || !bodyToken) throw new HttpError(401, 'Missing bearer token');
+  return verifyIdToken(bodyToken);
 }
 
 function safeEqual(a: string, b: string): boolean {

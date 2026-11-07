@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { buildAgentConfig } from '@/lib/voice-agent';
+import { requireUser, errorResponse, HttpError } from '@/lib/server/auth';
+import { normalizeVoiceId, clampSpeed, ELEVENLABS_SPEED_MIN, ELEVENLABS_SPEED_MAX } from '@/lib/voices';
 
 const ELEVENLABS_API_URL = 'https://api.elevenlabs.io/v1';
 
@@ -7,30 +9,40 @@ const ELEVENLABS_API_URL = 'https://api.elevenlabs.io/v1';
 let cachedAgentId: string | null = null;
 let cachedAgentModel: string | null = null;
 let cachedAgentVoice: string | null = null;
+let cachedAgentSpeed: number | null = null;
 let agentCreatedAt: number = 0;
 const AGENT_CACHE_TTL = 24 * 60 * 60 * 1000; // 24 hours
 
+interface VoiceRouteBody {
+  action?: 'get_agent' | 'get_signed_url';
+  voiceId?: string;
+  llmModel?: string;
+  speed?: number;
+  forceNew?: boolean;
+}
+
 /**
- * POST /api/voice/elevenlabs
+ * POST /api/voice/elevenlabs  (auth: Firebase ID token)
  *
  * Creates or returns a cached ElevenLabs agent for FloMail voice mode.
  * Also can generate a signed URL for private agent sessions.
  *
- * Body: { action: 'get_agent' | 'get_signed_url', voiceId?, llmModel? }
+ * Body: { action: 'get_agent' | 'get_signed_url', voiceId?, llmModel?, speed?, forceNew? }
  * Returns: { agentId } or { signedUrl }
  */
 export async function POST(request: NextRequest) {
   try {
+    await requireUser(request);
+
     const apiKey = process.env.ELEVENLABS_API_KEY;
     if (!apiKey) {
-      return NextResponse.json(
-        { error: 'ElevenLabs API key not configured. Add ELEVENLABS_API_KEY to your environment variables.' },
-        { status: 500 }
-      );
+      throw new HttpError(500, 'ElevenLabs API key not configured. Add ELEVENLABS_API_KEY to your environment variables.');
     }
 
-    const body = await request.json();
-    const { action = 'get_agent', voiceId, llmModel, forceNew } = body;
+    const body = (await request.json().catch(() => ({}))) as VoiceRouteBody;
+    const { action = 'get_agent', llmModel, forceNew } = body;
+    const voiceId = normalizeVoiceId(body.voiceId);
+    const speed = clampSpeed(body.speed, ELEVENLABS_SPEED_MIN, ELEVENLABS_SPEED_MAX);
 
     if (action === 'get_agent') {
       // Check for a pre-configured agent ID in env
@@ -39,16 +51,18 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ agentId: envAgentId });
       }
 
-      // Check cache (skip if forceNew requested or model/voice changed)
-      const modelChanged = llmModel && cachedAgentModel && llmModel !== cachedAgentModel;
-      const voiceChanged = voiceId && cachedAgentVoice && voiceId !== cachedAgentVoice;
-      if (!forceNew && !modelChanged && !voiceChanged && cachedAgentId && Date.now() - agentCreatedAt < AGENT_CACHE_TTL) {
+      // Check cache (skip if forceNew requested or model/voice/speed changed)
+      const modelChanged = !!llmModel && !!cachedAgentModel && llmModel !== cachedAgentModel;
+      const voiceChanged = !!cachedAgentVoice && voiceId !== cachedAgentVoice;
+      const speedChanged = cachedAgentSpeed !== null && Math.abs(speed - cachedAgentSpeed) > 0.001;
+      if (!forceNew && !modelChanged && !voiceChanged && !speedChanged && cachedAgentId && Date.now() - agentCreatedAt < AGENT_CACHE_TTL) {
         return NextResponse.json({ agentId: cachedAgentId });
       }
 
       // Create a new agent with tool definitions
-      const config = buildAgentConfig({ voiceId, llmModel });
-      console.log('[Voice] Creating agent with', (config.conversation_config.agent.prompt as any).tools?.length || 0, 'tools');
+      const config = buildAgentConfig({ voiceId, llmModel, speed });
+      const toolCount = (config.conversation_config.agent.prompt as { tools?: unknown[] }).tools?.length || 0;
+      console.log('[Voice] Creating agent with', toolCount, 'tools');
 
       const response = await fetch(`${ELEVENLABS_API_URL}/convai/agents/create`, {
         method: 'POST',
@@ -68,10 +82,11 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      const data = await response.json();
+      const data = (await response.json()) as { agent_id: string };
       cachedAgentId = data.agent_id;
       cachedAgentModel = llmModel || null;
-      cachedAgentVoice = voiceId || null;
+      cachedAgentVoice = voiceId;
+      cachedAgentSpeed = speed;
       agentCreatedAt = Date.now();
 
       console.log('[Voice] Created ElevenLabs agent:', cachedAgentId);
@@ -82,15 +97,12 @@ export async function POST(request: NextRequest) {
       // Get agent ID first
       const agentId = process.env.ELEVENLABS_AGENT_ID || cachedAgentId;
       if (!agentId) {
-        return NextResponse.json(
-          { error: 'No agent ID available. Create an agent first.' },
-          { status: 400 }
-        );
+        throw new HttpError(400, 'No agent ID available. Create an agent first.');
       }
 
       // Request a signed URL for private sessions
       const response = await fetch(
-        `${ELEVENLABS_API_URL}/convai/conversation/get_signed_url?agent_id=${agentId}`,
+        `${ELEVENLABS_API_URL}/convai/conversation/get_signed_url?agent_id=${encodeURIComponent(agentId)}`,
         {
           method: 'GET',
           headers: {
@@ -108,16 +120,13 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      const data = await response.json();
+      const data = (await response.json()) as { signed_url: string };
       return NextResponse.json({ signedUrl: data.signed_url });
     }
 
-    return NextResponse.json({ error: 'Invalid action' }, { status: 400 });
-  } catch (error: any) {
+    throw new HttpError(400, 'Invalid action');
+  } catch (error) {
     console.error('[Voice] API error:', error);
-    return NextResponse.json(
-      { error: error.message || 'Internal server error' },
-      { status: 500 }
-    );
+    return errorResponse(error);
   }
 }

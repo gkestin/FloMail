@@ -556,53 +556,5 @@ function tryParsePartialJSON(str: string): Record<string, any> | null {
   return Object.keys(result).length > 0 ? result : null;
 }
 
-// Transcribe audio using Whisper
-export async function transcribeAudio(audioBlob: Blob): Promise<string> {
-  const openai = getOpenAIClient();
-
-  const file = new File([audioBlob], 'audio.webm', { type: audioBlob.type });
-
-  const response = await openai.audio.transcriptions.create({
-    file,
-    model: 'whisper-1',
-    language: 'en',
-  });
-
-  return response.text;
-}
-
-// Available TTS voices
-export const TTS_VOICES = {
-  'alloy': 'Alloy (Neutral)',
-  'echo': 'Echo (Male)',
-  'fable': 'Fable (Expressive)',
-  'onyx': 'Onyx (Deep Male)',
-  'nova': 'Nova (Female)',
-  'shimmer': 'Shimmer (Soft Female)',
-} as const;
-
-export type TTSVoice = keyof typeof TTS_VOICES;
-
-// Text-to-speech using OpenAI TTS
-export async function textToSpeech(
-  text: string, 
-  voice: TTSVoice = 'nova',
-  speed: number = 1.0
-): Promise<ArrayBuffer> {
-  const openai = getOpenAIClient();
-
-  // Clamp speed to valid range (0.25 to 4.0)
-  const clampedSpeed = Math.max(0.25, Math.min(4.0, speed));
-
-  const response = await openai.audio.speech.create({
-    model: 'tts-1', // Use tts-1-hd for higher quality if needed
-    voice: voice,
-    input: text,
-    speed: clampedSpeed,
-    response_format: 'mp3',
-  });
-
-  // Get the audio data as ArrayBuffer
-  const arrayBuffer = await response.arrayBuffer();
-  return arrayBuffer;
-}
+// Speech (STT/TTS) moved to src/lib/server/transcribe.ts and /api/ai/tts (ElevenLabs);
+// whisper-1 and tts-1 are shut down by OpenAI in early 2027.

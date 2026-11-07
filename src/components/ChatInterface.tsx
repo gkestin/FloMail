@@ -19,6 +19,7 @@ import {
 } from '@/lib/chat-persistence';
 import { getDraftForThread, FullGmailDraft } from '@/lib/gmail';
 import { TTSController, stopAllTTS } from './TTSController';
+import { authedFetch, authedBeacon, primeIdToken } from '@/lib/api-client';
 
 // Custom hook for button press animation
 function useButtonAnimation() {
@@ -187,16 +188,6 @@ function CopyButton({ content, className = '' }: { content: string; className?: 
       )}
     </button>
   );
-}
-
-// TTS settings helper export (used by settings panel)
-export function saveTTSSettings(settings: Partial<{ voice: string; speed: number; useNaturalVoice: boolean }>) {
-  if (typeof window === 'undefined') return;
-  try {
-    const stored = localStorage.getItem('flomail_tts_settings');
-    const current = stored ? JSON.parse(stored) : { voice: 'nova', speed: 1.0, useNaturalVoice: true };
-    localStorage.setItem('flomail_tts_settings', JSON.stringify({ ...current, ...settings }));
-  } catch {}
 }
 
 // Import folder type
@@ -1181,7 +1172,7 @@ export function ChatInterface({
       // Get access token for email search functionality
       const accessToken = await getAccessToken();
       
-      const response = await fetch('/api/ai/chat/stream', {
+      const response = await authedFetch('/api/ai/chat/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1552,8 +1543,8 @@ export function ChatInterface({
           try {
             const formData = new FormData();
             formData.append('audio', blob, 'recording.webm');
-            
-            const response = await fetch('/api/ai/transcribe', {
+
+            const response = await authedFetch('/api/ai/transcribe', {
               method: 'POST',
               body: formData,
             });
@@ -1700,7 +1691,7 @@ export function ChatInterface({
       const formData = new FormData();
       formData.append('audio', blob, 'recording.webm');
 
-      const response = await fetch('/api/ai/transcribe', {
+      const response = await authedFetch('/api/ai/transcribe', {
         method: 'POST',
         body: formData,
       });
@@ -1864,7 +1855,10 @@ export function ChatInterface({
     setPendingSend(pending);
     setIsSending(false);
 
-    // Background: grab a token for the sendBeacon unload path (best effort).
+    // Background: grab tokens for the sendBeacon unload path (best effort).
+    // Gmail access token goes in the body; the Firebase ID token is cached by
+    // api-client so authedBeacon can embed it synchronously on unload.
+    primeIdToken();
     getAccessToken().then(tok => {
       if (pendingSendRef.current?.confirmMessageId === confirmMessageId) {
         pendingSendRef.current = { ...pendingSendRef.current, accessToken: tok };
@@ -1895,18 +1889,14 @@ export function ChatInterface({
       pendingSendRef.current = null;
       // Reliable unload send: sendBeacon survives tab close where fetch does not.
       // The draft is still in Gmail, so even if this fails the email is preserved.
+      // /api/gmail/send requires auth; sendBeacon can't set headers, so
+      // authedBeacon embeds the cached Firebase ID token in the JSON body.
       const draftId = p.draft.gmailDraftId;
-      if (draftId && p.accessToken && typeof navigator !== 'undefined' && navigator.sendBeacon) {
-        try {
-          const blob = new Blob(
-            [JSON.stringify({ accessToken: p.accessToken, draftId })],
-            { type: 'application/json' }
-          );
-          navigator.sendBeacon('/api/gmail/send', blob);
+      if (draftId && p.accessToken) {
+        if (authedBeacon('/api/gmail/send', { accessToken: p.accessToken, draftId })) {
           return;
-        } catch {
-          // fall through to best-effort fetch
         }
+        // fall through to best-effort fetch
       }
       // Fallback (draft not yet persisted): best-effort keepalive send.
       if (onSendEmailRef.current) onSendEmailRef.current(p.draft).catch(() => {});

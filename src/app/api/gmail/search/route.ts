@@ -1,9 +1,18 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { requireUser, errorResponse } from '@/lib/server/auth';
 
 const GMAIL_API_BASE = 'https://gmail.googleapis.com/gmail/v1/users/me';
 const MAX_BODY_PER_MESSAGE = 1500;
 const BATCH_SIZE = 3;
 const BATCH_DELAY_MS = 150;
+
+interface GmailHeader { name: string; value: string }
+interface GmailPayload {
+  mimeType?: string;
+  body?: { data?: string };
+  parts?: GmailPayload[];
+  headers?: GmailHeader[];
+}
 
 function decodeBase64Url(str: string): string {
   const base64 = str.replace(/-/g, '+').replace(/_/g, '/');
@@ -23,7 +32,7 @@ function decodeBase64Url(str: string): string {
   }
 }
 
-function extractEmailBody(payload: any): string {
+function extractEmailBody(payload: GmailPayload): string {
   let text = '';
   let html = '';
 
@@ -67,6 +76,13 @@ function extractEmailBody(payload: any): string {
 }
 
 export async function POST(request: NextRequest) {
+  // Auth first: reads the user's mailbox.
+  try {
+    await requireUser(request);
+  } catch (e) {
+    return errorResponse(e);
+  }
+
   try {
     const { query, accessToken, maxResults = 5 } = await request.json();
 
@@ -147,9 +163,9 @@ export async function POST(request: NextRequest) {
 
         for (const message of detail.messages) {
           const headers = message.payload?.headers || [];
-          const subject = headers.find((h: any) => h.name === 'Subject')?.value || '(no subject)';
-          const from = headers.find((h: any) => h.name === 'From')?.value || 'Unknown';
-          const date = headers.find((h: any) => h.name === 'Date')?.value || '';
+          const subject = headers.find((h: GmailHeader) => h.name === 'Subject')?.value || '(no subject)';
+          const from = headers.find((h: GmailHeader) => h.name === 'From')?.value || 'Unknown';
+          const date = headers.find((h: GmailHeader) => h.name === 'Date')?.value || '';
 
           let body = extractEmailBody(message.payload);
           if (body.length > MAX_BODY_PER_MESSAGE) {

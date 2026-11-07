@@ -1,41 +1,30 @@
 import { NextRequest, NextResponse } from 'next/server';
-import OpenAI from 'openai';
+import { requireUser, errorResponse, HttpError } from '@/lib/server/auth';
+import { transcribeAudio } from '@/lib/server/transcribe';
 
+const MAX_AUDIO_BYTES = 25 * 1024 * 1024; // OpenAI's cap; Scribe allows far more
+
+/**
+ * POST /api/ai/transcribe  (auth: Firebase ID token)
+ * multipart/form-data: audio=<File>
+ * Returns: { text }   (header X-Transcribe-Provider: elevenlabs | openai)
+ */
 export async function POST(request: NextRequest) {
   try {
+    await requireUser(request);
+
     const formData = await request.formData();
-    const audioFile = formData.get('audio') as File;
-
-    if (!audioFile) {
-      return NextResponse.json(
-        { error: 'Audio file is required' },
-        { status: 400 }
-      );
+    const audioFile = formData.get('audio');
+    if (!(audioFile instanceof File) || audioFile.size === 0) {
+      throw new HttpError(400, 'Audio file is required');
+    }
+    if (audioFile.size > MAX_AUDIO_BYTES) {
+      throw new HttpError(413, 'Audio file too large (max 25 MB)');
     }
 
-    const apiKey = process.env.OPENAI_API_KEY;
-    if (!apiKey) {
-      return NextResponse.json(
-        { error: 'OpenAI API key is not configured' },
-        { status: 500 }
-      );
-    }
-
-    const openai = new OpenAI({ apiKey });
-
-    const response = await openai.audio.transcriptions.create({
-      file: audioFile,
-      model: 'whisper-1',
-      language: 'en',
-    });
-
-    return NextResponse.json({ text: response.text });
-  } catch (error: any) {
-    console.error('Transcription error:', error);
-    return NextResponse.json(
-      { error: error.message || 'Failed to transcribe audio' },
-      { status: 500 }
-    );
+    const { text, provider } = await transcribeAudio(audioFile);
+    return NextResponse.json({ text }, { headers: { 'X-Transcribe-Provider': provider } });
+  } catch (error) {
+    return errorResponse(error);
   }
 }
-
