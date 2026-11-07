@@ -45,11 +45,19 @@ export interface UseAgentTurnOptions {
   onNavigate?: (target: NavigateTarget) => void;
 }
 
+export interface AgentActionExtra {
+  text?: string;
+  draft?: EmailDraft | null;
+  /** confirm_batch / cancel_batch */
+  batchId?: string;
+  threadIds?: string[];
+}
+
 export interface AgentTurnApi {
   state: AgentViewState;
   sendTurn: (text: string) => Promise<void>;
   cancel: () => void;
-  runAction: (kind: AgentActionKind, extra?: { text?: string; draft?: EmailDraft | null }) => Promise<boolean>;
+  runAction: (kind: AgentActionKind, extra?: AgentActionExtra) => Promise<boolean>;
   /** Debounced PATCH of the DraftCard's edits to the session. */
   onDraftChanged: (draft: EmailDraft) => void;
   /** Commit a pending send right now (thread change / unmount). */
@@ -178,7 +186,7 @@ export function useAgentTurn(opts: UseAgentTurnOptions): AgentTurnApi {
     dispatch({ type: 'turn_done' });
   }, [dispatch]);
 
-  const runAction = useCallback(async (kind: AgentActionKind, extra?: { text?: string; draft?: EmailDraft | null }) => {
+  const runAction = useCallback(async (kind: AgentActionKind, extra?: AgentActionExtra) => {
     const { sessionId, mode, getFocus, getDraft } = optsRef.current;
     if (!sessionId) return false;
     if (kind === 'undo_send') clearCommitTimer();
@@ -190,6 +198,8 @@ export function useAgentTurn(opts: UseAgentTurnOptions): AgentTurnApi {
         text: extra?.text,
         draft: extra && 'draft' in extra ? extra.draft : getDraft(),
         focus: getFocus(),
+        batchId: extra?.batchId,
+        threadIds: extra?.threadIds,
       });
       res.events.forEach(dispatch);
       return res.ok;

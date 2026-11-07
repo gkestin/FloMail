@@ -23,7 +23,8 @@ import { authedFetch, authedBeacon, primeIdToken } from '@/lib/api-client';
 import { takePendingPrompt } from '@/lib/pending-prompt'; // v2 intelligence: Brief card "Nudge" hand-off
 import { useAgentTurn } from '@/hooks/useAgentTurn';
 import { composeSessionId, threadSessionId, type NavigateTarget } from '@/lib/agent-client';
-import type { UIEvent as AgentUIEvent } from '@/lib/agent/types';
+import type { UIEvent as AgentUIEvent, InboxBrief, WaitingOnItem } from '@/lib/agent/types';
+import { AgentBatchPreview, AgentBriefCard, AgentWaitingOnCard } from './AgentIntelCards';
 
 // Custom hook for button press animation
 function useButtonAnimation() {
@@ -262,6 +263,8 @@ interface UIMessage extends ChatMessage {
     date: string; // ISO date string
     confirmed: boolean; // Whether user confirmed
   };
+  // v2 intelligence cards (brief / waiting-on) rendered in the chat flow
+  intel?: { kind: 'brief'; brief: InboxBrief } | { kind: 'waiting_on'; items: WaitingOnItem[] };
 }
 
 export function ChatInterface({
@@ -465,6 +468,12 @@ export function ChatInterface({
         break;
       case 'summary':
         if (last?.kind === 'summary') v2UpsertAssistant(last.id, event.text, false); break;
+      case 'brief':
+        setMessages(prev => [...prev, { id: `v2-brief-${Date.now()}`, role: 'assistant' as const, content: '', timestamp: new Date(), intel: { kind: 'brief', brief: event.brief } }]);
+        break;
+      case 'waiting_on':
+        setMessages(prev => [...prev, { id: `v2-waiting-${Date.now()}`, role: 'assistant' as const, content: '', timestamp: new Date(), intel: { kind: 'waiting_on', items: event.items } }]);
+        break;
       case 'notice':
         v2AddSystem(event.text); break;
       case 'error':
@@ -3131,6 +3140,17 @@ export function ChatInterface({
               </div>
             )}
 
+            {/* v2 intelligence cards: brief / waiting-on (compact, in the chat flow) */}
+            {message.intel && (
+              <div className="w-full max-w-[85%] mt-1">
+                {message.intel.kind === 'brief' ? (
+                  <AgentBriefCard brief={message.intel.brief} onOpenThread={onNavigateToThread} />
+                ) : (
+                  <AgentWaitingOnCard items={message.intel.items} onOpenThread={onNavigateToThread} />
+                )}
+              </div>
+            )}
+
             {/* Draft card - active, cancelled, saved, or sent */}
             {message.draft && message.role === 'assistant' && (
               <div className="w-full max-w-[85%] mt-3">
@@ -3271,6 +3291,13 @@ export function ChatInterface({
               isSaving={isSaving}
               isDeleting={isDeleting}
             />
+          </motion.div>
+        )}
+
+        {/* v2: pending batch preview (confirm / cancel run through the session so "undo" works) */}
+        {agentV2 && v2.state.batchPreview && (
+          <motion.div key={v2.state.batchPreview.batchId} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} className="w-full max-w-[85%] mt-3">
+            <AgentBatchPreview preview={v2.state.batchPreview} runAction={v2.runAction} />
           </motion.div>
         )}
 

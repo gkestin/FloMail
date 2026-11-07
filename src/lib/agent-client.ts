@@ -4,9 +4,9 @@
  * undo-send commit (+ sendBeacon) and the ONE reducer that turns UIEvents into
  * a view-model shared by text mode (useAgentTurn) and VoiceModeInterfaceV2.
  */
-import { getAuth } from 'firebase/auth';
 import { collection, onSnapshot, orderBy, query, where, type Unsubscribe } from 'firebase/firestore';
 import type { EmailDraft } from '@/types';
+import { authedBeacon, authedFetch as baseAuthedFetch, getIdToken } from '@/lib/api-client';
 import { db } from '@/lib/firebase';
 import type {
   AgentMode,
@@ -18,24 +18,21 @@ import type {
   SessionFocus,
   UIEvent,
   UndoableActionKind,
+  WaitingOnItem,
 } from '@/lib/agent/types';
 
 // ---------------------------------------------------------------------------
 // Transport
 // ---------------------------------------------------------------------------
 
-export async function getIdToken(): Promise<string> {
-  const user = getAuth().currentUser;
-  if (!user) throw new Error('Not signed in');
-  return user.getIdToken();
-}
+// Auth lives in ONE place (src/lib/api-client.ts: token cache, 401 retry, beacon).
+export { authedBeacon, getIdToken };
 
-export async function authedFetch(input: string, init: RequestInit = {}): Promise<Response> {
-  const token = await getIdToken();
+/** api-client's authedFetch, plus the JSON Content-Type every agent route expects when a body is sent. */
+export async function authedFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers || {});
-  headers.set('Authorization', `Bearer ${token}`);
   if (init.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
-  return fetch(input, { ...init, headers });
+  return baseAuthedFetch(input, { ...init, headers });
 }
 
 async function readError(res: Response): Promise<string> {
@@ -157,7 +154,7 @@ export function commitSendBeacon(sessionId: string, idToken: string): boolean {
   }
 }
 
-export type AgentActionKind = 'undo_send' | 'undo_last' | 'send' | 'discard_draft' | 'save_draft' | 'inject_context';
+export type AgentActionKind = 'undo_send' | 'undo_last' | 'send' | 'discard_draft' | 'save_draft' | 'inject_context' | 'confirm_batch' | 'cancel_batch';
 
 export interface AgentActionRequest {
   sessionId: string;
@@ -166,6 +163,10 @@ export interface AgentActionRequest {
   text?: string;
   draft?: EmailDraft | null;
   focus?: Partial<SessionFocus>;
+  /** confirm_batch / cancel_batch: the preview id (from the batch_preview event). */
+  batchId?: string;
+  /** confirm_batch: subset the user kept checked (default = all selected). */
+  threadIds?: string[];
 }
 
 export interface AgentActionResponse {
@@ -228,7 +229,10 @@ export type TranscriptItem =
   | { kind: 'summary'; id: string; text: string; sourceMessageIds: string[]; threadId: string; at: number }
   | { kind: 'sent'; id: string; to: string[]; at: number }
   | { kind: 'notice'; id: string; text: string; level: 'info' | 'error'; at: number }
-  | { kind: 'context'; id: string; text: string; at: number };
+  | { kind: 'context'; id: string; text: string; at: number }
+  // Inbox-level intelligence cards, kept in transcript order (docs/UX-INTENT.md "Open app, no thread" / "Waiting-on").
+  | { kind: 'brief'; id: string; brief: InboxBrief; at: number }
+  | { kind: 'waiting_on'; id: string; items: WaitingOnItem[]; at: number };
 
 export type NavigateTarget = Extract<UIEvent, { type: 'navigate' }>['target'];
 
@@ -376,19 +380,16 @@ export function applyUIEvent(state: AgentViewState, event: UIEvent): AgentViewSt
       return push(next, { kind: 'summary', id, text: event.text, sourceMessageIds: event.sourceMessageIds, threadId: event.threadId, at: Date.now() });
     }
     case 'brief':
-      return { ...state, brief: event.brief };
+      return addTranscriptItem({ ...state, brief: event.brief }, { kind: 'brief', brief: event.brief });
     case 'batch_preview':
       return { ...state, batchPreview: { batchId: event.batchId, action: event.action, items: event.items } };
     case 'batch_done':
-      return addTranscriptItem({ ...state, batchPreview: null, lastActionUndoUntil: event.undoUntil ?? null }, {
-        kind: 'action',
-        action: state.batchPreview?.action ?? 'batch',
-        label: `Done: ${event.count} emails`,
-        threadIds: [],
-        undoUntil: event.undoUntil,
-      });
+      // The `action` event that follows (confirm_batch) adds the marker + undo banner; here just drop the preview.
+      return { ...state, batchPreview: null, lastActionUndoUntil: event.undoUntil ?? null };
+    case 'batch_cancelled':
+      return { ...state, batchPreview: null };
     case 'waiting_on':
-      return state;
+      return addTranscriptItem(state, { kind: 'waiting_on', items: event.items });
     case 'ledger':
       return { ...state, ledger: event.entries };
     case 'notice':

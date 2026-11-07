@@ -193,7 +193,8 @@ const batchAction: AgentTool<BatchArgs> = {
         customDate: args.custom_date,
         timeZone: (ctx as { tz?: string }).tz,
       });
-      ctx.emit({ type: 'batch_preview', batchId: preview.batchId, action: args.action === 'unsubscribe' ? 'unsubscribe' : 'batch', items: preview.items });
+      // The concrete verb (archive / star / snooze / unsubscribe) so the preview card can say "Archive 14 threads?".
+      ctx.emit({ type: 'batch_preview', batchId: preview.batchId, action: args.action, items: preview.items });
       const selected = preview.items.filter((i) => i.selected);
       if (selected.length === 0) {
         const why = preview.skipped.length ? ` (${preview.skipped.length} found but none has a one-click unsubscribe)` : '';
@@ -275,6 +276,7 @@ const cancelBatchTool: AgentTool<{ batch_id?: string }> = {
     try {
       const batchId = args.batch_id || (await getLatestPendingBatch(ctx.uid))?.id;
       if (batchId) await cancelBatch(ctx.uid, batchId);
+      ctx.emit({ type: 'batch_cancelled', batchId });
       ctx.emit({ type: 'notice', text: 'Batch cancelled — nothing was changed.' });
       return { content: 'Cancelled. Nothing was changed.' };
     } catch (e) {

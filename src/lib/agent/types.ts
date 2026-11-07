@@ -168,6 +168,7 @@ export type UIEvent =
   | { type: 'brief'; brief: InboxBrief }
   | { type: 'batch_preview'; batchId: string; action: UndoableActionKind | 'unsubscribe'; items: BatchPreviewItem[] }
   | { type: 'batch_done'; batchId: string; count: number; undoUntil?: number }
+  | { type: 'batch_cancelled'; batchId?: string } // preview dismissed (cancel_batch) — screen drops the list
   | { type: 'waiting_on'; items: WaitingOnItem[] }
   | { type: 'ledger'; entries: LedgerEntry[] }
   | { type: 'notice'; text: string } // non-error information ("Restored unsent draft")

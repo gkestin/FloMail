@@ -7,12 +7,16 @@
  *   'discard_draft'  — Discard on the DraftCard
  *   'save_draft'     — Save on the DraftCard (sync to Gmail)
  *   'inject_context' — note for the next turn ("Now viewing: …")
+ *   'confirm_batch'  — Confirm on the batch preview card ({ batchId, threadIds? });
+ *                      runs the brain's confirm_batch tool so lastAction/undo and the ledger are set
+ *   'cancel_batch'   — Cancel on the batch preview card ({ batchId })
  * Responds with { events: UIEvent[] } produced by the action (same reducer).
  */
 import type { NextRequest } from 'next/server';
 import { CollectSink } from '@/lib/agent/events';
 import { parseDraftPatch, parseFocusPatch, parseMode, readJson, requireSessionId } from '@/lib/agent/http';
 import { withAgentContext } from '@/lib/agent/loop';
+import { getTool } from '@/lib/agent/tools';
 import { undoLastAction } from '@/lib/agent/tools/actions';
 import { clearDraft, syncGmailDraft } from '@/lib/agent/tools/draft';
 import { armSend, cancelSend } from '@/lib/agent/tools/send';
@@ -24,8 +28,31 @@ import { HttpError, errorResponse, requireUser } from '@/lib/server/auth';
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-const KINDS = ['undo_send', 'undo_last', 'send', 'discard_draft', 'save_draft', 'inject_context'] as const;
+const KINDS = ['undo_send', 'undo_last', 'send', 'discard_draft', 'save_draft', 'inject_context', 'confirm_batch', 'cancel_batch'] as const;
 type ActionKind = (typeof KINDS)[number];
+
+interface BatchArgs {
+  batchId?: string;
+  threadIds?: string[];
+}
+
+function parseBatchArgs(body: Record<string, unknown>): BatchArgs {
+  return {
+    batchId: typeof body.batchId === 'string' && body.batchId ? body.batchId : undefined,
+    threadIds: Array.isArray(body.threadIds) ? (body.threadIds as unknown[]).filter((t): t is string => typeof t === 'string') : undefined,
+  };
+}
+
+/** Run one of the brain's registered tools directly (no model round-trip); it emits its own events. */
+async function runTool(ctx: AgentContext, name: string, args: Record<string, unknown>): Promise<ToolResult> {
+  const tool = getTool(name);
+  if (!tool) throw new HttpError(500, `Tool ${name} is not registered`);
+  ctx.emit({ type: 'tool_started', name, label: typeof tool.statusLabel === 'function' ? tool.statusLabel(args) : tool.statusLabel });
+  const result = await tool.execute(ctx, args);
+  const ok = !result.content.startsWith('ERROR:');
+  ctx.emit({ type: 'tool_finished', name, label: typeof tool.statusLabel === 'function' ? tool.statusLabel(args) : tool.statusLabel, ok, summary: result.content.slice(0, 160) });
+  return result;
+}
 
 function parseKind(value: unknown): ActionKind {
   if (typeof value === 'string' && (KINDS as readonly string[]).includes(value)) return value as ActionKind;
@@ -59,8 +86,12 @@ function inject(ctx: AgentContext, text: string): ToolResult {
   return { content: 'noted' };
 }
 
-async function runAction(ctx: AgentContext, kind: ActionKind, text: string): Promise<ToolResult> {
+async function runAction(ctx: AgentContext, kind: ActionKind, text: string, batch: BatchArgs): Promise<ToolResult> {
   switch (kind) {
+    case 'confirm_batch':
+      return runTool(ctx, 'confirm_batch', { batch_id: batch.batchId, thread_ids: batch.threadIds });
+    case 'cancel_batch':
+      return runTool(ctx, 'cancel_batch', { batch_id: batch.batchId });
     case 'undo_send':
       return cancelSend(ctx);
     case 'undo_last':
@@ -99,7 +130,7 @@ export async function POST(req: NextRequest): Promise<Response> {
       },
       async (ctx) => {
         try {
-          return await runAction(ctx, kind, typeof body.text === 'string' ? body.text : '');
+          return await runAction(ctx, kind, typeof body.text === 'string' ? body.text : '', parseBatchArgs(body));
         } catch (e) {
           if (e instanceof HttpError) throw e;
           const message = errorText(e);

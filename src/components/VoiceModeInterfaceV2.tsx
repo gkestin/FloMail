@@ -12,6 +12,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { AlertCircle, ArrowRight, ChevronDown, Ghost, Keyboard, Loader2, Pause, Play, RotateCcw, Send, X } from 'lucide-react';
 import { useConversation } from '@elevenlabs/react';
+import { AgentBatchPreview, AgentBriefCard, AgentWaitingOnCard } from './AgentIntelCards';
 import { DraftCard } from './DraftCard';
 import { ProfessionalEmailRenderer } from './ProfessionalEmailRenderer';
 import { TTSController } from './TTSController';
@@ -19,6 +20,7 @@ import type { MailFolder } from './InboxList';
 import type { EmailDraft, EmailThread } from '@/types';
 import { useAuth } from '@/contexts/AuthContext';
 import { useAgentTurn } from '@/hooks/useAgentTurn';
+import { useNativeVoiceSession } from '@/hooks/useNativeVoiceSession';
 import { VoiceSoundEffects, buildDynamicFirstMessage } from '@/lib/voice-agent';
 import {
   authedFetch,
@@ -153,7 +155,14 @@ function StatusDot({ status }: { status: VoiceStatus }) {
   );
 }
 
-function TranscriptBubble({ item, dimmed, readAloud }: { item: TranscriptItem; dimmed: boolean; readAloud: boolean }) {
+function TranscriptBubble({ item, dimmed, readAloud, onOpenThread }: { item: TranscriptItem; dimmed: boolean; readAloud: boolean; onOpenThread?: (threadId: string) => void }) {
+  // Inbox-level intelligence cards (brief / waiting-on) render as compact cards in the flow.
+  if (item.kind === 'brief') {
+    return <div className={`max-w-[92%] ${dimmed ? 'opacity-60' : ''}`}><AgentBriefCard brief={item.brief} onOpenThread={onOpenThread} /></div>;
+  }
+  if (item.kind === 'waiting_on') {
+    return <div className={`max-w-[92%] ${dimmed ? 'opacity-60' : ''}`}><AgentWaitingOnCard items={item.items} onOpenThread={onOpenThread} /></div>;
+  }
   if (item.kind === 'context') {
     return (
       <div className="flex items-center gap-2 py-1 w-full">
@@ -348,6 +357,7 @@ export function VoiceModeInterfaceV2({
   });
   const conversationRef = useRef(conversation);
   conversationRef.current = conversation;
+  useNativeVoiceSession(conversation.status === 'connected'); // iOS shell: keep screen awake during a session
 
   const greeting = useCallback((): string => {
     const t = propsRef.current.thread;
@@ -652,9 +662,16 @@ export function VoiceModeInterfaceV2({
                 <div className="h-px flex-1" style={{ background: 'var(--border-subtle)', opacity: 0.5 }} />
               </div>
             )}
-            <TranscriptBubble item={item} dimmed={historyDividerIndex > 0 && idx < historyDividerIndex} readAloud={offlineAssistantIds.has(item.id)} />
+            <TranscriptBubble item={item} dimmed={historyDividerIndex > 0 && idx < historyDividerIndex} readAloud={offlineAssistantIds.has(item.id)} onOpenThread={onNavigateToThread} />
           </motion.div>
         ))}
+
+        {/* Pending batch preview (confirm / cancel go through the session so "undo" works) */}
+        {view.batchPreview && (
+          <motion.div key={view.batchPreview.batchId} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} className="max-w-[92%]">
+            <AgentBatchPreview preview={view.batchPreview} runAction={agent.runAction} />
+          </motion.div>
+        )}
 
         {view.transcript.some((i) => i.kind === 'sent') && view.transcript[view.transcript.length - 1]?.kind === 'sent' && (
           <div className="flex items-center gap-1.5">

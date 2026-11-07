@@ -635,6 +635,28 @@ export function FloMailApp() {
   }, [handleOpenThreadById]);
   // ──────────────────────────────────────────────────────────────────────────
 
+  // ── v2 intelligence: Gmail push watch registration (new-mail toast / brief refresh) ──
+  // Best-effort, once per signed-in session and at most once per 24 h. The server
+  // answers with an error when Pub/Sub is not configured; that must never reach the user.
+  useEffect(() => {
+    if (!user?.uid || typeof window === 'undefined') return;
+    const KEY = 'flomail_watch_registered_at';
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    try {
+      const last = Number(window.localStorage.getItem(KEY) || 0);
+      if (last && Date.now() - last < DAY_MS) return;
+    } catch { /* storage unavailable: just try */ }
+    let cancelled = false;
+    authedFetch('/api/gmail/watch', { method: 'POST' })
+      .then((res) => {
+        if (cancelled || !res.ok) return;
+        try { window.localStorage.setItem(KEY, String(Date.now())); } catch { /* ignore */ }
+      })
+      .catch(() => { /* not signed in yet / Pub/Sub not configured: silent */ });
+    return () => { cancelled = true; };
+  }, [user?.uid]);
+  // ──────────────────────────────────────────────────────────────────────────
+
   const handleBack = useCallback(() => {
     // Use browser history if available
     window.history.back();
@@ -1953,12 +1975,17 @@ export function FloMailApp() {
                 onClick={() => updateAgentV2(!agentV2)}
                 className="w-full flex items-center justify-between px-4 py-3 hover:bg-white/5 transition-colors"
                 style={{ borderBottom: '1px solid var(--border-subtle)' }}
-                title="One server-side agent for text and voice. Off = classic (v1) behaviour."
+                title="One server-side agent for text + voice. Needs the v2 env vars — see docs/runbook/brain.md. Off = classic (v1) behaviour."
               >
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <Sparkles className="w-4 h-4 flex-shrink-0" style={{ color: 'rgb(6, 182, 212)' }} />
-                  <span className="text-xs font-medium uppercase tracking-wide truncate" style={{ color: 'var(--text-secondary)' }}>
-                    Agent v2 (one brain, server-side) — beta
+                  <Sparkles className="w-4 h-4 flex-shrink-0 self-start mt-0.5" style={{ color: 'rgb(6, 182, 212)' }} />
+                  <span className="flex flex-col min-w-0 text-left">
+                    <span className="text-xs font-medium uppercase tracking-wide truncate" style={{ color: 'var(--text-secondary)' }}>
+                      Agent v2 — beta
+                    </span>
+                    <span className="text-[11px] leading-snug" style={{ color: 'var(--text-muted)' }}>
+                      One server-side agent for text + voice. Needs the v2 env vars — see docs/runbook/brain.md
+                    </span>
                   </span>
                 </div>
                 <span
