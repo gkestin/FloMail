@@ -12,9 +12,8 @@
  */
 import 'server-only';
 import { runExpiredSnoozesJob } from './expired-snoozes';
-// MERGE OWNER: wire the other v2 jobs here once their modules land.
-// import { runPendingSendsJob } from './pending-sends';
-// import { runWatchRenewalJob } from './watch-renewal';
+import { runPendingSendsJob } from './pending-sends';
+import { runWatchRenewalJob } from './watch-renewal';
 
 export interface JobContext {
   /** The instant the run started; jobs compare against this, not Date.now(). */
@@ -30,9 +29,10 @@ export interface Job {
 
 export const JOBS: Job[] = [
   { name: 'expired-snoozes', run: runExpiredSnoozesJob },
-  // MERGE OWNER: register the other v2 jobs (modules owned by other workstreams):
-  // { name: 'pending-sends', run: runPendingSendsJob },   // overdue pendingSend → commit (drafts.send)
-  // { name: 'watch-renewal', run: runWatchRenewalJob },   // Gmail users.watch renewal (daily)
+  // overdue pendingSend → commit (drafts.send). Takes epoch ms, returns a typed interface.
+  { name: 'pending-sends', run: async (ctx) => ({ ...(await runPendingSendsJob(ctx.now.getTime())) }) },
+  // Gmail users.watch renewal (watches expiring within 2 days). Safe every tick.
+  { name: 'watch-renewal', run: async (ctx) => ({ ...(await runWatchRenewalJob(ctx.now.getTime())) }) },
 ];
 
 export type JobOutcome = Record<string, unknown> | { error: string };

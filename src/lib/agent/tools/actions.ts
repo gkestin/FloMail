@@ -4,6 +4,7 @@
  * see snooze.ts for their undo handlers).
  */
 import { archiveThread, moveToInbox, starThread, unstarThread } from '@/lib/gmail';
+import { undoBatch } from '@/lib/intelligence/batch';
 import type { EmailThread } from '@/types';
 import type { AgentContext, AgentTool, JSONSchema, LastAction, ToolResult, UndoableActionKind } from '../types';
 import { describeThread, errorText, fail, isToolResult, ok, requireFocusThread } from './helpers';
@@ -52,26 +53,34 @@ async function runSimple(ctx: AgentContext, key: keyof typeof SIMPLE_ACTIONS): P
   return ok(`${action.verb} ${describeThread(thread)}. Undoable for five seconds.`);
 }
 
-const INVERSE: Record<UndoableActionKind, ((token: string, threadId: string) => Promise<void>) | null> = {
+const INVERSE: Record<Exclude<UndoableActionKind, 'snooze' | 'unsnooze' | 'batch'>, (token: string, threadId: string) => Promise<void>> = {
   archive: moveToInbox,
   move_to_inbox: archiveThread,
   star: unstarThread,
   unstar: starThread,
-  snooze: null,
-  unsnooze: null,
-  batch: null,
 };
+
+/**
+ * Reverse a batch. confirm_batch (lib/intelligence/tools.ts) stores executeBatch's
+ * undoData `{ action, threadIds, snoozeLabelId? }` on lastAction; undoBatch reads
+ * exactly that shape. Fall back to lastAction.threadIds when the stored list is empty.
+ */
+async function reverseBatch(ctx: AgentContext, last: LastAction): Promise<void> {
+  const stored = last.undoData ?? {};
+  const undoData: Record<string, unknown> = {
+    ...stored,
+    action: stored.action ?? 'archive',
+    threadIds: Array.isArray(stored.threadIds) && stored.threadIds.length > 0 ? stored.threadIds : last.threadIds,
+  };
+  const result = await undoBatch({ uid: ctx.uid, accessToken: ctx.accessToken, undoData });
+  if (result.failed.length > 0 && result.count === 0) throw new Error('none of the threads could be reversed');
+  if (result.failed.length > 0) ctx.emit({ type: 'notice', text: `${result.label}; ${result.failed.length} could not be reversed.` });
+}
 
 async function reverse(ctx: AgentContext, last: LastAction): Promise<void> {
   if (last.kind === 'snooze') return undoSnooze(ctx, last);
   if (last.kind === 'unsnooze') return undoUnsnooze(ctx, last);
-  if (last.kind === 'batch') {
-    const inner = (last.undoData?.action as UndoableActionKind | undefined) || 'archive';
-    const fn = INVERSE[inner];
-    if (!fn) throw new Error('This batch cannot be undone automatically.');
-    for (const id of last.threadIds) await fn(ctx.accessToken, id);
-    return;
-  }
+  if (last.kind === 'batch') return reverseBatch(ctx, last);
   const fn = INVERSE[last.kind];
   if (!fn) throw new Error('Nothing to reverse.');
   for (const id of last.threadIds) await fn(ctx.accessToken, id);
@@ -129,7 +138,7 @@ export const unstarEmailTool: AgentTool = {
 
 export const undoLastActionTool: AgentTool = {
   name: 'undo_last_action',
-  description: 'Reverse the most recent archive / star / snooze / move while its five-second undo window is open. Use when the user says undo (and there is no pending send).',
+  description: 'Reverse the most recent archive / star / snooze / move / batch while its five-second undo window is open. Use when the user says undo (and there is no pending send).',
   input_schema: EMPTY_SCHEMA,
   statusLabel: 'Undoing…',
   execute: async (ctx) => undoLastAction(ctx),

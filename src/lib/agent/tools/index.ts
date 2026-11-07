@@ -3,6 +3,7 @@
  * user's Gmail token (ctx.accessToken) and emits UI events through ctx.emit.
  */
 import type { AgentMode, AgentTool } from '../types';
+import { INTELLIGENCE_TOOLS } from '@/lib/intelligence/tools';
 import { archiveEmailTool, moveToInboxTool, starEmailTool, undoLastActionTool, unstarEmailTool } from './actions';
 import { discardDraftTool, getDraftContentTool, prepareDraftTool, updateDraftTool } from './draft';
 import { goToInboxTool, goToNextEmailTool, goToPreviousEmailTool, openThreadTool } from './navigate';
@@ -11,7 +12,8 @@ import { browseUrlTool, searchEmailsTool, webSearchTool } from './search';
 import { sendEmailTool, undoSendTool } from './send';
 import { snoozeEmailTool, unsnoozeEmailTool } from './snooze';
 
-export const ALL_TOOLS: AgentTool[] = [
+/** Core brain tools (mail actions, drafts, navigation, search). */
+const BRAIN_TOOLS: AgentTool[] = [
   prepareDraftTool,
   updateDraftTool,
   discardDraftTool,
@@ -36,6 +38,22 @@ export const ALL_TOOLS: AgentTool[] = [
   browseUrlTool,
   getSessionLedgerTool,
 ];
+
+/** Inbox-level intelligence (brief, triage, waiting-on, batch, contacts, style). */
+function dedupeByName(...lists: AgentTool[][]): AgentTool[] {
+  const seen = new Set<string>();
+  const out: AgentTool[] = [];
+  for (const list of lists) {
+    for (const tool of list) {
+      if (seen.has(tool.name)) continue; // first registration wins (brain tools come first)
+      seen.add(tool.name);
+      out.push(tool);
+    }
+  }
+  return out;
+}
+
+export const ALL_TOOLS: AgentTool[] = dedupeByName(BRAIN_TOOLS, INTELLIGENCE_TOOLS);
 
 const BY_NAME = new Map(ALL_TOOLS.map((t) => [t.name, t]));
 

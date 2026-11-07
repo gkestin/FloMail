@@ -13,7 +13,7 @@ const jiti = createJiti(import.meta.url, {
 });
 
 const { buildDraft, applyDraftPatch, subjectFor } = await jiti.import(path.join(root, 'src/lib/agent/draft-builder.ts'));
-const { calculateSnoozeUntil, localParts } = await jiti.import(path.join(root, 'src/lib/agent/snooze-time.ts'));
+const { computeSnoozeUntil, resolveAgentSnoozeDate, formatSnoozeTime, describeSnoozeOptions } = await jiti.import(path.join(root, 'src/lib/snooze-options.ts'));
 const { buildSystemPrompt } = await jiti.import(path.join(root, 'src/lib/agent/prompt.ts'));
 const { capHistory } = await jiti.import(path.join(root, 'src/lib/agent/session.ts'));
 const { isPrivateAddress } = await jiti.import(path.join(root, 'src/lib/agent/tools/search.ts'));
@@ -99,20 +99,24 @@ test('draft patch replaces only given fields', () => {
   assert.deepEqual(p.to, d.to);
 });
 
-test('snooze presets follow the picker table in the user timezone', () => {
+test('agent snooze presets use the shared picker table in the user timezone', () => {
   const now = new Date('2026-11-07T20:30:00Z'); // Sat 15:30 New York (EST, UTC-5)
   const tz = 'America/New_York';
-  const tomorrow = calculateSnoozeUntil('tomorrow', now, tz);
-  assert.deepEqual(localParts(tomorrow, tz), { year: 2026, month: 11, day: 8, hour: 13, minute: 0, weekday: 0 });
-  const weekend = calculateSnoozeUntil('this_weekend', now, tz);
-  assert.deepEqual(localParts(weekend, tz), { year: 2026, month: 11, day: 8, hour: 13, minute: 0, weekday: 0 });
-  assert.equal(calculateSnoozeUntil('later_today', now, tz).getTime(), now.getTime() + 4 * 3600_000);
-  assert.equal(calculateSnoozeUntil('in_30_minutes', now, tz).getTime(), now.getTime() + 30 * 60_000);
-  assert.equal(calculateSnoozeUntil('custom', now, tz, '2026-11-10T12:00:00-05:00').toISOString(), '2026-11-10T17:00:00.000Z');
-  assert.throws(() => calculateSnoozeUntil('custom', now, tz, 'nope'));
-  // DST edge: Sat Mar 7 2026 → Sunday Mar 8 1 PM EDT = 17:00Z
-  const dst = calculateSnoozeUntil('tomorrow', new Date('2026-03-07T15:00:00Z'), tz);
-  assert.equal(dst.toISOString(), '2026-03-08T17:00:00.000Z');
+  // tomorrow = Sun Nov 8, 8:00 AM EST = 13:00Z
+  assert.equal(computeSnoozeUntil('tomorrow', now, { timeZone: tz }).toISOString(), '2026-11-08T13:00:00.000Z');
+  // this_weekend from Saturday = NEXT Saturday (Nov 14) 8:00 AM EST
+  assert.equal(computeSnoozeUntil('this_weekend', now, { timeZone: tz }).toISOString(), '2026-11-14T13:00:00.000Z');
+  // later_today after 3 PM = now + 4 h rounded to the hour (19:30 → 20:00 EST = 01:00Z)
+  assert.equal(computeSnoozeUntil('later_today', now, { timeZone: tz }).toISOString(), '2026-11-08T01:00:00.000Z');
+  assert.equal(computeSnoozeUntil('in_30_minutes', now, { timeZone: tz }).getTime(), now.getTime() + 30 * 60_000);
+  // The agent resolver is lenient: valid custom ISO is honoured, garbage falls back to tomorrow.
+  assert.equal(resolveAgentSnoozeDate('custom', '2026-11-10T12:00:00-05:00', now, tz).toISOString(), '2026-11-10T17:00:00.000Z');
+  assert.equal(resolveAgentSnoozeDate('custom', 'nope', now, tz).toISOString(), '2026-11-08T13:00:00.000Z');
+  // DST edge: Sat Mar 7 2026 → Sunday Mar 8 8 AM EDT = 12:00Z
+  assert.equal(computeSnoozeUntil('tomorrow', new Date('2026-03-07T15:00:00Z'), { timeZone: tz }).toISOString(), '2026-03-08T12:00:00.000Z');
+  // Spoken/written result text is built from the same formatter.
+  assert.equal(formatSnoozeTime(computeSnoozeUntil('tomorrow', now, { timeZone: tz }), now, tz), 'Tomorrow, 8:00 AM');
+  assert.match(describeSnoozeOptions(now, tz), /tomorrow → Tomorrow, 8:00 AM/);
 });
 
 test('history cap drops oldest without orphaning tool results', () => {

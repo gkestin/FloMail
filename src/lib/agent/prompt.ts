@@ -8,6 +8,7 @@
  */
 
 import type { AIDraftingPreferences, EmailMessage, EmailThread } from '@/types';
+import { describeSnoozeOptions } from '@/lib/snooze-options';
 import { extractTextFromHtml } from '@/lib/voice-agent';
 import type { AgentMode, AgentSession, LedgerEntry, MailFolderId } from './types';
 
@@ -28,10 +29,12 @@ export interface PromptInput {
   focusThread?: EmailThread | null;
   folder: MailFolderId;
   session: AgentSession;
-  /** users/{uid}/settings/styleProfile.promptText (written by another workstream). */
+  /** Learned writing style (lib/intelligence/style-profile getStylePromptText). */
   styleProfileText?: string;
-  /** users/{uid}/contacts/{emailLower}.notes for the focus thread's participants. */
+  /** Structured notes for the focus thread's participants (used by tests / callers that build their own list). */
   contactNotes?: ContactNote[];
+  /** Pre-rendered "Known contacts:" block from lib/intelligence/contacts contactNotesToPrompt. Wins over contactNotes. */
+  contactNotesText?: string;
 }
 
 export interface PromptOptions {
@@ -120,9 +123,18 @@ export function formatNow(now: Date, tz?: string): string {
   }
 }
 
+/** Snooze presets with their resolved times (same table as the picker, lib/snooze-options.ts). */
+function snoozePresetLines(now: Date, tz?: string): string {
+  try {
+    return describeSnoozeOptions(now, tz);
+  } catch {
+    return describeSnoozeOptions(now);
+  }
+}
+
 function dateSection(now: Date, tz?: string): string {
   const zone = tz || 'UTC';
-  return `CURRENT DATE/TIME: ${formatNow(now, tz)} (timezone ${zone}). Use it for snooze times; pass custom_date as ISO 8601 with the user's offset.`;
+  return `CURRENT DATE/TIME: ${formatNow(now, tz)} (timezone ${zone}). Use it for snooze times; pass custom_date as ISO 8601 with the user's offset.\nSNOOZE PRESETS (snooze_until → when it comes back):\n${snoozePresetLines(now, tz)}`;
 }
 
 const TONE_TEXT: Record<string, string> = {
@@ -292,7 +304,8 @@ function focusSection(session: AgentSession, hasThread: boolean): string {
   return `NAVIGATION: go_to_next_email / go_to_previous_email move through the list; go_to_inbox returns to it.${pos}`;
 }
 
-function contactsSection(notes: ContactNote[] | undefined): string {
+function contactsSection(notes: ContactNote[] | undefined, text?: string): string {
+  if (text?.trim()) return `WHAT YOU KNOW ABOUT THESE PEOPLE:\n${clip(text.trim().replace(/^Known contacts:\s*/i, ''), 900)}`;
   if (!notes?.length) return '';
   const lines = notes
     .filter((n) => n.notes?.trim())
@@ -324,7 +337,7 @@ export function buildSystemPrompt(input: PromptInput, opts: PromptOptions = {}):
     pendingContextSection(input.session),
     focusSection(input.session, !!thread),
     thread ? buildEmailContext(thread, input.folder, input.userEmail, budget) : '',
-    contactsSection(input.contactNotes),
+    contactsSection(input.contactNotes, input.contactNotesText),
     draftSummary(input.session),
   ];
   return sections.filter((s) => s && s.trim()).join('\n\n');

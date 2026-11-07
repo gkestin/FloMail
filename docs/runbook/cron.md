@@ -133,6 +133,16 @@ is a `FAILED_PRECONDITION` message containing a console URL that creates exactly
 the missing index — opening that link is a valid shortcut. Index builds take a
 few minutes; the job keeps failing (harmlessly) until then.
 
+The **pending-sends** job (undo-send backstop, `src/lib/server/jobs/pending-sends.ts`)
+runs the same kind of collection-group query on `agentSessions` ordered by
+`pendingSend.commitAt`. `firestore.indexes.json` carries a second `fieldOverrides`
+entry for `agentSessions` / `pendingSend.commitAt` with `COLLECTION_GROUP`
+ASCENDING scope; the `firebase deploy --only firestore:indexes` above creates
+both. For the REST route, repeat the `curl` with
+`collectionGroups/agentSessions/fields/pendingSend.commitAt`. Until the index
+exists `jobs["pending-sends"].error` reports the same `FAILED_PRECONDITION`
+(with its own console link); the client-side 5 s commit still sends the mail.
+
 Rules: `firestore.rules` is unchanged by the cron work — the admin SDK bypasses
 rules, and the client's own writes to `snoozedEmails` / `recentlyUnsnoozed`
 are already allowed for the owner.

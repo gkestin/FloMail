@@ -1,13 +1,14 @@
 /**
- * Model access for the intelligence layer. Model ids come from the existing
- * constants (see docs/ARCHITECTURE-V2.md "Models"); the merge owner should
- * re-point these two constants at src/lib/agent/models.ts once it lands.
+ * Model access for the intelligence layer. Model ids come from the ONE
+ * registry in src/lib/agent/models.ts (docs/ARCHITECTURE-V2.md "Models");
+ * bump them there.
  */
 import 'server-only';
 import Anthropic from '@anthropic-ai/sdk';
+import { DEFAULT_MODEL_ID, FAST_MODEL_ID } from '@/lib/agent/models';
 
-export const DEFAULT_MODEL = 'claude-sonnet-5';
-export const FAST_MODEL = 'claude-haiku-4-5';
+export const DEFAULT_MODEL: string = DEFAULT_MODEL_ID;
+export const FAST_MODEL: string = FAST_MODEL_ID;
 
 let client: Anthropic | undefined;
 
