@@ -16,7 +16,10 @@ const { buildDraft, applyDraftPatch, subjectFor } = await jiti.import(path.join(
 const { computeSnoozeUntil, resolveAgentSnoozeDate, formatSnoozeTime, describeSnoozeOptions } = await jiti.import(path.join(root, 'src/lib/snooze-options.ts'));
 const { buildSystemPrompt } = await jiti.import(path.join(root, 'src/lib/agent/prompt.ts'));
 const { capHistory } = await jiti.import(path.join(root, 'src/lib/agent/session.ts'));
-const { isPrivateAddress } = await jiti.import(path.join(root, 'src/lib/agent/tools/search.ts'));
+const { checkPublicHttpUrl } = await jiti.import(path.join(root, 'src/lib/server/ssrf-guard.ts'));
+const { draftForStorage, attachRefsFromGmailDraft, needsAttachmentFetch } = await jiti.import(path.join(root, 'src/lib/agent/draft-storage.ts'));
+const { mergePendingContext } = await jiti.import(path.join(root, 'src/lib/agent/loop.ts'));
+const { resolveCommitFromSession, applyUIEvent, initialAgentView } = await jiti.import(path.join(root, 'src/lib/agent/view-model.ts'));
 
 let passed = 0;
 function test(name, fn) {
@@ -159,11 +162,65 @@ test('prompt contains mode section, [YOU] marker, ledger and context notes', () 
   assert.match(text, /No email thread is open/);
 });
 
-test('SSRF guard classifies private addresses', () => {
-  for (const ip of ['127.0.0.1', '10.1.2.3', '172.16.0.1', '172.31.255.255', '192.168.1.1', '169.254.169.254', '::1', '::ffff:10.0.0.1', 'fd00::1']) {
-    assert.equal(isPrivateAddress(ip), true, ip);
+test('browse_url goes through the shared SSRF guard', () => {
+  for (const host of ['127.0.0.1', '10.1.2.3', '172.16.0.1', '192.168.1.1', '169.254.169.254', '[::1]', '[::ffff:10.0.0.1]', 'localhost', 'metadata.google.internal']) {
+    assert.equal(checkPublicHttpUrl(`http://${host}/x`).ok, false, host);
   }
-  for (const ip of ['8.8.8.8', '172.32.0.1', '2606:4700::1111']) assert.equal(isPrivateAddress(ip), false, ip);
+  assert.equal(checkPublicHttpUrl('https://example.com/page').ok, true);
+  assert.equal(checkPublicHttpUrl('ftp://example.com/page').ok, false);
+});
+
+test('attachment bytes never reach the session document', () => {
+  const draft = {
+    to: ['a@b.com'], subject: 'S', body: 'B', type: 'new',
+    attachments: [
+      { filename: 'big.pdf', mimeType: 'application/pdf', size: 20_000_000, data: 'x'.repeat(1000) },
+      { filename: 'orig.xlsx', mimeType: 'application/x', size: 10, messageId: 'm1', attachmentId: 'a1', isFromOriginal: true },
+    ],
+  };
+  const stored = draftForStorage(draft);
+  assert.equal(stored.attachments[0].data, undefined);
+  assert.equal(stored.attachments[0].filename, 'big.pdf');
+  assert.equal(stored.attachments[0].size, 20_000_000);
+  assert.equal(draft.attachments[0].data.length, 1000, 'input not mutated');
+  assert.ok(JSON.stringify(stored).length < 1000);
+  // After a Gmail save, uploads point at the saved draft's parts so bytes can be re-fetched on rebuild.
+  const refs = [{ messageId: 'd9', attachmentId: 'p1', filename: 'big.pdf', size: 20_000_000 }];
+  const linked = attachRefsFromGmailDraft(stored.attachments, refs);
+  assert.equal(linked[0].attachmentId, 'p1');
+  assert.equal(needsAttachmentFetch(linked[0]), true);
+  assert.equal(needsAttachmentFetch(draft.attachments[0]), false, 'has data already');
+  assert.equal(needsAttachmentFetch(linked[1]), true, 'forwarded original');
+});
+
+test('pendingContext: inject_context survives the turn save, consumed notes are dropped', () => {
+  // A note added by another request while this turn ran, one this turn showed the model, one this request added.
+  const out = mergePendingContext(['New mail from Dana', 'Now viewing: Bob — Lunch'], ['Now viewing: Bob — Lunch'], ['Now viewing: Sarah — Budget']);
+  assert.deepEqual(out, ['New mail from Dana', 'Now viewing: Sarah — Budget']);
+  assert.deepEqual(mergePendingContext(['a'], [], ['a']), ['a'], 'deduped');
+  assert.equal(mergePendingContext([], [], Array.from({ length: 15 }, (_, i) => `n${i}`)).length, 10, 'capped');
+});
+
+test("commit answered 'none': only a missing draft counts as sent", () => {
+  const pending = { draftId: 'd1' };
+  assert.equal(resolveCommitFromSession(null, pending), 'unknown');
+  assert.equal(resolveCommitFromSession({ draft: undefined }, pending), 'sent');
+  assert.equal(resolveCommitFromSession({ draft: { to: [], subject: '', body: '', type: 'new', gmailDraftId: 'd1' } }, pending), 'cancelled');
+  assert.equal(resolveCommitFromSession({ draft: { to: [], subject: '', body: '', type: 'new' } }, pending), 'cancelled');
+  assert.equal(resolveCommitFromSession({ draft: { to: [], subject: '', body: '', type: 'new', gmailDraftId: 'other' } }, pending), 'sent');
+});
+
+test('reducer: send_pending → cancelled restores no draft on its own; committed marks sent', () => {
+  const pending = { draftId: 'd1', to: ['a@b.com'], subject: 'S', commitAt: Date.now() + 5000, createdAt: Date.now() };
+  let st = applyUIEvent(initialAgentView(), { type: 'draft', draft: { to: ['a@b.com'], subject: 'S', body: 'B', type: 'new', gmailDraftId: 'd1' } });
+  st = applyUIEvent(st, { type: 'send_pending', pending });
+  assert.equal(st.draft, null);
+  assert.deepEqual(st.pendingSend, pending);
+  const cancelled = applyUIEvent(st, { type: 'send_cancelled', draftId: 'd1' });
+  assert.equal(cancelled.pendingSend, null);
+  const sent = applyUIEvent(st, { type: 'send_committed', draftId: 'd1', to: ['a@b.com'] });
+  assert.equal(sent.pendingSend, null);
+  assert.equal(sent.transcript[sent.transcript.length - 1].kind, 'sent');
 });
 
 console.log(`\n${passed} checks passed`);

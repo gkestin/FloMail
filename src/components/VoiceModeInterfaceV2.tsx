@@ -84,6 +84,8 @@ function threadHeadline(thread: EmailThread | undefined): string {
 }
 
 const LAST_SEQ_KEY = 'flomail_v2_voice_lastseq';
+/** Extra time the client commit waits once the user starts talking inside the undo window. */
+const SPEECH_UNDO_GRACE_MS = 3_000;
 
 /** Where the event subscription should start: after the last event this tab saw, else "now" with clock-skew slack. */
 function initialSinceSeq(sessionId: string): number {
@@ -338,6 +340,8 @@ export function VoiceModeInterfaceV2({
       if (role === 'user') {
         setTentativeTranscript('');
         setIsThinking(true);
+        // The user said something inside the undo window: hold the client commit so a spoken "undo" wins.
+        agentRef.current.extendCommit(SPEECH_UNDO_GRACE_MS);
         agentRef.current.addItem({ kind: 'user', text });
       } else {
         setIsThinking(false);
@@ -347,11 +351,15 @@ export function VoiceModeInterfaceV2({
     onModeChange: ({ mode }) => {
       if (mode === 'speaking') setIsThinking(false);
     },
+    onInterruption: () => agentRef.current.extendCommit(SPEECH_UNDO_GRACE_MS),
     onDebug: (event: unknown) => {
       const e = event as { type?: string; tentative_user_transcription_event?: { user_transcript?: string } };
       if (e?.type === 'tentative_user_transcript') {
         const t = e.tentative_user_transcription_event?.user_transcript;
-        if (t?.trim()) setTentativeTranscript(t.trim());
+        if (t?.trim()) {
+          setTentativeTranscript(t.trim());
+          agentRef.current.extendCommit(SPEECH_UNDO_GRACE_MS);
+        }
       }
     },
   });

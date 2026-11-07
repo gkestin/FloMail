@@ -12,7 +12,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { EmailDraft } from '@/types';
-import type { AgentMode, SessionFocus, UIEvent } from '@/lib/agent/types';
+import type { AgentMode, PendingSend, SessionFocus, UIEvent } from '@/lib/agent/types';
 import {
   addTranscriptItem,
   agentAction,
@@ -20,9 +20,11 @@ import {
   commitSend,
   commitSendBeacon,
   consumeNavigate,
+  fetchSession,
   getIdToken,
   initialAgentView,
   patchSession,
+  resolveCommitFromSession,
   streamTurn,
   userTz,
   type AgentActionKind,
@@ -62,6 +64,8 @@ export interface AgentTurnApi {
   onDraftChanged: (draft: EmailDraft) => void;
   /** Commit a pending send right now (thread change / unmount). */
   commitNow: () => Promise<void>;
+  /** Push the client commit back (user started talking: a spoken "undo" must win). */
+  extendCommit: (ms: number) => void;
   /** Whether a send is inside its undo window. */
   hasPendingSend: () => boolean;
   /** Feed an event from another transport (Firestore events in voice mode, action responses). */
@@ -73,6 +77,15 @@ export interface AgentTurnApi {
 }
 
 const DRAFT_PATCH_DEBOUNCE_MS = 500;
+/** Wait before re-checking a commit the server reported as retrying / in progress. */
+const COMMIT_RECHECK_MS = 15_000;
+
+interface ArmedSend {
+  /** Session the send belongs to — captured when it was armed, so a later thread change cannot redirect the commit. */
+  sessionId: string;
+  pending: PendingSend;
+  deadline: number;
+}
 
 export function useAgentTurn(opts: UseAgentTurnOptions): AgentTurnApi {
   const [state, setState] = useState<AgentViewState>(initialAgentView);
@@ -85,8 +98,14 @@ export function useAgentTurn(opts: UseAgentTurnOptions): AgentTurnApi {
   const beaconTokenRef = useRef<string | null>(null);
   const draftPatchTimerRef = useRef<NodeJS.Timeout | null>(null);
   const lastDraftRef = useRef<EmailDraft | null>(null);
+  const armedRef = useRef<ArmedSend | null>(null);
 
   const dispatch = useCallback((event: UIEvent): AgentViewState => {
+    if (event.type === 'send_pending' && optsRef.current.sessionId) {
+      armedRef.current = { sessionId: optsRef.current.sessionId, pending: event.pending, deadline: event.pending.commitAt };
+    } else if (event.type === 'send_committed' || event.type === 'send_cancelled') {
+      armedRef.current = null;
+    }
     const next = applyUIEvent(stateRef.current, event);
     stateRef.current = next;
     setState(next);
@@ -105,27 +124,75 @@ export function useAgentTurn(opts: UseAgentTurnOptions): AgentTurnApi {
     commitTimerRef.current = null;
   }, []);
 
+  const armTimer = useCallback((fn: () => void, delayMs: number) => {
+    if (commitTimerRef.current) clearTimeout(commitTimerRef.current);
+    commitTimerRef.current = setTimeout(() => {
+      commitTimerRef.current = null;
+      fn();
+    }, Math.max(0, delayMs));
+  }, []);
+
+  /**
+   * The server has no pendingSend for this session ('none'): it was committed
+   * (cron / another tab) or cancelled (undo elsewhere). Only a `send_committed`
+   * event is proof of sending, so look at the live session: the draft is gone
+   * once drafts.send ran and still there after a cancel.
+   */
+  const resolveUnknownOutcome = useCallback(async (armed: ArmedSend) => {
+    let verdict: ReturnType<typeof resolveCommitFromSession> = 'unknown';
+    let session: Awaited<ReturnType<typeof fetchSession>> = null;
+    try {
+      session = await fetchSession(armed.sessionId);
+      verdict = resolveCommitFromSession(session, armed.pending);
+    } catch {
+      verdict = 'unknown';
+    }
+    if (verdict === 'sent') {
+      dispatch({ type: 'send_committed', draftId: armed.pending.draftId, to: armed.pending.to });
+      return;
+    }
+    dispatch({ type: 'send_cancelled', draftId: armed.pending.draftId });
+    if (verdict === 'cancelled') {
+      if (session?.draft) dispatch({ type: 'draft', draft: session.draft });
+      dispatch({ type: 'notice', text: 'That send was cancelled elsewhere; the draft is still here.' });
+      return;
+    }
+    dispatch({ type: 'notice', text: `Couldn't confirm whether the email to ${armed.pending.to.join(', ')} went out — check Sent in Gmail.` });
+  }, [dispatch]);
+
   const commitNow = useCallback(async () => {
-    const pending = stateRef.current.pendingSend;
-    const sessionId = optsRef.current.sessionId;
+    const armed = armedRef.current;
     clearCommitTimer();
-    if (!pending || !sessionId) return;
+    if (!armed) return;
+    const { pending, sessionId } = armed;
     try {
       const outcome = await commitSend(sessionId);
-      // 'none' = already committed elsewhere (cron sweeper / another tab) — the mail went out.
-      if (outcome.status === 'sent' || outcome.status === 'already_gone' || outcome.status === 'none') {
-        dispatch({ type: 'send_committed', draftId: pending.draftId, to: pending.to });
-      } else if (outcome.status === 'failed') {
-        dispatch({ type: 'send_cancelled', draftId: pending.draftId });
-        if (lastDraftRef.current) dispatch({ type: 'draft', draft: lastDraftRef.current });
-        dispatch({ type: 'error', text: `Couldn't send to ${pending.to.join(', ')} — it is still saved as a draft.` });
-      } else {
-        dispatch({ type: 'send_cancelled', draftId: pending.draftId });
+      switch (outcome.status) {
+        case 'sent':
+        case 'already_gone':
+          dispatch({ type: 'send_committed', draftId: pending.draftId, to: pending.to });
+          return;
+        case 'failed':
+          dispatch({ type: 'send_cancelled', draftId: pending.draftId });
+          if (lastDraftRef.current) dispatch({ type: 'draft', draft: lastDraftRef.current });
+          dispatch({ type: 'error', text: `Couldn't send to ${pending.to.join(', ')} — it is still saved as a draft.` });
+          return;
+        case 'retrying':
+        case 'in_progress':
+          // Still pending server-side (undo still works); the sweeper retries too. Re-check soon.
+          if (outcome.status === 'retrying') dispatch({ type: 'notice', text: 'Gmail is slow — still trying to send. You can still undo.' });
+          armTimer(() => void commitNow(), COMMIT_RECHECK_MS);
+          return;
+        case 'none':
+          await resolveUnknownOutcome(armed);
+          return;
+        default:
+          armTimer(() => void commitNow(), COMMIT_RECHECK_MS);
       }
     } catch (e) {
       dispatch({ type: 'error', text: `Send failed: ${e instanceof Error ? e.message : String(e)}. The draft is still in Gmail.` });
     }
-  }, [clearCommitTimer, dispatch]);
+  }, [armTimer, clearCommitTimer, dispatch, resolveUnknownOutcome]);
 
   // Arm the commit timer + beacon token whenever a send becomes pending.
   useEffect(() => {
@@ -135,19 +202,27 @@ export function useAgentTurn(opts: UseAgentTurnOptions): AgentTurnApi {
       return;
     }
     if (commitTimerRef.current) return;
-    const delay = Math.max(0, pending.commitAt - Date.now());
-    commitTimerRef.current = setTimeout(() => void commitNow(), delay);
+    armTimer(() => void commitNow(), pending.commitAt - Date.now());
     getIdToken().then((t) => { beaconTokenRef.current = t; }).catch(() => undefined);
-  }, [state.pendingSend, clearCommitTimer, commitNow]);
+  }, [state.pendingSend, armTimer, clearCommitTimer, commitNow]);
+
+  /** User started talking: give a spoken "undo" ~3 s to land before the client commits. */
+  const extendCommit = useCallback((ms: number) => {
+    const armed = armedRef.current;
+    if (!armed || !commitTimerRef.current) return;
+    const remaining = armed.deadline - Date.now();
+    const delay = Math.max(remaining, ms);
+    armed.deadline = Date.now() + delay;
+    armTimer(() => void commitNow(), delay);
+  }, [armTimer, commitNow]);
 
   // Tab close: beacon the commit (the draft stays in Gmail if this fails).
   useEffect(() => {
     const onPageHide = (): void => {
-      const pending = stateRef.current.pendingSend;
-      const sessionId = optsRef.current.sessionId;
-      if (!pending || !sessionId) return;
+      const armed = armedRef.current;
+      if (!armed) return;
       clearCommitTimer();
-      if (beaconTokenRef.current) commitSendBeacon(sessionId, beaconTokenRef.current);
+      if (beaconTokenRef.current) commitSendBeacon(armed.sessionId, beaconTokenRef.current);
     };
     window.addEventListener('pagehide', onPageHide);
     return () => window.removeEventListener('pagehide', onPageHide);
@@ -187,7 +262,9 @@ export function useAgentTurn(opts: UseAgentTurnOptions): AgentTurnApi {
   }, [dispatch]);
 
   const runAction = useCallback(async (kind: AgentActionKind, extra?: AgentActionExtra) => {
-    const { sessionId, mode, getFocus, getDraft } = optsRef.current;
+    const { mode, getFocus, getDraft } = optsRef.current;
+    // Undo always targets the session that armed the send, whatever is on screen now.
+    const sessionId = kind === 'undo_send' ? armedRef.current?.sessionId ?? optsRef.current.sessionId : optsRef.current.sessionId;
     if (!sessionId) return false;
     if (kind === 'undo_send') clearCommitTimer();
     try {
@@ -202,12 +279,15 @@ export function useAgentTurn(opts: UseAgentTurnOptions): AgentTurnApi {
         threadIds: extra?.threadIds,
       });
       res.events.forEach(dispatch);
+      // Undo refused (already being sent / gone): find out what happened instead of leaving the banner up.
+      if (kind === 'undo_send' && !res.ok && armedRef.current) void commitNow();
       return res.ok;
     } catch (e) {
       dispatch({ type: 'error', text: e instanceof Error ? e.message : 'Action failed' });
+      if (kind === 'undo_send' && armedRef.current) armTimer(() => void commitNow(), 2_000);
       return false;
     }
-  }, [clearCommitTimer, dispatch]);
+  }, [armTimer, clearCommitTimer, commitNow, dispatch]);
 
   const onDraftChanged = useCallback((draft: EmailDraft) => {
     lastDraftRef.current = draft;
@@ -238,5 +318,5 @@ export function useAgentTurn(opts: UseAgentTurnOptions): AgentTurnApi {
     if (draftPatchTimerRef.current) clearTimeout(draftPatchTimerRef.current);
   }, []);
 
-  return { state, sendTurn, cancel, runAction, onDraftChanged, commitNow, hasPendingSend, dispatch, addItem, replaceState };
+  return { state, sendTurn, cancel, runAction, onDraftChanged, commitNow, extendCommit, hasPendingSend, dispatch, addItem, replaceState };
 }
