@@ -450,21 +450,23 @@ The `gmailDraftId` is tracked in the `EmailDraft` type and persisted in chat his
 - Keyboard shortcuts
 - Outlook/Microsoft 365 provider support (mail-driver architecture ready)
 
-## iOS App (When Ready)
+## iOS App
 
-The app is currently a **PWA** (add to home screen from Safari). When you need App Store distribution or push notifications, wrap with **Capacitor** - no code changes required:
+The web app is still a **PWA** (add to home screen from Safari), and the repo
+now also carries a **Capacitor iOS shell** (`ios/`, `capacitor.config.ts`) that
+loads the deployed site in a WKWebView. The shell exists for phone-in-pocket
+voice: it declares background audio so the microphone keeps working when the
+screen locks, which a PWA cannot do. Sign-in happens in the system browser
+and hands tokens back through `flomail://auth` (Google refuses embedded web
+views).
 
 ```bash
-npm install @capacitor/core @capacitor/cli @capacitor/ios
-npx cap init FloMail com.flomail.app
-npx cap add ios
-npx cap open ios  # Opens in Xcode
+npm install
+npx cap sync ios   # after config/plugin changes
+npx cap open ios   # Xcode (macOS only)
 ```
 
-Add plugins as needed:
-```bash
-npm install @capacitor/push-notifications  # Push notifications
-npm install @capacitor/haptics              # Haptic feedback
-```
+Full setup, signing, TestFlight, local-server testing, the OAuth handoff and
+the background-audio checklist: **`docs/runbook/ios.md`**.
 
 **Note:** React Native would require a full UI rewrite. Capacitor wraps the existing web app as-is.

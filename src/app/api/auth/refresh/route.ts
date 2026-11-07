@@ -33,10 +33,12 @@ export async function POST(request: NextRequest) {
       const errorData = await response.json();
       console.error('Token refresh failed:', errorData);
       
-      // If refresh token is invalid/revoked, user needs to re-authenticate
+      // If refresh token is invalid/revoked (incl. the 7-day expiry of a
+      // Testing-status OAuth app), the user must reconnect Gmail. The client
+      // keeps its Firebase session and shows the reconnect banner.
       if (errorData.error === 'invalid_grant') {
         return NextResponse.json(
-          { error: 'Session expired. Please sign in again.' },
+          { error: 'reauth_required', message: 'Gmail session expired. Please reconnect.' },
           { status: 401 }
         );
       }

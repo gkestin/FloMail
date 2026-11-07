@@ -45,3 +45,7 @@ coverage
 !package-lock.json
 
 
+
+# Native shells (built with Xcode, not part of the web image)
+ios
+capacitor.config.ts
