@@ -56,8 +56,10 @@ src/
 │   ├── email-cache.ts         # Client-side caching for emails
 │   ├── email-parsing.ts       # Email utilities (unsubscribe, address parsing, TLS info)
 │   ├── chat-persistence.ts    # Firestore persistence for per-thread chat history
-│   ├── snooze-persistence.ts  # Firestore persistence for snooze/unsnooze tracking
-│   ├── snooze-server.ts       # Server-side snooze utilities
+│   ├── snooze-options.ts      # THE snooze preset table (picker + agent + server)
+│   ├── snooze-persistence.ts  # Firestore persistence for snooze/unsnooze tracking (client)
+│   ├── server/snooze.ts       # Admin-SDK snooze helpers (v2 tool, cron job)
+│   ├── server/jobs/           # Background jobs run by /api/cron/process
 │   └── mail-driver/           # Multi-provider abstraction (Gmail driver, future Outlook)
 └── types/
     └── index.ts               # TypeScript interfaces
@@ -236,15 +238,14 @@ npm run dev -- -p 3001
 FloMail implements email snooze using Gmail labels + Firestore:
 
 **How it works:**
-- When you snooze an email, it gets a `FloMail/Snoozed` label in Gmail and is removed from inbox
-- Snooze timing is tracked in Firestore (`snoozedEmails` collection)
-- When the app is open, it polls every 60 seconds to check for expired snoozes
-- Expired snoozes are automatically moved back to inbox with a `FloMail/Unsnoozed` label
+- When you snooze an email, the Firestore tracking record (`users/{uid}/snoozedEmails/{threadId}`) is written **first**, then the thread gets a `FloMail/Snoozed` label in Gmail and leaves the inbox; if the label change fails the record is rolled back
+- A server-side job (`/api/cron/process`, Cloud Scheduler every minute — see `docs/runbook/cron.md`) wakes expired snoozes even when no browser is open: it moves the thread back to the inbox with a `FloMail/Unsnoozed` label, deletes the record and writes `recentlyUnsnoozed`
+- The app keeps a 5-minute fallback check while it is open (idempotent with the server)
 - Recently unsnoozed emails show an orange "Unsnoozed" badge for 24 hours
 
-**Snooze options:**
+**Snooze options** (one table, `src/lib/snooze-options.ts`, shared by the picker and the AI agent; all in your local time):
 - **Quick snooze**: 30 minutes, 1 hour, 3 hours
-- **Schedule**: Later today (+4h), Tomorrow (1 PM), This weekend (Sunday 1 PM)
+- **Schedule**: Later today (6 PM, or +4 h rounded to the hour if it's after 3 PM), Tomorrow (8 AM), This weekend (Saturday 8 AM), Next week (Monday 8 AM)
 - **Custom**: Pick any date and time
 - **Repeat**: One-click to repeat your last snooze choice
 
@@ -438,6 +439,7 @@ The `gmailDraftId` is tracked in the `EmailDraft` type and persisted in chat his
 | `/api/unsubscribe` | Proxy for List-Unsubscribe POST requests |
 | `/api/ai/chat/stream` | Streaming AI chat with tool calling |
 | `/api/snooze` | Snooze/unsnooze Gmail operations |
+| `/api/cron/process` | Background jobs (snooze wake, …), called by Cloud Scheduler with `x-cron-secret` |
 | `/api/search` | Web search via Tavily |
 | `/api/browse` | URL content fetching |
 
@@ -446,7 +448,6 @@ The `gmailDraftId` is tracked in the `EmailDraft` type and persisted in chat his
 - Task manager integration
 - Custom labels management
 - Keyboard shortcuts
-- Background snooze processing (currently only processes when app is open)
 - Outlook/Microsoft 365 provider support (mail-driver architecture ready)
 
 ## iOS App (When Ready)

@@ -63,6 +63,29 @@ else
     echo "⚠️  ELEVENLABS_API_KEY not set - voice mode will be disabled"
 fi
 
+# v2 server-side vars (cron, voice custom-LLM, Gmail push, agent). Optional:
+# warn when missing, never fail -- the matching feature is simply off.
+# See docs/runbook/cron.md.
+optional_vars=(
+    "CRON_SECRET:/api/cron/process will reject every call (snooze wake, pending sends stay client-only)"
+    "ELEVENLABS_CUSTOM_LLM_SECRET:ElevenLabs custom-LLM endpoint (/api/agent/llm) will reject calls"
+    "PUBSUB_VERIFICATION_TOKEN:Gmail Pub/Sub push (/api/gmail/push) will reject calls"
+    "PUBLIC_BASE_URL:callbacks that need the public URL will fall back to the request host"
+    "GCP_PROJECT:defaults to the Firebase project id where needed"
+    "GMAIL_PUBSUB_TOPIC:Gmail watch (new-mail notifications) will be disabled"
+)
+
+for entry in "${optional_vars[@]}"; do
+    var="${entry%%:*}"
+    note="${entry#*:}"
+    if [ -n "${!var}" ]; then
+        SUBSTITUTIONS="$SUBSTITUTIONS,_${var}=${!var}"
+        echo "✅ $var found"
+    else
+        echo "⚠️  $var not set - $note"
+    fi
+done
+
 # Run Cloud Build with substitutions
 gcloud builds submit \
   --config=cloudbuild.yaml \
@@ -74,3 +97,7 @@ echo "✅ Deployment complete!"
 echo ""
 echo "🌐 Your app is live at:"
 gcloud run services describe flomail --region us-central1 --format="value(status.url)"
+echo ""
+echo "ℹ️  First deploy of the v2 background jobs? Follow docs/runbook/cron.md:"
+echo "   grant roles/datastore.user to the Cloud Run service account, deploy the"
+echo "   Firestore indexes, and create the every-minute Cloud Scheduler job."
