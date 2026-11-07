@@ -14,6 +14,7 @@ import {
   Timestamp,
   serverTimestamp
 } from 'firebase/firestore';
+import { computeSnoozeUntil, formatSnoozeTime, type SnoozeOptionId } from './snooze-options';
 
 // ============================================================================
 // TYPES
@@ -21,6 +22,8 @@ import {
 
 /**
  * A snoozed email record stored in Firestore
+ * (users/{uid}/snoozedEmails/{threadId}). The server-side wake job
+ * (src/lib/server/jobs/expired-snoozes.ts) reads the same shape.
  */
 export interface SnoozedEmail {
   id: string;              // Firestore doc ID (same as threadId for simplicity)
@@ -31,107 +34,29 @@ export interface SnoozedEmail {
   subject: string;         // For display in snoozed list
   snippet: string;         // Preview text
   senderName: string;      // Who sent the email
+  attempts?: number;       // Server wake attempts that failed (job stops after 5)
+  lastError?: string;      // Last server wake error, for debugging
 }
 
 /**
- * Snooze time options for the picker
+ * Snooze time options. The canonical table (labels, times, spoken forms) lives
+ * in ./snooze-options.ts and is shared with the picker and the agents.
  */
-export type SnoozeOption = 
-  | 'later_today'      // 4 hours from now
-  | 'tomorrow'         // Tomorrow at 1pm
-  | 'this_weekend'     // Sunday at 1pm
-  | 'in_30_minutes'    // 30 minutes from now
-  | 'in_1_hour'        // 1 hour from now
-  | 'in_3_hours'       // 3 hours from now
-  | 'custom';          // User picks date/time
+export type SnoozeOption = SnoozeOptionId;
 
 // ============================================================================
 // HELPER FUNCTIONS
 // ============================================================================
 
 /**
- * Calculate the unsnooze time based on the selected option
+ * Calculate the unsnooze time based on the selected option (local time).
+ * Thin wrapper over the shared table so existing call sites keep working.
  */
 export function calculateSnoozeUntil(option: SnoozeOption, customDate?: Date): Date {
-  const now = new Date();
-  
-  switch (option) {
-    case 'later_today': {
-      // 4 hours from now
-      return new Date(now.getTime() + 4 * 60 * 60 * 1000);
-    }
-    
-    case 'tomorrow': {
-      // Tomorrow at 1 PM
-      const tomorrow = new Date(now);
-      tomorrow.setDate(tomorrow.getDate() + 1);
-      tomorrow.setHours(13, 0, 0, 0);
-      return tomorrow;
-    }
-    
-    case 'this_weekend': {
-      // Sunday at 1 PM
-      const sunday = new Date(now);
-      const daysUntilSunday = (7 - now.getDay()) % 7 || 7;
-      sunday.setDate(now.getDate() + daysUntilSunday);
-      sunday.setHours(13, 0, 0, 0);
-      return sunday;
-    }
-    
-    case 'in_30_minutes': {
-      return new Date(now.getTime() + 30 * 60 * 1000);
-    }
-    
-    case 'in_1_hour': {
-      return new Date(now.getTime() + 60 * 60 * 1000);
-    }
-    
-    case 'in_3_hours': {
-      return new Date(now.getTime() + 3 * 60 * 60 * 1000);
-    }
-    
-    case 'custom': {
-      if (!customDate) {
-        throw new Error('Custom date is required for custom snooze option');
-      }
-      return customDate;
-    }
-    
-    default:
-      throw new Error(`Unknown snooze option: ${option}`);
-  }
+  return computeSnoozeUntil(option, new Date(), { customDate });
 }
 
-/**
- * Format a snooze time for display
- */
-export function formatSnoozeTime(date: Date): string {
-  const now = new Date();
-  const tomorrow = new Date(now);
-  tomorrow.setDate(tomorrow.getDate() + 1);
-  
-  const isToday = date.toDateString() === now.toDateString();
-  const isTomorrow = date.toDateString() === tomorrow.toDateString();
-  
-  const timeStr = date.toLocaleTimeString('en-US', { 
-    hour: 'numeric', 
-    minute: '2-digit',
-    hour12: true 
-  });
-  
-  if (isToday) {
-    return `Today, ${timeStr}`;
-  } else if (isTomorrow) {
-    return `Tomorrow, ${timeStr}`;
-  } else {
-    const dayStr = date.toLocaleDateString('en-US', { 
-      weekday: 'short',
-      month: 'short', 
-      day: 'numeric' 
-    });
-    return `${dayStr}, ${timeStr}`;
-  }
-}
+export { formatSnoozeTime };
 
 // ============================================================================
 // FIRESTORE OPERATIONS

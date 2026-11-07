@@ -8,6 +8,7 @@ import { ThreadPreview } from './ThreadPreview';
 import { WaveformVisualizer } from './WaveformVisualizer';
 import { ChatMessage, EmailThread, EmailDraft, AIProvider, AIDraftingPreferences } from '@/types';
 import { ToolCall, buildDraftFromToolCall, buildReplyQuote } from '@/lib/agent-tools';
+import { resolveAgentSnoozeDate } from '@/lib/snooze-options';
 import { useAuth } from '@/contexts/AuthContext';
 import { 
   loadThreadChat, 
@@ -1070,42 +1071,11 @@ export function ChatInterface({
           break;
         case 'snooze_email':
           if (onSnooze) {
-            const snoozeUntilArg = toolCall.arguments.snooze_until as string;
-            const customDate = toolCall.arguments.custom_date as string | undefined;
-            
-            // Calculate the snooze date
-            let snoozeDate: Date;
-            const now = new Date();
-            
-            switch (snoozeUntilArg) {
-              case 'later_today':
-                snoozeDate = new Date(now);
-                snoozeDate.setHours(18, 0, 0, 0);
-                if (snoozeDate <= now) snoozeDate.setDate(snoozeDate.getDate() + 1);
-                break;
-              case 'tomorrow':
-                snoozeDate = new Date(now);
-                snoozeDate.setDate(snoozeDate.getDate() + 1);
-                snoozeDate.setHours(8, 0, 0, 0);
-                break;
-              case 'this_weekend':
-                snoozeDate = new Date(now);
-                const daysUntilSaturday = (6 - snoozeDate.getDay() + 7) % 7 || 7;
-                snoozeDate.setDate(snoozeDate.getDate() + daysUntilSaturday);
-                snoozeDate.setHours(8, 0, 0, 0);
-                break;
-              case 'next_week':
-                snoozeDate = new Date(now);
-                const daysUntilMonday = (8 - snoozeDate.getDay()) % 7 || 7;
-                snoozeDate.setDate(snoozeDate.getDate() + daysUntilMonday);
-                snoozeDate.setHours(8, 0, 0, 0);
-                break;
-              case 'custom':
-                snoozeDate = customDate ? new Date(customDate) : new Date(now.getTime() + 24 * 60 * 60 * 1000);
-                break;
-              default:
-                snoozeDate = new Date(now.getTime() + 24 * 60 * 60 * 1000);
-            }
+            // Resolve the preset through the shared table (same times as the picker).
+            const snoozeDate = resolveAgentSnoozeDate(
+              toolCall.arguments.snooze_until,
+              toolCall.arguments.custom_date,
+            );
             
             // Format the snooze time for display
             const formatSnooze = (d: Date) => {

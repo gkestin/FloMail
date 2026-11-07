@@ -22,6 +22,7 @@ import { DraftCard } from './DraftCard';
 import { ProfessionalEmailRenderer } from './ProfessionalEmailRenderer';
 import { EmailThread, EmailDraft, AIProvider, AIDraftingPreferences } from '@/types';
 import { buildDraftFromToolCall } from '@/lib/agent-tools';
+import { resolveAgentSnoozeDate } from '@/lib/snooze-options';
 import { getDraftForThread } from '@/lib/gmail';
 import { buildVoiceAgentPrompt, buildDynamicFirstMessage, buildEmailContext, extractTextFromHtml, stripQuotedAndSignature, buildSessionLedgerEntry } from '@/lib/voice-agent';
 import { VoiceSoundEffects } from '@/lib/voice-agent';
@@ -498,40 +499,8 @@ export function VoiceModeInterface({
         const prevThreadId = threadRef.current?.id;
         setProcessingTool('Snoozing...');
         soundsRef.current.playToolStart();
-        const snoozeUntilArg = params.snooze_until as string;
-        const customDate = params.custom_date as string | undefined;
-
-        let snoozeDate: Date;
-        const now = new Date();
-        switch (snoozeUntilArg) {
-          case 'later_today':
-            snoozeDate = new Date(now);
-            snoozeDate.setHours(18, 0, 0, 0);
-            if (snoozeDate <= now) snoozeDate.setDate(snoozeDate.getDate() + 1);
-            break;
-          case 'tomorrow':
-            snoozeDate = new Date(now);
-            snoozeDate.setDate(snoozeDate.getDate() + 1);
-            snoozeDate.setHours(8, 0, 0, 0);
-            break;
-          case 'this_weekend':
-            snoozeDate = new Date(now);
-            const daysUntilSat = (6 - snoozeDate.getDay() + 7) % 7 || 7;
-            snoozeDate.setDate(snoozeDate.getDate() + daysUntilSat);
-            snoozeDate.setHours(8, 0, 0, 0);
-            break;
-          case 'next_week':
-            snoozeDate = new Date(now);
-            const daysUntilMon = (8 - snoozeDate.getDay()) % 7 || 7;
-            snoozeDate.setDate(snoozeDate.getDate() + daysUntilMon);
-            snoozeDate.setHours(8, 0, 0, 0);
-            break;
-          case 'custom':
-            snoozeDate = customDate ? new Date(customDate) : new Date(now.getTime() + 86400000);
-            break;
-          default:
-            snoozeDate = new Date(now.getTime() + 86400000);
-        }
+        // Resolve the preset through the shared table (same times as the picker).
+        const snoozeDate = resolveAgentSnoozeDate(params.snooze_until, params.custom_date);
 
         lastNavigationActionRef.current = `Snoozed the email${ctx} until ${snoozeDate.toLocaleString()}`;
         try {

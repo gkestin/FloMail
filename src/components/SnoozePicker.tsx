@@ -3,8 +3,16 @@
 import { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Clock, Sun, Calendar, ChevronRight, X, Timer, RotateCcw, Loader2 } from 'lucide-react';
-import { SnoozeOption, calculateSnoozeUntil, formatSnoozeTime } from '@/lib/snooze-persistence';
+import { Clock, Sun, Calendar, CalendarDays, ChevronRight, X, Timer, RotateCcw, Loader2 } from 'lucide-react';
+import {
+  type SnoozeOptionId as SnoozeOption,
+  SNOOZE_SCHEDULE_OPTIONS,
+  SNOOZE_QUICK_OPTIONS,
+  computeSnoozeUntil,
+  formatSnoozeTime,
+  getSnoozeOption,
+  isSnoozeOptionId,
+} from '@/lib/snooze-options';
 
 interface SnoozePickerProps {
   isOpen: boolean;
@@ -21,7 +29,18 @@ function getLastSnooze(): { option: SnoozeOption; customDate?: string } | null {
   if (typeof window === 'undefined') return null;
   try {
     const stored = localStorage.getItem(LAST_SNOOZE_KEY);
-    return stored ? JSON.parse(stored) : null;
+    if (!stored) return null;
+    const parsed: unknown = JSON.parse(stored);
+    if (!parsed || typeof parsed !== 'object') return null;
+    const { option, customDate } = parsed as { option?: unknown; customDate?: unknown };
+    // Ignore stale/unknown ids (the table is the source of truth).
+    if (!isSnoozeOptionId(option)) return null;
+    if (option === 'custom') {
+      // A past custom date cannot be repeated.
+      if (typeof customDate !== 'string' || new Date(customDate) <= new Date()) return null;
+      return { option, customDate };
+    }
+    return { option };
   } catch {
     return null;
   }
@@ -40,73 +59,50 @@ export function saveLastSnooze(option: SnoozeOption, customDate?: Date) {
   }
 }
 
-// Get label for a snooze option
+// Get label for a snooze option (from the shared table)
 function getOptionLabel(option: SnoozeOption): string {
-  switch (option) {
-    case 'later_today': return 'Later today';
-    case 'tomorrow': return 'Tomorrow';
-    case 'this_weekend': return 'This weekend';
-    case 'in_30_minutes': return '30 min';
-    case 'in_1_hour': return '1 hour';
-    case 'in_3_hours': return '3 hours';
-    case 'custom': return 'Custom';
-    default: return option;
-  }
+  return getSnoozeOption(option).label;
 }
 
-// Quick snooze options with preview times
-const SNOOZE_OPTIONS: { 
-  option: SnoozeOption; 
-  label: string; 
-  icon: React.ElementType;
-  getPreview: () => string;
-}[] = [
-  { 
-    option: 'later_today', 
-    label: 'Later today',
-    icon: Clock,
-    getPreview: () => formatSnoozeTime(calculateSnoozeUntil('later_today')),
-  },
-  { 
-    option: 'tomorrow', 
-    label: 'Tomorrow',
-    icon: Sun,
-    getPreview: () => formatSnoozeTime(calculateSnoozeUntil('tomorrow')),
-  },
-  { 
-    option: 'this_weekend', 
-    label: 'This weekend',
-    icon: Calendar,
-    getPreview: () => formatSnoozeTime(calculateSnoozeUntil('this_weekend')),
-  },
-];
+// Preview text for a preset, computed from the shared table at render time so
+// the picker shows exactly the time the agent would use.
+function previewFor(option: SnoozeOption): string {
+  return formatSnoozeTime(computeSnoozeUntil(option));
+}
 
-// Quick delay options
-const QUICK_SNOOZE_OPTIONS: { 
-  option: SnoozeOption; 
-  label: string; 
+// Icons are presentation-only; times/labels come from SNOOZE_OPTIONS.
+const SCHEDULE_ICONS: Partial<Record<SnoozeOption, React.ElementType>> = {
+  later_today: Clock,
+  tomorrow: Sun,
+  this_weekend: Calendar,
+  next_week: CalendarDays,
+};
+
+// "Snooze until" section: calendar presets with preview times
+const SNOOZE_OPTIONS: {
+  option: SnoozeOption;
+  label: string;
   icon: React.ElementType;
   getPreview: () => string;
-}[] = [
-  { 
-    option: 'in_30_minutes', 
-    label: '30 min',
-    icon: Timer,
-    getPreview: () => formatSnoozeTime(calculateSnoozeUntil('in_30_minutes')),
-  },
-  { 
-    option: 'in_1_hour', 
-    label: '1 hour',
-    icon: Timer,
-    getPreview: () => formatSnoozeTime(calculateSnoozeUntil('in_1_hour')),
-  },
-  { 
-    option: 'in_3_hours', 
-    label: '3 hours',
-    icon: Timer,
-    getPreview: () => formatSnoozeTime(calculateSnoozeUntil('in_3_hours')),
-  },
-];
+}[] = SNOOZE_SCHEDULE_OPTIONS.map((o) => ({
+  option: o.id,
+  label: o.label,
+  icon: SCHEDULE_ICONS[o.id] ?? Clock,
+  getPreview: () => previewFor(o.id),
+}));
+
+// "Quick snooze" section: relative delays
+const QUICK_SNOOZE_OPTIONS: {
+  option: SnoozeOption;
+  label: string;
+  icon: React.ElementType;
+  getPreview: () => string;
+}[] = SNOOZE_QUICK_OPTIONS.map((o) => ({
+  option: o.id,
+  label: o.label,
+  icon: Timer,
+  getPreview: () => previewFor(o.id),
+}));
 
 export function SnoozePicker({ isOpen, onClose, onSelect, isLoading = false }: SnoozePickerProps) {
   const [showCustom, setShowCustom] = useState(false);
@@ -228,7 +224,7 @@ export function SnoozePicker({ isOpen, onClose, onSelect, isLoading = false }: S
                       <span className="text-sm" style={{ color: 'var(--text-secondary)' }}>
                         {lastSnooze.option === 'custom' && lastSnooze.customDate
                           ? formatSnoozeTime(new Date(lastSnooze.customDate))
-                          : formatSnoozeTime(calculateSnoozeUntil(lastSnooze.option))}
+                          : previewFor(lastSnooze.option)}
                       </span>
                     </button>
                     <div style={{ borderBottom: '1px solid var(--border-subtle)', margin: '0.25rem 0' }} />

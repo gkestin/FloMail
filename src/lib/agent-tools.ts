@@ -1,4 +1,5 @@
 import { EmailThread, EmailDraft, DraftAttachment } from '@/types';
+import { SNOOZE_OPTIONS, SNOOZE_OPTION_IDS } from './snooze-options';
 
 // Tool definitions for the AI agent
 export interface AgentTool {
@@ -98,8 +99,14 @@ export const AGENT_TOOLS: AgentTool[] = [
       properties: {
         snooze_until: {
           type: 'string',
-          description: 'CRITICAL: "later_today"=6pm today, "tomorrow"=8am tomorrow, "this_weekend"=Saturday 8am, "next_week"=Monday 8am. For ANY specific time like "tomorrow at noon", "Friday 3pm", etc., you MUST use "custom" with custom_date.',
-          enum: ['later_today', 'tomorrow', 'this_weekend', 'next_week', 'custom'],
+          // Generated from the shared preset table so the agent and the picker agree.
+          description:
+            'Preset wake-up time. ' +
+            SNOOZE_OPTIONS.filter((o) => o.id !== 'custom')
+              .map((o) => `"${o.id}" = ${o.description}`)
+              .join('; ') +
+            '. For ANY other specific time ("tomorrow at noon", "Friday 3pm") you MUST use "custom" with custom_date.',
+          enum: [...SNOOZE_OPTION_IDS],
         },
         custom_date: {
           type: 'string',
