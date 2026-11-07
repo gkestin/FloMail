@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useRef, useCallback, useEffect } from 'react';
+import { authedFetch } from '@/lib/api-client';
 
 interface UseVoiceRecorderOptions {
   onTranscriptionComplete?: (text: string) => void;
@@ -49,23 +50,23 @@ export function useVoiceRecorder(
       const formData = new FormData();
       formData.append('audio', blob, 'recording.webm');
 
-      const response = await fetch('/api/ai/transcribe', {
+      const response = await authedFetch('/api/ai/transcribe', {
         method: 'POST',
         body: formData,
       });
 
       if (!response.ok) {
-        const error = await response.json();
+        const error = await response.json().catch(() => ({})) as { error?: string };
         throw new Error(error.error || 'Transcription failed');
       }
 
-      const { text } = await response.json();
+      const { text } = await response.json() as { text: string };
       setTranscribedText(text);
       onTranscriptionComplete?.(text);
       return text;
-    } catch (error: any) {
+    } catch (error) {
       console.error('Transcription error:', error);
-      onError?.(error.message || 'Failed to transcribe audio');
+      onError?.(error instanceof Error ? error.message : 'Failed to transcribe audio');
       return null;
     } finally {
       setIsTranscribing(false);
@@ -153,9 +154,9 @@ export function useVoiceRecorder(
       durationIntervalRef.current = setInterval(() => {
         setDuration(Math.floor((Date.now() - startTimeRef.current) / 1000));
       }, 1000);
-    } catch (error: any) {
+    } catch (error) {
       console.error('Failed to start recording:', error);
-      onError?.(error.message || 'Failed to access microphone');
+      onError?.(error instanceof Error ? error.message : 'Failed to access microphone');
     }
   }, [onError, autoTranscribe, transcribe]);
 
