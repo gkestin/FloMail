@@ -129,8 +129,17 @@ async function reconcileAndSave(live: LiveContext): Promise<void> {
     if (!dirty.has('focus')) session.focus = fresh.focus;
     const consumed = new Set(live.consumedContext);
     session.pendingContext = (fresh.pendingContext || []).filter((n) => !consumed.has(n));
+    session.ledger = mergeLedger(session.ledger, fresh.ledger);
   }
   await saveSession(session);
+}
+
+/** Union of two ledgers (a commit-send may have appended while this turn ran), oldest first. */
+function mergeLedger(mine: LedgerEntry[], theirs: LedgerEntry[]): LedgerEntry[] {
+  const key = (e: LedgerEntry): string => `${e.at}|${e.label}`;
+  const seen = new Set(mine.map(key));
+  const merged = [...mine, ...theirs.filter((e) => !seen.has(key(e)))];
+  return merged.sort((a, b) => a.at - b.at).slice(-200);
 }
 
 /**

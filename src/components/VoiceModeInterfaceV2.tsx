@@ -265,6 +265,7 @@ export function VoiceModeInterfaceV2({
         lastActionLabelRef.current = { label: event.label, at: Date.now() };
         propsRef.current.onAgentAction?.({ action: event.action, threadIds: event.threadIds, label: event.label });
       }
+      if (event.type === 'undone') propsRef.current.onAgentAction?.({ action: 'undo', threadIds: [], label: event.label });
       if (event.type === 'error') soundsRef.current.playError();
     },
   });

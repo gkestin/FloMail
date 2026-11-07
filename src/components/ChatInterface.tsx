@@ -467,7 +467,9 @@ export function ChatInterface({
         v2PropsRef.current.onAgentAction?.({ action: event.action, threadIds: event.threadIds, label: event.label });
         break;
       case 'undone':
-        setV2ActionUndo(null); v2AddSystem(`↩️ Undone: ${event.label}`); break;
+        setV2ActionUndo(null); v2AddSystem(`↩️ Undone: ${event.label}`);
+        v2PropsRef.current.onAgentAction?.({ action: 'undo', threadIds: [], label: event.label });
+        break;
       case 'summary':
         if (last?.kind === 'summary') v2UpsertAssistant(last.id, event.text, false); break;
       case 'notice':

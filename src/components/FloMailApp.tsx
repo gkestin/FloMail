@@ -646,6 +646,12 @@ export function FloMailApp() {
   // navigation in sync. Removal from the inbox auto-advances like v1's handleArchive.
   const handleAgentAction = useCallback((action: { action: string; threadIds: string[]; label: string }) => {
     const removes = action.action === 'archive' || action.action === 'snooze';
+    if (action.action === 'undo') {
+      emailCache.invalidateFolder('inbox');
+      emailCache.invalidateFolder('snoozed');
+      triggerRefresh();
+      return;
+    }
     emailCache.invalidateFolder('inbox');
     emailCache.invalidateFolder('all');
     if (action.action === 'snooze' || action.action === 'unsnooze') emailCache.invalidateFolder('snoozed');
