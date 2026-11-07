@@ -457,12 +457,16 @@ export function FloMailApp() {
     return () => window.removeEventListener('popstate', handlePopState);
   }, [parseUrlParams, getAccessToken]);
 
-  // Check for expired snoozes on app load and periodically (client-side with auth)
+  // Fallback check for expired snoozes: on app load and every 5 minutes.
+  // The server wakes snoozes every minute (/api/cron/process → expired-snoozes
+  // job), so this only covers the gap when the cron is not deployed or a wake
+  // failed; everything it does is idempotent against the server's work.
   useEffect(() => {
     if (!user) return;
 
     const checkExpiredSnoozes = async () => {
       try {
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
         const token = await getAccessToken();
         if (!token) return;
 
@@ -475,35 +479,43 @@ export function FloMailApp() {
         
         if (expired.length === 0) return;
         
-        console.log(`[Snooze] Found ${expired.length} expired snoozes`);
+        console.log(`[Snooze] Found ${expired.length} expired snoozes (server fallback)`);
         
-        // Unsnooze each one
+        // Unsnooze each one. Records the server already gave up on (5 failed
+        // attempts) are left alone here too, so a broken thread does not spam
+        // Gmail from every open tab.
         const { markAsUnsnoozed } = await import('@/lib/snooze-persistence');
+        let changed = false;
         for (const snoozed of expired) {
+          if ((snoozed.attempts ?? 0) >= 5) continue;
           try {
             await unsnoozeThread(token, snoozed.threadId);
             await deleteSnoozedEmail(user.uid, snoozed.threadId);
             // Mark as recently unsnoozed for "Back!" badge
             await markAsUnsnoozed(user.uid, snoozed.threadId);
+            changed = true;
             console.log(`[Snooze] Unsnoozed: ${snoozed.subject}`);
           } catch (e) {
-            console.error(`[Snooze] Failed to unsnooze ${snoozed.threadId}:`, e);
+            // The server retries every minute; just report.
+            console.warn(`[Snooze] Fallback unsnooze failed for ${snoozed.threadId}:`, e);
           }
         }
         
-        // Invalidate caches
-        emailCache.invalidateFolder('inbox');
-        emailCache.invalidateFolder('snoozed');
+        // Invalidate caches only if we changed something
+        if (changed) {
+          emailCache.invalidateFolder('inbox');
+          emailCache.invalidateFolder('snoozed');
+        }
       } catch (err) {
-        console.error('[Snooze] Failed to check expired snoozes:', err);
+        console.warn('[Snooze] Fallback expired-snooze check failed:', err);
       }
     };
 
     // Check immediately on load
     checkExpiredSnoozes();
 
-    // Check every 60 seconds
-    const interval = setInterval(checkExpiredSnoozes, 60000);
+    // Fallback cadence: every 5 minutes (the server handles the minute-level wake)
+    const interval = setInterval(checkExpiredSnoozes, 5 * 60 * 1000);
     return () => clearInterval(interval);
   }, [user, getAccessToken]);
 
@@ -1217,6 +1229,7 @@ export function FloMailApp() {
           action: 'snooze',
           threadId: threadToSnooze.id,
           accessToken: token,
+          snoozeUntil: snoozeUntil.toISOString(), // computed here, in the user's local time
           snoozeOption: option,
           customDate: customDate?.toISOString(),
         }),
@@ -1281,6 +1294,7 @@ export function FloMailApp() {
           action: 'snooze',
           threadId: threadToSnooze.id,
           accessToken: token,
+          snoozeUntil: snoozeUntil.toISOString(),
           snoozeOption: 'custom',
           customDate: snoozeUntil.toISOString(),
         }),

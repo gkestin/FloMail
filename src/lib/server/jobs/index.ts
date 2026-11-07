@@ -1,0 +1,63 @@
+/**
+ * Background job registry + runner (docs/ARCHITECTURE-V2.md → "Background work").
+ *
+ * Cloud Scheduler calls POST /api/cron/process every minute with
+ * `x-cron-secret`; the route calls runAllJobs(). Jobs are independent and run
+ * concurrently; one job failing never prevents the others from running.
+ *
+ * Adding a job: create src/lib/server/jobs/<name>.ts exporting
+ * `run<Name>Job(ctx: JobContext): Promise<Record<string, unknown>>`, then add
+ * it to JOBS below. Keep each job well inside the route's 60 s budget
+ * (page through work with a limit and let the next minute pick up the rest).
+ */
+import 'server-only';
+import { runExpiredSnoozesJob } from './expired-snoozes';
+// MERGE OWNER: wire the other v2 jobs here once their modules land.
+// import { runPendingSendsJob } from './pending-sends';
+// import { runWatchRenewalJob } from './watch-renewal';
+
+export interface JobContext {
+  /** The instant the run started; jobs compare against this, not Date.now(). */
+  now: Date;
+  /** Prefixed console logger ("[cron:<job>] ..."). */
+  log: (m: string) => void;
+}
+
+export interface Job {
+  name: string;
+  run(ctx: JobContext): Promise<Record<string, unknown>>;
+}
+
+export const JOBS: Job[] = [
+  { name: 'expired-snoozes', run: runExpiredSnoozesJob },
+  // MERGE OWNER: register the other v2 jobs (modules owned by other workstreams):
+  // { name: 'pending-sends', run: runPendingSendsJob },   // overdue pendingSend → commit (drafts.send)
+  // { name: 'watch-renewal', run: runWatchRenewalJob },   // Gmail users.watch renewal (daily)
+];
+
+export type JobOutcome = Record<string, unknown> | { error: string };
+export type JobSummary = Record<string, JobOutcome>;
+
+/**
+ * Run every registered job with per-job error isolation.
+ * Returns `{ [job.name]: result | { error } }`.
+ */
+export async function runAllJobs(now: Date = new Date(), jobs: Job[] = JOBS): Promise<JobSummary> {
+  const summary: JobSummary = {};
+  await Promise.all(
+    jobs.map(async (job) => {
+      const log = (m: string) => console.log(`[cron:${job.name}] ${m}`);
+      const started = Date.now();
+      try {
+        const result = await job.run({ now, log });
+        summary[job.name] = result;
+        log(`done in ${Date.now() - started} ms: ${JSON.stringify(result)}`);
+      } catch (e) {
+        const message = e instanceof Error ? e.message : String(e);
+        summary[job.name] = { error: message };
+        console.error(`[cron:${job.name}] failed after ${Date.now() - started} ms:`, e);
+      }
+    }),
+  );
+  return summary;
+}
