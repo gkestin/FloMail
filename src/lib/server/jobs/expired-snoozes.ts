@@ -12,8 +12,11 @@
  *      FloMail/Unsnoozed), then delete the record and write
  *      users/{uid}/recentlyUnsnoozed/{threadId} so the "Unsnoozed" badge shows.
  *   4. On a Gmail failure the record stays and `attempts` is bumped; after
- *      MAX_UNSNOOZE_ATTEMPTS the record is left alone and reported as
- *      `exhausted` (the user can still unsnooze it by hand).
+ *      MAX_UNSNOOZE_ATTEMPTS the record is dead-lettered: `snoozeUntil` is
+ *      pushed one day out (it leaves the due window instead of occupying the
+ *      200-row batch forever — no composite index needed), `attempts` resets
+ *      and `deadLetter` is set. It is retried daily; the user can still
+ *      unsnooze it by hand. Reported as `exhausted`.
  *
  * Idempotent against the client's own fallback check in FloMailApp: Gmail
  * label modifications are idempotent and the Firestore writes are set/delete.
@@ -26,6 +29,7 @@ import {
   MAX_UNSNOOZE_ATTEMPTS,
   SNOOZED_COLLECTION,
   completeUnsnooze,
+  deferExhaustedSnooze,
   parseSnoozeRecordPath,
   recordUnsnoozeFailure,
 } from '../snooze';
@@ -119,7 +123,13 @@ export async function runExpiredSnoozesJob(ctx: JobContext): Promise<ExpiredSnoo
     byUser.set(rec.uid, list);
   }
   if (exhaustedIds.length > 0) {
-    log(`leaving ${exhaustedIds.length} record(s) after ${MAX_UNSNOOZE_ATTEMPTS} failed attempts: ${exhaustedIds.join(', ')}`);
+    log(`dead-lettering ${exhaustedIds.length} record(s) after ${MAX_UNSNOOZE_ATTEMPTS} failed attempts (retry in a day): ${exhaustedIds.join(', ')}`);
+    await Promise.all(
+      exhaustedIds.map(async (key) => {
+        const [uid, threadId] = key.split('/');
+        await deferExhaustedSnooze(uid, threadId, now).catch((e) => log(`dead-letter failed for ${key}: ${e instanceof Error ? e.message : String(e)}`));
+      }),
+    );
   }
 
   const noteError = (key: string, e: unknown) => {

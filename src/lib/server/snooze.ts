@@ -30,8 +30,10 @@ import { snoozeThread, unsnoozeThread } from '@/lib/gmail';
 export const SNOOZED_COLLECTION = 'snoozedEmails';
 export const UNSNOOZED_COLLECTION = 'recentlyUnsnoozed';
 
-/** The server stops retrying a wake after this many failed attempts. */
+/** After this many failed wake attempts in a row the record is dead-lettered (deferred a day). */
 export const MAX_UNSNOOZE_ATTEMPTS = 5;
+/** How far a dead-lettered record is pushed out before the job looks at it again. */
+export const DEAD_LETTER_DEFER_MS = 24 * 60 * 60 * 1000;
 
 export interface SnoozeRecordInfo {
   subject: string;
@@ -47,6 +49,10 @@ export interface SnoozeRecord extends SnoozeRecordInfo {
   attempts?: number;
   lastError?: string;
   lastAttemptAt?: Timestamp;
+  /** Set once the record has been dead-lettered at least once (kept for support). */
+  deadLetter?: boolean;
+  deadLetterCount?: number;
+  deadLetteredAt?: Timestamp;
 }
 
 export function snoozeRecordRef(uid: string, threadId: string): DocumentReference {
@@ -134,6 +140,33 @@ export async function recordUnsnoozeFailure(uid: string, threadId: string, error
       { merge: true },
     );
     return attempts;
+  });
+}
+
+/**
+ * Dead-letter an exhausted record WITHOUT a composite index: push `snoozeUntil`
+ * a day out (so it leaves the `snoozeUntil <= now` window and stops occupying
+ * the 200-row batch), reset `attempts`, and mark it. The thread stays in the
+ * Snoozed folder with a truthful "until" time and gets retried daily; the user
+ * can still unsnooze it by hand at any time.
+ */
+export async function deferExhaustedSnooze(uid: string, threadId: string, now: Date): Promise<void> {
+  const ref = snoozeRecordRef(uid, threadId);
+  await adminDb().runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) return;
+    const count = ((snap.get('deadLetterCount') as number | undefined) ?? 0) + 1;
+    tx.set(
+      ref,
+      {
+        snoozeUntil: Timestamp.fromMillis(now.getTime() + DEAD_LETTER_DEFER_MS),
+        attempts: 0,
+        deadLetter: true,
+        deadLetterCount: count,
+        deadLetteredAt: FieldValue.serverTimestamp(),
+      },
+      { merge: true },
+    );
   });
 }
 

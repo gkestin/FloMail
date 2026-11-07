@@ -110,7 +110,9 @@ export async function POST(request: NextRequest) {
     const { action = 'get_agent', llmModel, forceNew, v2, sessionId } = body;
     const voiceId = normalizeVoiceId(body.voiceId);
     const speed = clampSpeed(body.speed, ELEVENLABS_SPEED_MIN, ELEVENLABS_SPEED_MAX);
-    const useV2 = v2 === true || process.env.AGENT_V2 === '1';
+    // The env flag only applies to callers that can run v2 (they pass a voice session id);
+    // the v1 VoiceModeInterface sends none and must keep getting its v1 agent.
+    const useV2 = v2 === true || (process.env.AGENT_V2 === '1' && isValidSessionId(sessionId));
 
     if (action === 'get_agent' && useV2) {
       return await getAgentV2(user, apiKey, { voiceId, speed, sessionId, forceNew });

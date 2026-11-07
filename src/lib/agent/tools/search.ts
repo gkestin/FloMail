@@ -1,11 +1,10 @@
 /**
- * search_emails (Gmail), web_search (Tavily) and browse_url (Tavily extract
- * with a plain-fetch fallback behind an SSRF guard). Ported from
- * app/api/ai/chat/stream/route.ts, app/api/search and app/api/browse.
+ * search_emails (Gmail), web_search (Tavily) and browse_url (the shared,
+ * SSRF-guarded lib/server/browse.ts). Ported from app/api/ai/chat/stream/route.ts
+ * and app/api/search.
  */
-import { lookup } from 'node:dns/promises';
-import { isIP } from 'node:net';
 import type { EmailThread } from '@/types';
+import { BrowseError, browseUrl as browsePublicUrl, type BrowseResult } from '@/lib/server/browse';
 import { messageBodyText } from '../prompt';
 import type { AgentContext, AgentTool, ToolResult } from '../types';
 import { errorText, fail, ok, stringArg } from './helpers';
@@ -106,136 +105,28 @@ async function webSearch(ctx: AgentContext, args: Record<string, unknown>): Prom
 }
 
 // ---------------------------------------------------------------------------
-// browse_url (with SSRF guard)
+// browse_url — delegates to lib/server/browse.ts (SSRF guard on every hop,
+// redirect cap, byte cap, timeout; Tavily extract with a plain-fetch fallback).
 // ---------------------------------------------------------------------------
-
-function isPrivateIPv4(ip: string): boolean {
-  const [a, b] = ip.split('.').map(Number);
-  if (a === 10 || a === 127 || a === 0) return true;
-  if (a === 169 && b === 254) return true;
-  if (a === 172 && b >= 16 && b <= 31) return true;
-  if (a === 192 && b === 168) return true;
-  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
-  return false;
-}
-
-function isPrivateIPv6(ip: string): boolean {
-  const lower = ip.toLowerCase();
-  if (lower === '::1' || lower === '::') return true;
-  if (lower.startsWith('fc') || lower.startsWith('fd') || lower.startsWith('fe80')) return true;
-  const v4 = lower.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
-  return v4 ? isPrivateIPv4(v4[1]) : false;
-}
-
-export function isPrivateAddress(ip: string): boolean {
-  const kind = isIP(ip);
-  if (kind === 4) return isPrivateIPv4(ip);
-  if (kind === 6) return isPrivateIPv6(ip);
-  return true;
-}
-
-/** Rejects non-http(s) schemes, localhost-style hosts and private/link-local addresses. */
-export async function assertPublicHttpUrl(raw: string): Promise<URL> {
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
-    throw new Error('Invalid URL');
-  }
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error('Only http(s) URLs can be opened');
-  const host = url.hostname.replace(/^\[|\]$/g, '').toLowerCase();
-  if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
-    throw new Error('That address is not reachable from here');
-  }
-  if (isIP(host)) {
-    if (isPrivateAddress(host)) throw new Error('That address is not reachable from here');
-    return url;
-  }
-  const addrs = await lookup(host, { all: true }).catch(() => []);
-  if (!addrs.length || addrs.some((a) => isPrivateAddress(a.address))) throw new Error('That address is not reachable from here');
-  return url;
-}
-
-function htmlToText(html: string): string {
-  return html
-    .replace(/<script[^>]*>[\s\S]*?<\/script>/gi, '')
-    .replace(/<style[^>]*>[\s\S]*?<\/style>/gi, '')
-    .replace(/<nav[^>]*>[\s\S]*?<\/nav>/gi, '')
-    .replace(/<header[^>]*>[\s\S]*?<\/header>/gi, '')
-    .replace(/<footer[^>]*>[\s\S]*?<\/footer>/gi, '')
-    .replace(/<\/?(p|div|br|h[1-6]|li|tr)[^>]*>/gi, '\n')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .split('\n')
-    .map((l) => l.trim())
-    .filter(Boolean)
-    .join('\n')
-    .replace(/\n{3,}/g, '\n\n');
-}
-
-const MAX_PAGE_CHARS = 10_000;
-
-async function fetchPagePlain(url: URL, signal?: AbortSignal): Promise<{ title: string; content: string }> {
-  const res = await fetch(url, {
-    headers: { 'User-Agent': 'Mozilla/5.0 (compatible; FloMail/2.0)', Accept: 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5' },
-    redirect: 'manual',
-    signal,
-  });
-  if (res.status >= 300 && res.status < 400) {
-    const loc = res.headers.get('location');
-    if (!loc) throw new Error('Redirect without location');
-    const next = await assertPublicHttpUrl(new URL(loc, url).toString());
-    return fetchPagePlain(next, signal);
-  }
-  if (!res.ok) throw new Error(`Failed to fetch: ${res.status}`);
-  const type = res.headers.get('content-type') || '';
-  if (!type.includes('text/html') && !type.includes('text/plain')) return { title: url.toString(), content: `This URL points to a ${type} file, not a webpage.` };
-  const html = await res.text();
-  const title = html.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1]?.trim() || url.toString();
-  return { title, content: htmlToText(html).slice(0, MAX_PAGE_CHARS) };
-}
-
-interface TavilyExtractResponse {
-  results?: { raw_content?: string }[];
-}
-
-async function fetchPageTavily(url: URL, apiKey: string, signal?: AbortSignal): Promise<{ title: string; content: string } | null> {
-  const res = await fetch('https://api.tavily.com/extract', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ api_key: apiKey, urls: [url.toString()] }),
-    signal,
-  });
-  if (!res.ok) return null;
-  const data = (await res.json()) as TavilyExtractResponse;
-  const raw = data.results?.[0]?.raw_content;
-  if (!raw) return null;
-  const title = raw.split('\n').find((l) => l.trim())?.slice(0, 100) || url.toString();
-  return { title, content: raw.length > MAX_PAGE_CHARS ? `${raw.slice(0, MAX_PAGE_CHARS)}\n\n[Content truncated...]` : raw };
-}
 
 async function browseUrl(ctx: AgentContext, args: Record<string, unknown>): Promise<ToolResult> {
   const raw = stringArg(args, 'url')?.trim();
   if (!raw) return fail('url is required.');
-  let url: URL;
+  let page: BrowseResult;
   try {
-    url = await assertPublicHttpUrl(raw);
+    page = await browsePublicUrl(raw);
   } catch (e) {
-    return fail(errorText(e));
+    return fail(e instanceof BrowseError ? `That address can't be opened: ${e.message}` : `Could not read that page: ${errorText(e)}`);
   }
+  if (!page.success || !page.content) return fail(`Could not read that page: ${page.error || 'no readable content'}`);
+  let host = raw;
   try {
-    const apiKey = process.env.TAVILY_API_KEY;
-    const page = (apiKey && (await fetchPageTavily(url, apiKey, ctx.signal))) || (await fetchPagePlain(url, ctx.signal));
-    ctx.log({ kind: 'browse', label: `Read ${url.hostname}` });
-    return ok(`Content from ${page.title}:\n\n${page.content}`);
-  } catch (e) {
-    return fail(`Could not read that page: ${errorText(e)}`);
+    host = new URL(page.url).hostname;
+  } catch {
+    /* keep raw */
   }
+  ctx.log({ kind: 'browse', label: `Read ${host}` });
+  return ok(`Content from ${page.title || page.url}:\n\n${page.content}`);
 }
 
 export const searchEmailsTool: AgentTool = {

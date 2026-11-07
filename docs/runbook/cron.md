@@ -29,7 +29,7 @@ SERVICE=flomail
   "jobs": {
     "expired-snoozes": { "scanned": 2, "unsnoozed": 2, "failed": 0, "exhausted": 0,
                          "usersReauthRequired": 0, "usersTokenError": 0, "skippedBadPath": 0, "errors": [] },
-    "pending-sends":   { "error": "..." }
+    "pending-sends":   { "scanned": 1, "sent": 1, "alreadyGone": 0, "retrying": 0, "failed": 0, "skipped": 0, "errors": [] }
   }
 }
 ```
@@ -49,9 +49,16 @@ thread: Gmail label change (remove `FloMail/Snoozed`, add `INBOX` +
   records stay due and are retried once they sign in again (the app shows the
   reconnect banner because `users/{uid}.gmailAuthStatus = 'reauth_required'`).
 - A Gmail failure leaves the record and bumps `attempts` / `lastError` on it.
-  After 5 failed attempts the record is left alone and counted as `exhausted`
-  (logged every run). The user can still unsnooze it by hand from the Snoozed
-  folder; delete the record or reset `attempts` to make the job retry.
+  After 5 failed attempts in a row the record is **dead-lettered**: the job
+  pushes its `snoozeUntil` one day out, resets `attempts` to 0 and sets
+  `deadLetter: true` / `deadLetterCount` / `deadLetteredAt` (counted as
+  `exhausted` in that run's result). This is done by moving the due time rather
+  than filtering on `attempts`, because `where('snoozeUntil','<=',now)` plus a
+  second range on `attempts` would need a composite collection-group index; a
+  deferred record simply leaves the 200-row due window instead of occupying it
+  forever. The thread stays in the Snoozed folder with the (truthful) new wake
+  time and is retried once a day; the user can unsnooze it by hand at any time.
+  Delete the record or set `snoozeUntil` back to make the job retry sooner.
 - The browser keeps a 5-minute fallback check (`FloMailApp.tsx`), idempotent
   against the server's work.
 
@@ -142,6 +149,19 @@ both. For the REST route, repeat the `curl` with
 `collectionGroups/agentSessions/fields/pendingSend.commitAt`. Until the index
 exists `jobs["pending-sends"].error` reports the same `FAILED_PRECONDITION`
 (with its own console link); the client-side 5 s commit still sends the mail.
+
+Commit semantics (`src/lib/agent/send-commit.ts`): a commit first *claims* the
+pending send in a Firestore transaction (`pendingSend.committing = true`), then
+calls `drafts.send`. `undo_send` runs its own transaction and refuses once the
+claim exists, so a late "undo" can never race a send that already left. A
+transient failure (network, 429, token mint) keeps the record — undo still
+works — bumps `pendingSend.attempts`, sets `lastError`, releases the claim and
+moves `commitAt` 15 s out; the next run retries, up to 5 attempts, after which
+the send is abandoned: `pendingSend` is deleted, the draft is put back on
+screen and the user gets an `error` event ("still saved as a draft"). The run
+result shows these as `retrying` / `failed`. A claim older than 2 min is
+treated as abandoned (process died mid-send) and may be re-claimed; `drafts.send`
+on an already-sent draft returns 404, which counts as sent.
 
 Rules: `firestore.rules` is unchanged by the cron work — the admin SDK bypasses
 rules, and the client's own writes to `snoozedEmails` / `recentlyUnsnoozed`

@@ -25,6 +25,7 @@ import { resolveAgentSnoozeDate, type SnoozeOptionId as SnoozeOption } from '@/l
 import { buildInboxBrief, getCachedBrief, invalidateBrief } from './brief';
 import { fetchThreadMetas, listThreadIds, modifyThreadLabels, type ThreadMeta } from './gmail-lite';
 import { displayName, lastInbound, lastMessage } from './heuristics';
+import { checkPublicHttpUrl } from '@/lib/server/ssrf-guard';
 
 export type BatchAction = 'archive' | 'star' | 'unstar' | 'snooze' | 'unsubscribe';
 
@@ -252,16 +253,28 @@ async function runPaced<T>(ids: string[], fn: (id: string) => Promise<T>, batchS
   return out;
 }
 
+/** Max time we give a sender's List-Unsubscribe endpoint. */
+const UNSUBSCRIBE_TIMEOUT_MS = 10_000;
+
+/**
+ * RFC 8058 one-click POST. The URL comes from a sender-controlled header, so it
+ * goes through the SSRF guard (public https only), gets a hard timeout and is
+ * never followed through redirects (a 3xx is reported, not chased).
+ */
 async function oneClickUnsubscribe(action: ListUnsubscribeAction): Promise<void> {
   if (action.type !== 'post') throw new Error('Not a one-click unsubscribe');
-  const url = new URL(action.url);
-  if (url.protocol !== 'https:') throw new Error('Unsubscribe URL is not HTTPS');
-  const res = await fetch(action.url, {
+  const check = checkPublicHttpUrl(action.url);
+  if (!check.ok) throw new Error(`Unsubscribe URL rejected: ${check.reason}`);
+  if (check.url.protocol !== 'https:') throw new Error('Unsubscribe URL is not HTTPS');
+  const res = await fetch(check.url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'FloMail/2.0 (One-Click Unsubscribe)' },
     body: action.body || 'List-Unsubscribe=One-Click',
-    redirect: 'follow',
+    redirect: 'manual',
+    signal: AbortSignal.timeout(UNSUBSCRIBE_TIMEOUT_MS),
   });
+  await res.body?.cancel().catch(() => undefined);
+  if (res.status >= 300 && res.status < 400) throw new Error(`Unsubscribe endpoint redirected (${res.status}); not followed`);
   if (!res.ok) throw new Error(`Unsubscribe endpoint returned ${res.status}`);
 }
 
