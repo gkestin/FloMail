@@ -64,6 +64,8 @@ interface InboxListProps {
   onRegisterLoadMore?: (loadMore: () => Promise<void>, hasMore: () => boolean) => void; // Expose loadMore to parent
   onThreadsUpdate?: (threads: EmailThread[], folder: MailFolder) => void; // Notify parent when threads change
   importantUnreadCount?: number; // Count of important+unread messages for Inbox tab badge
+  // v2 intelligence: rendered at the top of the list when folder is 'inbox' and no search is active (Brief card)
+  topSlot?: React.ReactNode;
 }
 
 // Type for pending undo actions (archive with undo capability)
@@ -75,7 +77,7 @@ interface PendingUndo {
   duration: number;
 }
 
-export function InboxList({ onSelectThread, selectedThreadId, defaultFolder = 'inbox', searchQuery = '', onClearSearch, onFolderChange, onRegisterLoadMore, onThreadsUpdate, importantUnreadCount }: InboxListProps) {
+export function InboxList({ onSelectThread, selectedThreadId, defaultFolder = 'inbox', searchQuery = '', onClearSearch, onFolderChange, onRegisterLoadMore, onThreadsUpdate, importantUnreadCount, topSlot }: InboxListProps) {
   const { getAccessToken, user } = useAuth();
   const [threads, setThreads] = useState<EmailThread[]>([]);
   const [drafts, setDrafts] = useState<GmailDraftInfo[]>([]);
@@ -1153,7 +1155,10 @@ export function InboxList({ onSelectThread, selectedThreadId, defaultFolder = 'i
             </motion.div>
           )}
         </AnimatePresence>
-        
+
+        {/* v2 intelligence: Brief card slot (inbox folder, no search, no Important filter) */}
+        {topSlot && !isSearchActive && currentFolder === 'inbox' && !filterImportant && topSlot}
+
         {/* Search Results */}
         {isSearchActive ? (
           searchResults.length === 0 && !isSearching ? (

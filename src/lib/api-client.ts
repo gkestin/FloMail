@@ -110,3 +110,20 @@ export function authedBeacon(url: string, body: Record<string, unknown>): boolea
     return false;
   }
 }
+
+/** authedFetch + JSON; throws with the server's `error` text on non-2xx. */
+export async function authedJson<T>(input: RequestInfo | URL, init: RequestInit = {}): Promise<T> {
+  const res = await authedFetch(input, init);
+  const text = await res.text();
+  let data: unknown = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    /* non-JSON body */
+  }
+  if (!res.ok) {
+    const msg = (data as { error?: string } | null)?.error || `${res.status} ${res.statusText}`;
+    throw new Error(msg);
+  }
+  return data as T;
+}

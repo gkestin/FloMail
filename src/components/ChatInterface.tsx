@@ -20,6 +20,7 @@ import {
 import { getDraftForThread, FullGmailDraft } from '@/lib/gmail';
 import { TTSController, stopAllTTS } from './TTSController';
 import { authedFetch, authedBeacon, primeIdToken } from '@/lib/api-client';
+import { takePendingPrompt } from '@/lib/pending-prompt'; // v2 intelligence: Brief card "Nudge" hand-off
 
 // Custom hook for button press animation
 function useButtonAnimation() {
@@ -1467,6 +1468,15 @@ export function ChatInterface({
     
     await sendToAI(messageId, content.trim());
   }, [isLoading, sendToAI, thread?.id]);
+
+  // ── v2 intelligence: one-shot prompt handed off by the Brief card ("Nudge") ──
+  // Sent once the thread's chat history has loaded, then cleared.
+  useEffect(() => {
+    if (!thread?.id || isLoadingChat || isLoading) return;
+    const prompt = takePendingPrompt(thread.id);
+    if (prompt) void sendMessage(prompt);
+  }, [thread?.id, isLoadingChat, isLoading, sendMessage]);
+  // ────────────────────────────────────────────────────────────────────────────
 
   // Start voice recording
   const startRecording = useCallback(async () => {

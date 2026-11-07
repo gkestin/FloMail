@@ -25,6 +25,13 @@ import { DEFAULT_VOICE_SETTINGS, writeVoiceSettings } from '@/lib/voice-settings
 import { ELEVENLABS_VOICES, SPEED_MIN, SPEED_MAX, voiceLabelFor } from '@/lib/voices';
 import { authedFetch } from '@/lib/api-client';
 import { useThreadPreloader } from '@/hooks/useThreadPreloader';
+// ── v2 intelligence (Brief card, new-mail toast, style profile) ──────────────
+import { InboxBriefSlot } from './InboxBriefSlot';
+import { NewMailToast } from './NewMailToast';
+import { StyleProfileSettings } from './StyleProfileSettings';
+import { setPendingPrompt } from '@/lib/pending-prompt';
+import type { WaitingOnItem } from '@/lib/agent/types';
+// ────────────────────────────────────────────────────────────────────────────
 
 import { User as UserType } from '@/types';
 
@@ -565,6 +572,53 @@ export function FloMailApp() {
       }
     }
   }, [allThreads, getAccessToken]);
+
+  // ── v2 intelligence: Brief card / triage / nudge / new-mail handlers ──────
+  // Resolve a thread id (from the brief, a toast or a waiting-on row) to an
+  // EmailThread — from the lists we already hold when possible, else Gmail.
+  const resolveThreadById = useCallback(async (threadId: string): Promise<EmailThread | null> => {
+    const known = folderThreadsRef.current.find(t => t.id === threadId) || allThreads.find(t => t.id === threadId);
+    if (known) return known;
+    const cached = getCachedThread(threadId);
+    if (cached) return cached;
+    try {
+      const token = await getAccessToken();
+      if (!token) return null;
+      return await fetchThread(token, threadId);
+    } catch (e) {
+      console.error('[intel] failed to load thread', threadId, e);
+      setErrorToast('Could not open that email — it may have moved.');
+      return null;
+    }
+  }, [allThreads, getCachedThread, getAccessToken]);
+
+  const handleOpenThreadById = useCallback(async (threadId: string) => {
+    const thread = await resolveThreadById(threadId);
+    if (!thread) return;
+    const list = folderThreadsRef.current.some(t => t.id === threadId) ? folderThreadsRef.current : [thread, ...folderThreadsRef.current];
+    await handleSelectThread(thread, 'inbox', list);
+  }, [resolveThreadById, handleSelectThread]);
+
+  // Start triage: walk the brief's priority queue instead of folder order.
+  const handleStartTriage = useCallback(async (threadIds: string[]) => {
+    if (threadIds.length === 0) return;
+    const byId = new Map(folderThreadsRef.current.map(t => [t.id, t] as const));
+    allThreads.forEach(t => { if (!byId.has(t.id)) byId.set(t.id, t); });
+    const ordered: EmailThread[] = [];
+    for (const id of threadIds) {
+      const t = byId.get(id) ?? (ordered.length === 0 ? await resolveThreadById(id) : null);
+      if (t) ordered.push(t);
+    }
+    if (ordered.length === 0) return;
+    await handleSelectThread(ordered[0], 'inbox', ordered);
+  }, [allThreads, resolveThreadById, handleSelectThread]);
+
+  // Nudge: open the thread and hand the chat a one-shot "draft a follow-up" prompt.
+  const handleNudge = useCallback(async (item: WaitingOnItem) => {
+    setPendingPrompt(item.threadId, `Draft a short, friendly follow-up to ${item.to} on this thread — it's been ${item.daysWaiting} day${item.daysWaiting === 1 ? '' : 's'} with no reply. Keep it to two or three sentences.`);
+    await handleOpenThreadById(item.threadId);
+  }, [handleOpenThreadById]);
+  // ──────────────────────────────────────────────────────────────────────────
 
   const handleBack = useCallback(() => {
     // Use browser history if available
@@ -1673,6 +1727,10 @@ export function FloMailApp() {
                               }}
                             />
                           </div>
+
+                          {/* ── v2 intelligence: learned writing style ── */}
+                          <StyleProfileSettings uid={user?.uid} />
+                          {/* ─────────────────────────────────────────── */}
                         </div>
                       </motion.div>
                     )}
@@ -2005,6 +2063,17 @@ export function FloMailApp() {
               onRegisterLoadMore={handleRegisterLoadMore}
               onThreadsUpdate={handleThreadsUpdate}
               importantUnreadCount={inboxUnreadCount}
+              /* v2 intelligence: Brief card at the top of the inbox list */
+              topSlot={
+                <InboxBriefSlot
+                  uid={user?.uid}
+                  enabled={currentMailFolder === 'inbox' && !searchQuery.trim()}
+                  onOpenThread={handleOpenThreadById}
+                  onStartTriage={handleStartTriage}
+                  onNudge={handleNudge}
+                  onInboxChanged={() => { emailCache.invalidateFolder('inbox'); triggerRefresh(); }}
+                />
+              }
             />
           </div>
         )}
@@ -2145,6 +2214,14 @@ export function FloMailApp() {
 
       {/* Floating TTS mini-player (shows when original controls scroll out of view) */}
       <FloatingTTSMiniPlayer />
+
+      {/* ── v2 intelligence: "New from X — subject" toast (Gmail push → Firestore events) ── */}
+      <NewMailToast
+        uid={user?.uid}
+        onOpen={handleOpenThreadById}
+        onNewMail={() => { emailCache.invalidateFolder('inbox'); if (currentView === 'inbox') triggerRefresh(); }}
+      />
+      {/* ───────────────────────────────────────────────────────────────────────────── */}
 
       {/* Error toast for failed background operations */}
       <AnimatePresence>
