@@ -13,28 +13,18 @@ import {
   Zap,
   RefreshCw
 } from 'lucide-react';
+import { authedFetch, NotSignedInError } from '@/lib/api-client';
+import { readVoiceSettings } from '@/lib/voice-settings';
 
-// TTS settings type
-interface TTSSettings {
-  voice: string;
-  speed: number;
-  useNaturalVoice: boolean;
-}
+// Unified voice settings (ElevenLabs voice id, speed, natural vs system);
+// mirrored to localStorage by FloMailApp — see src/lib/voice-settings.ts.
+const getTTSSettings = readVoiceSettings;
 
-const DEFAULT_TTS_SETTINGS: TTSSettings = {
-  voice: 'nova',
-  speed: 1.0,
-  useNaturalVoice: true,
-};
-
-function getTTSSettings(): TTSSettings {
-  if (typeof window === 'undefined') return DEFAULT_TTS_SETTINGS;
-  try {
-    const stored = localStorage.getItem('flomail_tts_settings');
-    if (stored) return { ...DEFAULT_TTS_SETTINGS, ...JSON.parse(stored) };
-  } catch {}
-  return DEFAULT_TTS_SETTINGS;
-}
+// When the natural-voice API reports itself unavailable (503 tts_unavailable,
+// e.g. ELEVENLABS_API_KEY missing), skip the round trip for a while and go
+// straight to the system voice. Silent and automatic; the badge shows "System voice".
+const NATURAL_VOICE_RETRY_MS = 5 * 60 * 1000;
+let naturalVoiceUnavailableUntil = 0;
 
 // Singleton audio references
 let globalCurrentAudio: HTMLAudioElement | null = null;
@@ -216,13 +206,13 @@ export function TTSController({ content, id, className = '', compact = true }: T
     const settings = getTTSSettings();
     setCurrentSpeed(settings.speed);
     
-    // If natural voice is disabled, use browser fallback immediately
-    if (!settings.useNaturalVoice) {
+    // If natural voice is disabled (or recently reported unavailable), use browser fallback immediately
+    if (!settings.useNaturalVoice || Date.now() < naturalVoiceUnavailableUntil) {
       speakWithBrowser(cleanContent, settings.speed);
       return;
     }
-    
-    // Truncate for natural voice API (OpenAI TTS limit is ~4096 chars)
+
+    // Truncate for natural voice API (keeps read-aloud requests cheap and quick to start)
     const MAX_TTS_CHARS = 4000;
     let ttsText = cleanContent;
     if (ttsText.length > MAX_TTS_CHARS) {
@@ -245,24 +235,33 @@ export function TTSController({ content, id, className = '', compact = true }: T
     abortControllerRef.current = new AbortController();
 
     try {
-      const response = await fetch('/api/ai/tts', {
+      const response = await authedFetch('/api/ai/tts', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           text: ttsText,
-          voice: settings.voice,
+          voice: settings.voiceId,
           speed: settings.speed,
         }),
         signal: abortControllerRef.current.signal,
       });
-      
+
       if (!response.ok) {
-        throw new Error('TTS API failed');
+        if (response.status === 503) {
+          // Natural voice not configured / upstream down: remember and fall back silently.
+          naturalVoiceUnavailableUntil = Date.now() + NATURAL_VOICE_RETRY_MS;
+        }
+        throw new Error(`TTS API failed (${response.status})`);
       }
-      
+
+      // The server synthesises at most 0.7–1.2x (ElevenLabs range) and tells us
+      // what it applied; the remainder of the requested speed is playbackRate.
+      const baseSpeed = parseFloat(response.headers.get('X-TTS-Base-Speed') || '') || 1.0;
+
       const audioBlob = await response.blob();
       const audioUrl = URL.createObjectURL(audioBlob);
       const audio = new Audio(audioUrl);
+      audio.playbackRate = settings.speed / baseSpeed;
       
       audio.onended = () => {
         URL.revokeObjectURL(audioUrl);
@@ -290,21 +289,25 @@ export function TTSController({ content, id, className = '', compact = true }: T
       globalIsBrowserTTS = false;
       globalTTSContent = ttsText;
       globalDisplaySpeed = settings.speed;
-      globalApiBaseSpeed = settings.speed;
+      globalApiBaseSpeed = baseSpeed;
       audioRef.current = audio;
-      apiBaseSpeedRef.current = settings.speed; // Track the speed baked into the audio
+      apiBaseSpeedRef.current = baseSpeed; // Track the speed baked into the audio
       setIsBrowserTTS(false);
       setState('playing');
       setShowControls(true);
       await audio.play();
-      
+
     } catch (error) {
       if ((error as Error).name === 'AbortError') {
         return; // User cancelled, don't fallback
       }
-      console.error('TTS error, falling back to browser:', error);
+      if (error instanceof NotSignedInError) {
+        console.warn('[TTS] Not signed in; using system voice');
+      } else {
+        console.warn('[TTS] Natural voice unavailable, using system voice:', (error as Error).message);
+      }
       setState('idle');
-      // Fallback to browser speech synthesis
+      // Fallback to browser speech synthesis (automatic; badge shows "System voice")
       speakWithBrowser(cleanContent, settings.speed);
     }
   };
