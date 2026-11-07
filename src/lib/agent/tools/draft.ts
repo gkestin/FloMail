@@ -3,18 +3,49 @@
  * The session owns the draft; the Gmail draft is created/updated so nothing is
  * lost, and the screen renders from `draft` events.
  */
-import type { EmailDraft } from '@/types';
-import { createGmailDraft, deleteGmailDraft, updateGmailDraft } from '@/lib/gmail';
+import type { DraftAttachment, EmailDraft } from '@/types';
+import { createGmailDraft, deleteGmailDraft, getAttachment, getDraftAttachmentRefs, updateGmailDraft } from '@/lib/gmail';
 import { applyDraftPatch, buildDraft, type DraftArgs, type DraftPatch } from '../draft-builder';
+import { attachRefsFromGmailDraft, draftForStorage, needsAttachmentFetch } from '../draft-storage';
 import type { AgentContext, AgentTool, ToolResult } from '../types';
 import { describeThread, errorText, fail, ok, stringArg } from './helpers';
 
-/** Creates or updates the Gmail draft; returns the draft with gmailDraftId set. */
+/** Forwarded attachments reference the original message; fetch their bytes before the MIME build. */
+async function withAttachmentData(ctx: AgentContext, draft: EmailDraft): Promise<EmailDraft> {
+  if (!draft.attachments?.some(needsAttachmentFetch)) return draft;
+  const attachments = await Promise.all(
+    draft.attachments.map(async (a) => {
+      if (!needsAttachmentFetch(a) || !a.messageId || !a.attachmentId) return a;
+      try {
+        return { ...a, data: await getAttachment(ctx.accessToken, a.messageId, a.attachmentId) };
+      } catch (e) {
+        console.warn('[draft] attachment fetch failed, skipping', a.filename, errorText(e));
+        return null;
+      }
+    }),
+  );
+  return { ...draft, attachments: attachments.filter((a): a is DraftAttachment => a !== null) };
+}
+
+/**
+ * Creates or updates the Gmail draft; returns the draft with gmailDraftId set
+ * and attachment bytes dropped (Gmail holds them; the session must not).
+ */
 export async function syncGmailDraft(ctx: AgentContext, draft: EmailDraft): Promise<EmailDraft> {
-  const id = draft.gmailDraftId
-    ? await updateGmailDraft(ctx.accessToken, draft.gmailDraftId, draft)
-    : await createGmailDraft(ctx.accessToken, draft);
-  return { ...draft, gmailDraftId: id };
+  const complete = await withAttachmentData(ctx, draft);
+  const id = complete.gmailDraftId
+    ? await updateGmailDraft(ctx.accessToken, complete.gmailDraftId, complete)
+    : await createGmailDraft(ctx.accessToken, complete);
+  let attachments = complete.attachments;
+  if (attachments?.length) {
+    // Re-point attachments at the parts of the saved draft so the bytes can be dropped here.
+    const refs = await getDraftAttachmentRefs(ctx.accessToken, id).catch((e) => {
+      console.warn('[draft] could not read draft attachment refs', errorText(e));
+      return [];
+    });
+    attachments = attachRefsFromGmailDraft(attachments, refs);
+  }
+  return draftForStorage({ ...complete, attachments, gmailDraftId: id });
 }
 
 function setDraft(ctx: AgentContext, draft: EmailDraft): void {

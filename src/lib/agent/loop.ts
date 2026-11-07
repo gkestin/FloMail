@@ -130,21 +130,38 @@ function buildContext(params: ContextParams, session: AgentSession, accessToken:
   return { ctx, dirty, consumedContext: [] };
 }
 
-/** Fields another request may have changed meanwhile (commit-send, undo, PATCH) win unless this turn touched them. */
+/**
+ * End-of-turn persistence. The live document wins for everything another
+ * request may have changed meanwhile:
+ * - `pendingSend` / `lastAction` are ALWAYS taken from the document: they are
+ *   written through the moment they change (armSend, recordAction, cancel,
+ *   commit), so memory can only be stale (an Undo may have landed mid-turn).
+ * - `draft` / `focus` are taken from the document unless this turn set them.
+ * - `pendingContext` = notes added elsewhere (minus the ones this turn showed
+ *   the model) ∪ notes this turn added (inject_context).
+ * - `ledger` is the union (a commit-send may have appended a 'Sent' line).
+ */
 async function reconcileAndSave(live: LiveContext): Promise<void> {
   const { session } = live.ctx;
   const { dirty } = live;
   const fresh = await getSession(session.uid, session.id).catch(() => null);
   if (fresh) {
-    if (!dirty.has('pendingSend')) session.pendingSend = fresh.pendingSend;
+    session.pendingSend = fresh.pendingSend;
+    session.lastAction = fresh.lastAction;
     if (!dirty.has('draft')) session.draft = fresh.draft;
-    if (!dirty.has('lastAction')) session.lastAction = fresh.lastAction;
     if (!dirty.has('focus')) session.focus = fresh.focus;
-    const consumed = new Set(live.consumedContext);
-    session.pendingContext = (fresh.pendingContext || []).filter((n) => !consumed.has(n));
+    session.pendingContext = mergePendingContext(fresh.pendingContext || [], live.consumedContext, dirty.has('pendingContext') ? session.pendingContext || [] : []);
     session.ledger = mergeLedger(session.ledger, fresh.ledger);
   }
   await saveSession(session);
+}
+
+/** Pure: notes from the document minus the consumed ones, plus notes added by this request (deduped, capped). */
+export function mergePendingContext(fresh: string[], consumed: string[], added: string[]): string[] {
+  const gone = new Set(consumed);
+  const out: string[] = [];
+  for (const n of [...fresh.filter((n) => !gone.has(n)), ...added]) if (!out.includes(n)) out.push(n);
+  return out.slice(-10);
 }
 
 /** Union of two ledgers (a commit-send may have appended while this turn ran), oldest first. */
@@ -168,7 +185,11 @@ export async function withAgentContext<T>(params: ContextParams, fn: (ctx: Agent
   try {
     return await fn(live.ctx, live);
   } finally {
-    await reconcileAndSave(live).catch((e) => console.error('[agent/loop] persist failed', e));
+    await reconcileAndSave(live).catch((e) => {
+      // Never silent: pendingSend/lastAction were written through, but history/draft state was not saved.
+      console.error('[agent/loop] persist failed', e);
+      params.sink.emit({ type: 'error', text: `Couldn't save the conversation state (${e instanceof Error ? e.message : String(e)}). Actions already taken stand; the next turn may not remember this one.` });
+    });
     await params.sink.flush().catch(() => undefined);
   }
 }

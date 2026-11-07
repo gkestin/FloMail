@@ -4,6 +4,8 @@
  * sweeper (jobs/pending-sends.ts) — see send-commit.ts.
  */
 import type { EmailDraft } from '@/types';
+import { cancelPendingSendTx } from '../send-commit';
+import { replaceSessionFields } from '../session';
 import { SEND_UNDO_WINDOW_MS, type AgentContext, type AgentTool, type PendingSend, type ToolResult } from '../types';
 import { syncGmailDraft } from './draft';
 import { errorText, fail, ok } from './helpers';
@@ -34,8 +36,15 @@ export async function armSend(ctx: AgentContext): Promise<ToolResult> {
     return fail(`Could not save the draft to Gmail, so nothing was sent: ${errorText(e)}. The draft is still on screen.`);
   }
   if (!synced.gmailDraftId) return fail('Gmail did not return a draft id; nothing was sent.');
-  ctx.session.draft = synced;
   const pending = pendingFromDraft(synced, synced.gmailDraftId, ctx.now.getTime());
+  // Write through BEFORE telling the screen: an Undo tap during this turn must find it,
+  // and the sweeper must see it even if the rest of the turn fails to persist.
+  try {
+    await replaceSessionFields(ctx.uid, ctx.session.id, { pendingSend: pending, draft: synced });
+  } catch (e) {
+    return fail(`Could not arm the send (${errorText(e)}); nothing was sent. The draft is saved in Gmail and still on screen.`);
+  }
+  ctx.session.draft = synced;
   ctx.session.pendingSend = pending;
   ctx.patchSession({ draft: synced, pendingSend: pending });
   ctx.emit({ type: 'send_pending', pending });
@@ -43,11 +52,27 @@ export async function armSend(ctx: AgentContext): Promise<ToolResult> {
   return ok(`Send queued to ${synced.to.join(', ')}. It goes out in five seconds unless the user says undo.`);
 }
 
-/** Cancels the pending send and puts the draft back on screen. */
-export function cancelSend(ctx: AgentContext): ToolResult {
+/**
+ * Cancels the pending send and puts the draft back on screen. Atomic against
+ * commit: the transaction refuses once a committer has claimed the send, and
+ * the live document (not this turn's memory) decides whether one exists.
+ */
+export async function cancelSend(ctx: AgentContext): Promise<ToolResult> {
   const pending = ctx.session.pendingSend;
-  if (!pending) return fail('There is no pending send to undo (it may already have gone out).');
-  if (pending.commitAt <= ctx.now.getTime()) return fail('The undo window has closed; the email was sent.');
+  let outcome: Awaited<ReturnType<typeof cancelPendingSendTx>>;
+  try {
+    outcome = await cancelPendingSendTx(ctx.uid, ctx.session.id, ctx.now.getTime());
+  } catch (e) {
+    return fail(`Could not cancel the send: ${errorText(e)}. Say it again, or check Sent in Gmail.`);
+  }
+  if (outcome === 'committing') {
+    ctx.session.pendingSend = undefined;
+    return fail('Too late — that email was already being sent and has gone out. Offer to write a follow-up.');
+  }
+  if (outcome === 'gone' || !pending) {
+    ctx.session.pendingSend = undefined;
+    return fail('There is no pending send to undo; it was already sent or cancelled. Check Sent in Gmail if unsure.');
+  }
   ctx.session.pendingSend = undefined;
   ctx.patchSession({ pendingSend: undefined });
   ctx.emit({ type: 'send_cancelled', draftId: pending.draftId });

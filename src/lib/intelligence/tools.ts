@@ -6,6 +6,7 @@
  */
 import 'server-only';
 import { ACTION_UNDO_WINDOW_MS, type AgentContext, type AgentTool, type ToolResult } from '@/lib/agent/types';
+import { persistLastAction } from '@/lib/agent/tools/record';
 import { SNOOZE_OPTION_IDS, type SnoozeOptionId as SnoozeOption } from '@/lib/snooze-options';
 import { BatchError, cancelBatch, executeBatch, getLatestPendingBatch, planBatch, type BatchAction, type BatchFilter } from './batch';
 import { briefToSpoken, briefToText, buildInboxBrief, waitingOnToSpoken } from './brief';
@@ -16,9 +17,10 @@ import { computeWaitingOn } from './waiting-on';
 
 const SNOOZE_OPTIONS: readonly SnoozeOption[] = SNOOZE_OPTION_IDS;
 
+/** Failure results use the `ERROR:` prefix the loop checks (tool_finished.ok, retries). */
 function fail(ctx: AgentContext, text: string): ToolResult {
   ctx.emit({ type: 'error', text });
-  return { content: `Error: ${text}` };
+  return { content: `ERROR: ${text}` };
 }
 
 function errMessage(e: unknown): string {
@@ -251,7 +253,10 @@ const confirmBatch: AgentTool<ConfirmArgs> = {
       ctx.emit({ type: 'batch_done', batchId, count: result.count, undoUntil });
       ctx.emit({ type: 'action', action: result.action === 'unsubscribe' ? 'unsubscribe' : 'batch', threadIds: result.threadIds, label: result.label, undoUntil });
       if (result.undoData) {
-        ctx.patchSession({ lastAction: { kind: 'batch', threadIds: result.threadIds, label: result.label, undoData: result.undoData, at, undoUntil: undoUntil ?? at } });
+        // Written through so an Undo tap during the turn finds it (see tools/record.ts).
+        await persistLastAction(ctx, { kind: 'batch', threadIds: result.threadIds, label: result.label, undoData: result.undoData, at, undoUntil: undoUntil ?? at }).catch((e) =>
+          console.error('[intelligence/confirm_batch] lastAction write-through failed', e),
+        );
       }
       ctx.log({ kind: 'batch', label: result.label });
       const problems = [

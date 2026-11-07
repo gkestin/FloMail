@@ -1019,6 +1019,36 @@ export async function sendGmailDraft(
   return { status: 'sent', messageId: data.id, threadId: data.threadId };
 }
 
+/**
+ * Attachment parts of a saved Gmail draft (server-safe). Lets the v2 brain keep
+ * only references in its session and re-fetch bytes from the draft message when
+ * it rebuilds the MIME (updateGmailDraft replaces the whole message).
+ */
+export interface GmailDraftAttachmentRef {
+  messageId: string;
+  attachmentId: string;
+  filename: string;
+  mimeType: string;
+  size: number;
+}
+
+export async function getDraftAttachmentRefs(accessToken: string, draftId: string): Promise<GmailDraftAttachmentRef[]> {
+  const response = await fetch(`${GMAIL_API_BASE}/drafts/${draftId}?format=full`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!response.ok) throw new Error(`Failed to read draft ${draftId} (${response.status})`);
+  const data = (await response.json()) as { message?: { id?: string; payload?: unknown } };
+  const messageId = data.message?.id;
+  if (!messageId || !data.message?.payload) return [];
+  return extractAttachments(data.message.payload).map((a) => ({
+    messageId,
+    attachmentId: a.id,
+    filename: a.filename,
+    mimeType: a.mimeType,
+    size: a.size,
+  }));
+}
+
 // Gmail draft info returned from API
 export interface GmailDraftInfo {
   id: string;

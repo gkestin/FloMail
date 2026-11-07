@@ -1,35 +1,68 @@
 /**
  * Undo-send commit path shared by the client (`POST /api/agent/commit-send`),
- * the cron sweeper (jobs/pending-sends.ts) and SPA unload beacons.
+ * the cron sweeper (jobs/pending-sends.ts) and SPA unload beacons — plus the
+ * matching cancel primitive used by undo_send.
  *
- * Invariant (from v1): the Gmail draft is never deleted up front. Commit sends
- * it with drafts.send (atomic send + delete). A 404 means it was already sent
- * (duplicate commit) and counts as success. On any other failure the draft is
- * put back on screen and the user is told exactly where things stand.
+ * Invariants:
+ * - The Gmail draft is never deleted up front. Commit sends it with
+ *   drafts.send (atomic send + delete). A 404 means it was already sent
+ *   (duplicate commit) and counts as success.
+ * - Commit and cancel are atomic against each other: commit first CLAIMS the
+ *   pending send in a Firestore transaction (`pendingSend.committing = true`);
+ *   cancel runs its own transaction and refuses once the claim exists. A
+ *   spoken "undo" that lands after the claim is told the email already went out.
+ * - A failed commit (network blip, 429, token mint) is retried across sweeper
+ *   runs up to MAX_COMMIT_ATTEMPTS; only then is the send abandoned, the draft
+ *   put back on screen and the user told exactly where things stand.
  */
 import 'server-only';
+import { FieldValue } from 'firebase-admin/firestore';
 import { sendGmailDraft } from '@/lib/gmail';
 import { getAccessTokenForUser } from '@/lib/server/google-tokens';
-import { appendEvent, deleteSessionFields, getSession, patchSessionDoc } from './session';
-import type { AgentSession, LedgerEntry, PendingSend, UIEvent } from './types';
+import { appendEvent, deleteSessionFields, patchSessionDoc, replaceSessionFields, sessionRef } from './session';
+import type { EmailDraft } from '@/types';
+import type { LedgerEntry, PendingSend, UIEvent } from './types';
+
+export const MAX_COMMIT_ATTEMPTS = 5;
+/** A claim older than this is considered abandoned (process died mid-send) and may be re-claimed. */
+export const CLAIM_STALE_MS = 2 * 60 * 1000;
+/** Delay before the sweeper retries a failed commit. */
+export const RETRY_DELAY_MS = 15_000;
 
 export type CommitOutcome =
   | { status: 'sent'; pending: PendingSend }
   | { status: 'already_gone'; pending: PendingSend }
   | { status: 'none' }
   | { status: 'not_due'; commitAt: number }
+  | { status: 'in_progress'; pending: PendingSend }
+  | { status: 'retrying'; pending: PendingSend; attempts: number; error: string }
   | { status: 'failed'; pending: PendingSend; error: string };
+
+export type CancelOutcome = 'cancelled' | 'gone' | 'committing';
 
 export interface CommitOptions {
   /** Commit even if commitAt is in the future (client "send now" after the countdown). */
   force?: boolean;
   /** Where to also deliver the UI events (events subcollection is always written). */
   emit?: (event: UIEvent) => void;
+  now?: number;
 }
 
-function ledgerEntry(pending: PendingSend): LedgerEntry {
+interface Claim {
+  pending: PendingSend;
+  ledger: LedgerEntry[];
+  draft?: EmailDraft;
+}
+
+type ClaimResult =
+  | { kind: 'claimed'; claim: Claim }
+  | { kind: 'none' }
+  | { kind: 'not_due'; commitAt: number }
+  | { kind: 'in_progress'; pending: PendingSend };
+
+function ledgerEntry(pending: PendingSend, now: number): LedgerEntry {
   return {
-    at: Date.now(),
+    at: now,
     kind: 'send',
     label: `Sent email to ${pending.to.join(', ')} re '${pending.subject}'`,
     threadId: pending.threadId,
@@ -41,50 +74,89 @@ async function publish(uid: string, sessionId: string, event: UIEvent, opts: Com
   await appendEvent(uid, sessionId, event);
 }
 
-async function markSent(session: AgentSession, pending: PendingSend, opts: CommitOptions): Promise<void> {
-  const ledger = [...session.ledger, ledgerEntry(pending)];
-  await patchSessionDoc(session.uid, session.id, { ledger });
-  await deleteSessionFields(session.uid, session.id, ['pendingSend', 'draft']);
-  await publish(session.uid, session.id, { type: 'send_committed', draftId: pending.draftId, to: pending.to }, opts);
-  await publish(session.uid, session.id, { type: 'draft_cleared', reason: 'sent' }, opts);
+/** Transaction: take the pendingSend for sending unless it is gone, not due, or already claimed. */
+async function claimPendingSend(uid: string, sessionId: string, opts: CommitOptions, now: number): Promise<ClaimResult> {
+  const ref = sessionRef(uid, sessionId);
+  return ref.firestore.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const pending = snap.get('pendingSend') as PendingSend | undefined;
+    if (!snap.exists || !pending) return { kind: 'none' };
+    if (!opts.force && pending.commitAt > now) return { kind: 'not_due', commitAt: pending.commitAt };
+    if (pending.committing && now - (pending.committingAt || 0) < CLAIM_STALE_MS) return { kind: 'in_progress', pending };
+    tx.update(ref, { 'pendingSend.committing': true, 'pendingSend.committingAt': now, updatedAt: now });
+    const claim: Claim = {
+      pending: { ...pending, committing: true, committingAt: now },
+      ledger: (snap.get('ledger') as LedgerEntry[] | undefined) || [],
+      draft: snap.get('draft') as EmailDraft | undefined,
+    };
+    return { kind: 'claimed', claim };
+  });
 }
 
-async function markFailed(session: AgentSession, pending: PendingSend, error: string, opts: CommitOptions): Promise<void> {
-  await deleteSessionFields(session.uid, session.id, ['pendingSend']);
-  await publish(session.uid, session.id, { type: 'send_cancelled', draftId: pending.draftId }, opts);
-  if (session.draft) await publish(session.uid, session.id, { type: 'draft', draft: session.draft }, opts);
+/** Transaction: remove the pendingSend unless it is gone or already being sent. */
+export async function cancelPendingSendTx(uid: string, sessionId: string, now: number = Date.now()): Promise<CancelOutcome> {
+  const ref = sessionRef(uid, sessionId);
+  return ref.firestore.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const pending = snap.get('pendingSend') as PendingSend | undefined;
+    if (!snap.exists || !pending) return 'gone';
+    if (pending.committing && now - (pending.committingAt || 0) < CLAIM_STALE_MS) return 'committing';
+    tx.update(ref, { pendingSend: FieldValue.delete(), updatedAt: now });
+    return 'cancelled';
+  });
+}
+
+async function markSent(uid: string, sessionId: string, claim: Claim, opts: CommitOptions, now: number): Promise<void> {
+  await patchSessionDoc(uid, sessionId, { ledger: [...claim.ledger, ledgerEntry(claim.pending, now)] });
+  await deleteSessionFields(uid, sessionId, ['pendingSend', 'draft']);
+  await publish(uid, sessionId, { type: 'send_committed', draftId: claim.pending.draftId, to: claim.pending.to }, opts);
+  await publish(uid, sessionId, { type: 'draft_cleared', reason: 'sent' }, opts);
+}
+
+async function markFailed(uid: string, sessionId: string, claim: Claim, error: string, opts: CommitOptions): Promise<void> {
+  await deleteSessionFields(uid, sessionId, ['pendingSend']);
+  await publish(uid, sessionId, { type: 'send_cancelled', draftId: claim.pending.draftId }, opts);
+  if (claim.draft) await publish(uid, sessionId, { type: 'draft', draft: claim.draft }, opts);
   await publish(
-    session.uid,
-    session.id,
-    { type: 'error', text: `Couldn't send to ${pending.to.join(', ')} — it is still saved as a draft. (${error})` },
+    uid,
+    sessionId,
+    { type: 'error', text: `Couldn't send to ${claim.pending.to.join(', ')} after ${MAX_COMMIT_ATTEMPTS} attempts — it is still saved as a draft. (${error})` },
     opts,
   );
 }
 
-/** Commits a session's pendingSend now. Safe to call twice. */
+/** Keeps the pendingSend (undo still works), releases the claim, schedules a retry. */
+async function scheduleRetry(uid: string, sessionId: string, claim: Claim, error: string, opts: CommitOptions, now: number): Promise<CommitOutcome> {
+  const attempts = (claim.pending.attempts || 0) + 1;
+  if (attempts >= MAX_COMMIT_ATTEMPTS) {
+    await markFailed(uid, sessionId, claim, error, opts);
+    return { status: 'failed', pending: claim.pending, error };
+  }
+  const pending: PendingSend = { ...claim.pending, committing: false, attempts, lastError: error.slice(0, 300), commitAt: now + RETRY_DELAY_MS };
+  await replaceSessionFields(uid, sessionId, { pendingSend: pending });
+  await publish(uid, sessionId, { type: 'notice', text: `Gmail didn't accept the send yet (attempt ${attempts}); retrying shortly. You can still undo.` }, opts);
+  return { status: 'retrying', pending, attempts, error };
+}
+
+async function sendClaimed(uid: string, sessionId: string, claim: Claim, opts: CommitOptions, now: number): Promise<CommitOutcome> {
+  try {
+    const accessToken = await getAccessTokenForUser(uid);
+    const result = await sendGmailDraft(accessToken, claim.pending.draftId);
+    await markSent(uid, sessionId, claim, opts, now);
+    return { status: result.status, pending: claim.pending };
+  } catch (e) {
+    const error = e instanceof Error ? e.message : String(e);
+    console.error('[agent/send-commit] attempt failed', uid, sessionId, error);
+    return scheduleRetry(uid, sessionId, claim, error, opts, now);
+  }
+}
+
+/** Commits a session's pendingSend now. Safe to call twice and from several places at once. */
 export async function commitPendingSend(uid: string, sessionId: string, opts: CommitOptions = {}): Promise<CommitOutcome> {
-  const session = await getSession(uid, sessionId);
-  const pending = session?.pendingSend;
-  if (!session || !pending) return { status: 'none' };
-  if (!opts.force && pending.commitAt > Date.now()) return { status: 'not_due', commitAt: pending.commitAt };
-
-  let accessToken: string;
-  try {
-    accessToken = await getAccessTokenForUser(uid);
-  } catch (e) {
-    const error = e instanceof Error ? e.message : String(e);
-    await markFailed(session, pending, error, opts);
-    return { status: 'failed', pending, error };
-  }
-
-  try {
-    const result = await sendGmailDraft(accessToken, pending.draftId);
-    await markSent(session, pending, opts);
-    return { status: result.status, pending };
-  } catch (e) {
-    const error = e instanceof Error ? e.message : String(e);
-    console.error('[agent/send-commit] failed', uid, sessionId, error);
-    await markFailed(session, pending, error, opts);
-    return { status: 'failed', pending, error };
-  }
+  const now = opts.now ?? Date.now();
+  const claimed = await claimPendingSend(uid, sessionId, opts, now);
+  if (claimed.kind === 'none') return { status: 'none' };
+  if (claimed.kind === 'not_due') return { status: 'not_due', commitAt: claimed.commitAt };
+  if (claimed.kind === 'in_progress') return { status: 'in_progress', pending: claimed.pending };
+  return sendClaimed(uid, sessionId, claimed.claim, opts, now);
 }

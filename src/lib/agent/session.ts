@@ -10,6 +10,7 @@
 import 'server-only';
 import { FieldValue, type DocumentReference, type Firestore } from 'firebase-admin/firestore';
 import { adminDb } from '@/lib/server/firebase-admin';
+import { draftForStorage } from './draft-storage';
 import type { AgentMode, AgentSession, HistoryMessage, SessionFocus, UIEvent } from './types';
 
 export const HISTORY_CAP = 40;
@@ -83,7 +84,7 @@ export async function loadOrCreateSession(uid: string, sessionId: string, mode: 
     return existing;
   }
   const fresh = newSession(uid, sessionId, mode);
-  await saveSession(fresh);
+  await createSessionDoc(fresh);
   return fresh;
 }
 
@@ -97,21 +98,59 @@ export function capHistory(history: HistoryMessage[], cap: number = HISTORY_CAP)
 }
 
 /** Firestore rejects `undefined`; a JSON round-trip strips it. */
-function stripUndefined<T>(value: T): T {
+export function stripUndefined<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
-export async function saveSession(session: AgentSession): Promise<void> {
-  const toSave: AgentSession = {
+/** Attachment bytes never go into the document (1 MiB cap); the Gmail draft holds them. */
+function forStorage<T extends Partial<AgentSession>>(value: T): T {
+  if (!value.draft) return value;
+  return { ...value, draft: draftForStorage(value.draft) };
+}
+
+/** Fields that are written through the moment they change; an end-of-turn save never touches them. */
+const WRITE_THROUGH_FIELDS: ReadonlySet<keyof AgentSession> = new Set(['pendingSend', 'lastAction']);
+
+function storable(session: AgentSession): AgentSession {
+  return forStorage({
     ...session,
     history: session.incognito ? [] : capHistory(session.history),
     updatedAt: Date.now(),
-  };
-  await sessionRef(session.uid, session.id).set(stripUndefined(toSave));
+  });
+}
+
+/** First write of a brand-new session document. */
+export async function createSessionDoc(session: AgentSession): Promise<void> {
+  await sessionRef(session.uid, session.id).set(stripUndefined(storable(session)));
+}
+
+/**
+ * Saves a loaded session. `pendingSend` and `lastAction` are left untouched:
+ * they are written through at the moment they change (armSend / recordAction
+ * / cancelSend / commit) so an Undo or a commit that lands mid-turn can never
+ * be overwritten by this turn's stale memory. Other optional fields that are
+ * unset in memory (draft, incognito, …) are deleted from the document; map
+ * fields (focus) are replaced whole, not deep-merged.
+ */
+export async function saveSession(session: AgentSession): Promise<void> {
+  const doc: Record<string, unknown> = { ...stripUndefined(storable(session)) };
+  const update: Record<string, unknown> = {};
+  const keys = new Set<string>([...Object.keys(doc), 'draft', 'incognito', 'pendingContext', 'noticesShown']);
+  for (const key of keys) {
+    if (WRITE_THROUGH_FIELDS.has(key as keyof AgentSession)) continue;
+    update[key] = key in doc ? doc[key] : FieldValue.delete();
+  }
+  const ref = sessionRef(session.uid, session.id);
+  try {
+    await ref.update(update);
+  } catch (e) {
+    if ((e as { code?: number }).code !== 5) throw e; // 5 = NOT_FOUND: deleted meanwhile → recreate
+    await ref.set(stripUndefined(storable(session)));
+  }
 }
 
 export async function patchSessionDoc(uid: string, sessionId: string, patch: Partial<AgentSession>): Promise<void> {
-  await sessionRef(uid, sessionId).set(stripUndefined({ ...patch, updatedAt: Date.now() }), { merge: true });
+  await sessionRef(uid, sessionId).set(stripUndefined(forStorage({ ...patch, updatedAt: Date.now() })), { merge: true });
 }
 
 /**
@@ -124,7 +163,7 @@ export async function replaceSessionFields(
   fields: Partial<Record<keyof AgentSession, unknown>>,
 ): Promise<void> {
   const update: Record<string, unknown> = { updatedAt: Date.now() };
-  for (const [k, v] of Object.entries(fields)) {
+  for (const [k, v] of Object.entries(forStorage(fields as Partial<AgentSession>))) {
     if (v === undefined) continue;
     update[k] = v === null ? FieldValue.delete() : stripUndefined(v);
   }

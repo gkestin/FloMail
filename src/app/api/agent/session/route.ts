@@ -9,7 +9,7 @@
 import type { NextRequest } from 'next/server';
 import { parseDraftPatch, parseFocusPatch, parseMode, readJson, requireSessionId } from '@/lib/agent/http';
 import { mergeFocus } from '@/lib/agent/loop';
-import { defaultFocus, getSession, newSession, replaceSessionFields, saveSession } from '@/lib/agent/session';
+import { createSessionDoc, defaultFocus, getSession, newSession, replaceSessionFields } from '@/lib/agent/session';
 import { errorResponse, requireUser } from '@/lib/server/auth';
 
 export const runtime = 'nodejs';
@@ -35,7 +35,7 @@ export async function PATCH(req: NextRequest): Promise<Response> {
     let session = await getSession(user.uid, sessionId);
     if (!session) {
       session = newSession(user.uid, sessionId, mode);
-      await saveSession(session);
+      await createSessionDoc(session);
     }
     const focusPatch = parseFocusPatch(body.focus);
     const draft = parseDraftPatch(body.draft);

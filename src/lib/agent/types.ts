@@ -45,6 +45,12 @@ export interface PendingSend {
   /** Epoch ms after which the send is committed (client first, cron sweeper as backstop). */
   commitAt: number;
   createdAt: number;
+  /** Set (in a transaction) by whoever is calling drafts.send right now; undo refuses once this is set. */
+  committing?: boolean;
+  committingAt?: number;
+  /** Failed commit attempts so far; the sweeper retries up to a cap before giving up. */
+  attempts?: number;
+  lastError?: string;
 }
 
 export type UndoableActionKind =

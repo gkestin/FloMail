@@ -8,7 +8,8 @@ import { undoBatch } from '@/lib/intelligence/batch';
 import type { EmailThread } from '@/types';
 import type { AgentContext, AgentTool, JSONSchema, LastAction, ToolResult, UndoableActionKind } from '../types';
 import { describeThread, errorText, fail, isToolResult, ok, requireFocusThread } from './helpers';
-import { recordAction } from './record';
+import { persistLastAction, recordAction } from './record';
+import { getSession } from '../session';
 import { undoSnooze, undoUnsnooze } from './snooze';
 
 interface SimpleAction {
@@ -49,7 +50,7 @@ async function runSimple(ctx: AgentContext, key: keyof typeof SIMPLE_ACTIONS): P
   } catch (e) {
     return fail(`Could not ${key.replace(/_/g, ' ')}: ${errorText(e)}. The email is ${action.stateIfFailed}.`);
   }
-  recordAction(ctx, { kind: action.kind, threadIds: [thread.id], label: `${action.verb} ${describeThread(thread)}` });
+  await recordAction(ctx, { kind: action.kind, threadIds: [thread.id], label: `${action.verb} ${describeThread(thread)}` });
   return ok(`${action.verb} ${describeThread(thread)}. Undoable for five seconds.`);
 }
 
@@ -87,7 +88,10 @@ async function reverse(ctx: AgentContext, last: LastAction): Promise<void> {
 }
 
 export async function undoLastAction(ctx: AgentContext): Promise<ToolResult> {
-  const last = ctx.session.lastAction;
+  // lastAction is written through, so the live document is the source of truth
+  // (an action recorded by a still-running voice turn is visible here).
+  const live = await getSession(ctx.uid, ctx.session.id).catch(() => null);
+  const last = live?.lastAction ?? ctx.session.lastAction;
   if (!last) return fail('There is no recent action to undo.');
   if (last.undoUntil < ctx.now.getTime()) return fail(`The undo window for "${last.label}" has closed.`);
   try {
@@ -95,8 +99,7 @@ export async function undoLastAction(ctx: AgentContext): Promise<ToolResult> {
   } catch (e) {
     return fail(`Could not undo "${last.label}": ${errorText(e)}.`);
   }
-  ctx.session.lastAction = undefined;
-  ctx.patchSession({ lastAction: undefined });
+  await persistLastAction(ctx, null).catch((e) => console.error('[agent/undo] lastAction clear failed', e));
   ctx.emit({ type: 'undone', label: last.label });
   ctx.log({ kind: 'undo', label: `Undid: ${last.label}`, threadId: last.threadIds[0] });
   return ok(`Undone: ${last.label}.`);

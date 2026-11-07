@@ -92,7 +92,7 @@ async function snoozeEmail(ctx: AgentContext, args: Record<string, unknown>): Pr
     return fail(`Could not snooze: ${errorText(e)}. The email is still in your inbox.`);
   }
   const when = formatSnoozeTime(until, ctx.now, tz);
-  recordAction(ctx, {
+  await recordAction(ctx, {
     kind: 'snooze',
     threadIds: [thread.id],
     label: `Snoozed ${describeThread(thread)} until ${when}`,
@@ -112,7 +112,7 @@ async function unsnoozeEmail(ctx: AgentContext): Promise<ToolResult> {
   } catch (e) {
     return fail(`Could not unsnooze: ${errorText(e)}. It is still snoozed.`);
   }
-  recordAction(ctx, {
+  await recordAction(ctx, {
     kind: 'unsnooze',
     threadIds: [thread.id],
     label: `Unsnoozed ${describeThread(thread)}`,

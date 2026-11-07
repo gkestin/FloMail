@@ -24,6 +24,9 @@ import { verifyVoiceToken } from './voice-token';
 import { adminAuth } from '@/lib/server/firebase-admin';
 import { HttpError, errorResponse, requireCustomLlmSecret } from '@/lib/server/auth';
 
+/** Spoken when a turn produced no text at all (tool-only turn or an early failure). */
+const FALLBACK_SPOKEN = 'Done. Anything else?';
+
 interface ChatMessage {
   role: string;
   content: string;
@@ -158,9 +161,15 @@ export async function handleCustomLlm(req: NextRequest): Promise<Response> {
         onSpokenDelta: onText,
       });
 
-    if (!wantsStream) return jsonResponse(model, (await run()).spokenText);
+    if (!wantsStream) return jsonResponse(model, (await run()).spokenText || FALLBACK_SPOKEN);
     return streamResponse(model, async (write) => {
-      await run(write);
+      let streamed = false;
+      const result = await run((delta) => {
+        streamed = true;
+        write(delta);
+      });
+      // Nothing reached ElevenLabs (turn failed before any text, or tools only): never leave the agent mute.
+      if (!streamed) write(result.spokenText || FALLBACK_SPOKEN);
     });
   } catch (e) {
     return errorResponse(e);
