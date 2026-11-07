@@ -26,6 +26,9 @@ export interface UserSettings {
 
   settingsVersion: number;
 
+  // v2 brain: one server-side agent for text + voice (beta). Off = v1 paths.
+  agentV2?: boolean;
+
   // Metadata
   lastUpdated: Date;
 }
@@ -44,6 +47,7 @@ const DEFAULT_USER_SETTINGS: UserSettings = {
   },
   voiceSettings: DEFAULT_VOICE_SETTINGS,
   settingsVersion: SETTINGS_VERSION,
+  agentV2: false,
   lastUpdated: new Date(),
 };
 
@@ -152,12 +156,13 @@ export async function saveUserSettings(userId: string, settings: Partial<UserSet
       ...cleanedDraftingPrefs,
     };
 
-    // Firestore rejects undefined: drop optional keys that are unset
-    if (aiDraftingPreferences.length === undefined) {
-      delete aiDraftingPreferences.length;
+    // Firestore rejects undefined: drop unset optional keys entirely
+    const prefsRecord: Partial<AIDraftingPreferences> = aiDraftingPreferences;
+    if (prefsRecord.length === undefined) {
+      delete prefsRecord.length;
     }
-    if (aiDraftingPreferences.useExclamations === undefined) {
-      delete aiDraftingPreferences.useExclamations;
+    if (prefsRecord.useExclamations === undefined) {
+      delete prefsRecord.useExclamations;
     }
 
     const updated: UserSettings = {

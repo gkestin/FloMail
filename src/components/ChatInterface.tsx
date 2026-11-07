@@ -21,6 +21,9 @@ import { getDraftForThread, FullGmailDraft } from '@/lib/gmail';
 import { TTSController, stopAllTTS } from './TTSController';
 import { authedFetch, authedBeacon, primeIdToken } from '@/lib/api-client';
 import { takePendingPrompt } from '@/lib/pending-prompt'; // v2 intelligence: Brief card "Nudge" hand-off
+import { useAgentTurn } from '@/hooks/useAgentTurn';
+import { composeSessionId, threadSessionId, type NavigateTarget } from '@/lib/agent-client';
+import type { UIEvent as AgentUIEvent } from '@/lib/agent/types';
 
 // Custom hook for button press animation
 function useButtonAnimation() {
@@ -217,6 +220,13 @@ interface ChatInterfaceProps {
   onGoToInbox?: () => void;
   // Callback to register archive handler that includes notification
   onRegisterArchiveHandler?: (handler: () => void) => void;
+  // ── v2 ("one brain", server-side agent) ──────────────────────────────
+  agentV2?: boolean;
+  /** Thread ids of the current folder list, in order (the server computes next/previous from it). */
+  navQueue?: string[];
+  onNavigateToThread?: (threadId: string) => void;
+  /** Server executed an action on these threads (archive/snooze/…): update lists, auto-advance. */
+  onAgentAction?: (action: { action: string; threadIds: string[]; label: string }) => void;
 }
 
 interface SearchResult {
@@ -275,6 +285,10 @@ export function ChatInterface({
   onPreviousEmail,
   onGoToInbox,
   onRegisterArchiveHandler,
+  agentV2 = false,
+  navQueue,
+  onNavigateToThread,
+  onAgentAction,
 }: ChatInterfaceProps) {
   const { user, getAccessToken } = useAuth();
   const animateButton = useButtonAnimation();
@@ -360,6 +374,146 @@ export function ChatInterface({
   useEffect(() => { revealedCountRef.current = revealedMessageCount; }, [revealedMessageCount]);
   useEffect(() => { baseCountRef.current = baseRevealedCount; }, [baseRevealedCount]);
   useEffect(() => { pendingSendRef.current = pendingSend; }, [pendingSend]);
+
+  // ===========================================
+  // v2 BRAIN (server-side agent) — only active when agentV2 is on.
+  // Events from /api/agent/turn are projected into the v1 message/draft state
+  // so DraftCard, undo-send, post-send chips, status bubble and receipts work.
+  // ===========================================
+  const agentV2Ref = useRef(agentV2);
+  agentV2Ref.current = agentV2;
+  const composeSessionIdRef = useRef<string>(composeSessionId());
+  const v2SessionId = thread?.id ? threadSessionId(thread.id) : composeSessionIdRef.current;
+  const v2PropsRef = useRef({ thread, folder, navQueue, onNextEmail, onPreviousEmail, onGoToInbox, onNavigateToThread, onAgentAction });
+  v2PropsRef.current = { thread, folder, navQueue, onNextEmail, onPreviousEmail, onGoToInbox, onNavigateToThread, onAgentAction };
+  const currentDraftRef = useRef<EmailDraft | null>(null);
+  currentDraftRef.current = currentDraft;
+  const [v2ActionUndo, setV2ActionUndo] = useState<{ label: string; until: number } | null>(null);
+
+  const v2UpsertAssistant = useCallback((id: string, content: string, isStreaming: boolean) => {
+    setMessages(prev => {
+      if (prev.some(m => m.id === id)) return prev.map(m => m.id === id ? { ...m, content, isStreaming } : m);
+      return [...prev, { id, role: 'assistant' as const, content, timestamp: new Date(), isStreaming }];
+    });
+  }, []);
+
+  const v2AddSystem = useCallback((content: string, systemType: UIMessage['systemType'] = 'context') => {
+    setMessages(prev => [...prev, { id: `v2-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, role: 'assistant' as const, content, timestamp: new Date(), isSystemMessage: true, systemType }]);
+  }, []);
+
+  const v2ShowDraft = useCallback((draft: EmailDraft) => {
+    setCurrentDraft(draft);
+    setMessages(prev => {
+      const active = [...prev].reverse().find(m => m.draft && !m.draftCancelled && !m.draftSaved && !m.draftSent);
+      if (active) return prev.map(m => m.id === active.id ? { ...m, draft } : m);
+      const lastAssistant = [...prev].reverse().find(m => m.role === 'assistant' && !m.isSystemMessage && !m.draft);
+      if (lastAssistant) return prev.map(m => m.id === lastAssistant.id ? { ...m, draft, content: m.content || "Here's a draft for you:" } : m);
+      return [...prev, { id: `v2-draft-${Date.now()}`, role: 'assistant' as const, content: "Here's a draft for you:", timestamp: new Date(), draft }];
+    });
+  }, []);
+
+  const v2CancelActiveDrafts = useCallback(() => {
+    setCurrentDraft(null);
+    setMessages(prev => prev.map(m => m.draft && !m.draftCancelled && !m.draftSaved && !m.draftSent ? { ...m, draftCancelled: true } : m));
+  }, []);
+
+  const v2OnEvent = useCallback((event: AgentUIEvent, state: ReturnType<typeof useAgentTurn>['state']) => {
+    const last = state.transcript[state.transcript.length - 1];
+    switch (event.type) {
+      case 'status':
+        setLoadingStatus(event.text); setIsLoading(true); break;
+      case 'tool_started':
+        setLoadingStatus(event.label); setIsLoading(true); break;
+      case 'tool_finished':
+        if (['search_emails', 'web_search', 'browse_url'].includes(event.name)) {
+          setMessages(prev => [...prev, { id: `v2-search-${Date.now()}`, role: 'assistant' as const, content: '', timestamp: new Date(), searchResults: [{ type: event.name as 'search_emails' | 'web_search' | 'browse_url', query: event.label.replace(/…$/, ''), success: event.ok, resultPreview: event.summary }] }]);
+        } else if (!event.ok && event.summary) {
+          v2AddSystem(`⚠️ ${event.summary.replace(/^ERROR:\s*/, '')}`);
+        }
+        setLoadingStatus('Thinking...'); setIsLoading(true); break;
+      case 'assistant_text':
+        if (last?.kind === 'assistant') v2UpsertAssistant(last.id, last.text, last.streaming);
+        setIsLoading(false); break;
+      case 'draft':
+        v2ShowDraft(event.draft); break;
+      case 'draft_cleared':
+        if (event.reason !== 'sent') v2CancelActiveDrafts(); break;
+      case 'send_pending': {
+        const pending = event.pending;
+        const confirmMessageId = `sending-${pending.createdAt}`;
+        const draft = currentDraftRef.current || { to: pending.to, subject: pending.subject, body: '', type: 'reply' as const, threadId: pending.threadId, gmailDraftId: pending.draftId };
+        setCurrentDraft(null);
+        setMessages(prev => prev.map(m => m.draft && !m.draftCancelled && !m.draftSaved && !m.draftSent ? { ...m, id: confirmMessageId, draftSent: true, draft: { ...m.draft, gmailDraftId: pending.draftId } } : m));
+        setPendingSend({ draft, timeoutId: setTimeout(() => undefined, 0), timestamp: pending.createdAt, confirmMessageId });
+        setIsSending(false);
+        break;
+      }
+      case 'send_committed':
+        setPendingSend(null); break;
+      case 'send_cancelled':
+        setPendingSend(null);
+        setMessages(prev => prev.map(m => m.draftSent && m.draft?.gmailDraftId === event.draftId ? { ...m, draftSent: false } : m));
+        break;
+      case 'action':
+        v2AddSystem(event.label, 'archived');
+        if (event.undoUntil) setV2ActionUndo({ label: event.label, until: event.undoUntil });
+        v2PropsRef.current.onAgentAction?.({ action: event.action, threadIds: event.threadIds, label: event.label });
+        break;
+      case 'undone':
+        setV2ActionUndo(null); v2AddSystem(`↩️ Undone: ${event.label}`);
+        v2PropsRef.current.onAgentAction?.({ action: 'undo', threadIds: [], label: event.label });
+        break;
+      case 'summary':
+        if (last?.kind === 'summary') v2UpsertAssistant(last.id, event.text, false); break;
+      case 'notice':
+        v2AddSystem(event.text); break;
+      case 'error':
+        setMessages(prev => [...prev, { id: `v2-err-${Date.now()}`, role: 'assistant' as const, content: `⚠️ ${event.text}`, timestamp: new Date() }]);
+        break;
+      case 'turn_done':
+        setIsLoading(false); setLoadingStatus('Thinking...');
+        setMessages(prev => prev.map(m => m.isStreaming ? { ...m, isStreaming: false } : m));
+        break;
+      default:
+        break;
+    }
+  }, [v2AddSystem, v2CancelActiveDrafts, v2ShowDraft, v2UpsertAssistant]);
+
+  const v2OnNavigate = useCallback((target: NavigateTarget) => {
+    const p = v2PropsRef.current;
+    if (target.kind === 'next') p.onNextEmail?.();
+    else if (target.kind === 'previous') p.onPreviousEmail?.();
+    else if (target.kind === 'inbox') p.onGoToInbox?.();
+    else if (target.kind === 'thread') {
+      if (p.onNavigateToThread) p.onNavigateToThread(target.threadId);
+      else if (p.thread?.id !== target.threadId) p.onNextEmail?.();
+    }
+  }, []);
+
+  const v2 = useAgentTurn({
+    enabled: agentV2,
+    sessionId: agentV2 ? v2SessionId : null,
+    mode: 'text',
+    modelId: model,
+    getFocus: () => {
+      const p = v2PropsRef.current;
+      const queue = p.navQueue || [];
+      const index = p.thread?.id ? queue.indexOf(p.thread.id) : -1;
+      return { folder: p.folder, threadId: p.thread?.id, queue, index, queueSource: 'folder' as const };
+    },
+    getDraft: () => currentDraftRef.current,
+    onEvent: v2OnEvent,
+    onNavigate: v2OnNavigate,
+  });
+  const v2Ref = useRef(v2);
+  v2Ref.current = v2;
+
+  // Hide the v2 action-undo banner when its window closes
+  useEffect(() => {
+    if (!v2ActionUndo) return;
+    const t = setTimeout(() => setV2ActionUndo(null), Math.max(0, v2ActionUndo.until - Date.now()));
+    return () => clearTimeout(t);
+  }, [v2ActionUndo]);
 
   // Update countdown timer for undo
   useEffect(() => {
@@ -1112,8 +1266,27 @@ export function ChatInterface({
     }
   }, [thread, onDraftCreated, archiveWithNotification, onMoveToInbox, onStar, onUnstar, onSnooze, onNextEmail, onGoToInbox]);
 
+  // v2: the server-side brain runs the whole turn (tools included); events are projected above.
+  const sendToAIV2 = useCallback(async (content: string) => {
+    setIsLoading(true);
+    setLoadingStatus('Thinking...');
+    const assistantMessageId = (Date.now() + 1).toString();
+    setStreamingMessageId(assistantMessageId);
+    try {
+      await v2Ref.current.sendTurn(content);
+    } finally {
+      setIsLoading(false);
+      setLoadingStatus('Thinking...');
+      setStreamingMessageId(null);
+    }
+  }, []);
+
   // Send message to AI with streaming
   const sendToAI = useCallback(async (messageId: string, content: string) => {
+    if (agentV2Ref.current) {
+      await sendToAIV2(content);
+      return;
+    }
     setIsLoading(true);
     setLoadingStatus('Thinking...');
     abortControllerRef.current = new AbortController();
@@ -1199,7 +1372,7 @@ export function ChatInterface({
 
       const decoder = new TextDecoder();
       let streamedContent = '';
-      let toolCalls: ToolCall[] = [];
+      const toolCalls: ToolCall[] = [];
       let hasAddedMessage = false;
       let streamingDraft: EmailDraft | undefined = undefined;
       let buffer = '';
@@ -1420,8 +1593,8 @@ export function ChatInterface({
           }
         }
       }
-    } catch (error: any) {
-      if (error.name === 'AbortError') {
+    } catch (error: unknown) {
+      if ((error as { name?: string })?.name === 'AbortError') {
         // Request was cancelled
         setMessages(prev => prev.filter(m => m.id !== assistantMessageId));
         return;
@@ -1440,7 +1613,7 @@ export function ChatInterface({
       setStreamingMessageId(null);
       abortControllerRef.current = null;
     }
-  }, [messages, thread, folder, provider, model, handleToolCalls, onDraftCreated, currentDraft, getAccessToken, showCollapsedMessages, collapsedMessages.length]);
+  }, [messages, thread, folder, provider, model, handleToolCalls, onDraftCreated, currentDraft, getAccessToken, showCollapsedMessages, collapsedMessages.length, sendToAIV2]);
 
   // Send a text message
   const sendMessage = useCallback(async (content: string) => {
@@ -1764,6 +1937,7 @@ export function ChatInterface({
 
   // Cancel AI response
   const cancelAIResponse = useCallback(() => {
+    if (agentV2Ref.current) v2Ref.current.cancel();
     abortControllerRef.current?.abort();
     setIsLoading(false);
   }, []);
@@ -1777,6 +1951,13 @@ export function ChatInterface({
   // Undo the pending send
   const handleUndoSend = useCallback(async () => {
     if (!pendingSend) return;
+
+    if (agentV2Ref.current) {
+      // v2: the server owns the pending send; `send_cancelled` + `draft` events restore the card.
+      clearTimeout(pendingSend.timeoutId);
+      await v2Ref.current.runAction('undo_send');
+      return;
+    }
 
     // Cancel the delayed send. The Gmail draft was NEVER deleted (it is only
     // removed atomically by drafts.send at commit time), so there is nothing to
@@ -1803,10 +1984,20 @@ export function ChatInterface({
   }, [pendingSend]);
   
   const handleSendDraft = async (updatedDraft: EmailDraft) => {
-    if (!updatedDraft || !onSendEmail) return;
+    if (!updatedDraft) return;
 
     // Re-entry guard: never allow a second pending send to clobber the first.
     if (pendingSendRef.current) return;
+
+    if (agentV2Ref.current) {
+      // v2: the server syncs the Gmail draft, arms the 5 s window and emits `send_pending`.
+      setIsSending(true);
+      const ok = await v2Ref.current.runAction('send', { draft: updatedDraft });
+      setIsSending(false);
+      if (!ok) setCurrentDraft(updatedDraft);
+      return;
+    }
+    if (!onSendEmail) return;
 
     setCurrentDraft(null);
 
@@ -1893,6 +2084,7 @@ export function ChatInterface({
   // Handle navigation away - complete any pending send immediately
   useEffect(() => {
     const handleBeforeUnload = () => {
+      if (agentV2Ref.current) return; // v2: useAgentTurn beacons the commit on pagehide
       const p = pendingSendRef.current;
       if (!p) return;
       clearTimeout(p.timeoutId);
@@ -1924,6 +2116,12 @@ export function ChatInterface({
       // thread refresh (which changes onSendEmail identity) can't trigger an
       // early send while the Undo countdown is still running.
       const p = pendingSendRef.current;
+      if (p && agentV2Ref.current) {
+        clearTimeout(p.timeoutId);
+        pendingSendRef.current = null;
+        v2Ref.current.commitNow().catch(console.error);
+        return;
+      }
       if (p && onSendEmailRef.current) {
         clearTimeout(p.timeoutId);
         onSendEmailRef.current(p.draft).catch(console.error);
@@ -1940,8 +2138,30 @@ export function ChatInterface({
     };
   }, [thread?.id]);
 
+  // v2: the server syncs its Gmail draft and emits `draft` (with gmailDraftId) + a "Draft saved" notice.
+  const handleSaveDraftV2 = async (updatedDraft: EmailDraft) => {
+    setIsSaving(true);
+    try {
+      const ok = await v2Ref.current.runAction('save_draft', { draft: updatedDraft });
+      if (!ok) throw new Error('Failed to save draft');
+      setCurrentDraft(null);
+      setMessages(prev => prev.map(m =>
+        m.draft && !m.draftCancelled && !m.draftSaved && !m.draftSent ? { ...m, draftSaved: true } : m
+      ));
+    } catch (error) {
+      console.error('Save draft error:', error);
+      setMessages(prev => [...prev, { id: Date.now().toString(), role: 'assistant' as const, content: '⚠️ Failed to save draft. Try again?', timestamp: new Date() }]);
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
   const handleSaveDraft = async (updatedDraft: EmailDraft) => {
     if (!updatedDraft || !onSaveDraft) return;
+    if (agentV2Ref.current) {
+      await handleSaveDraftV2(updatedDraft);
+      return;
+    }
     
     setIsSaving(true);
     try {
@@ -2060,6 +2280,7 @@ export function ChatInterface({
   // Handle draft changes from DraftCard (user edits synced back)
   const handleDraftChange = useCallback((updatedDraft: EmailDraft) => {
     setCurrentDraft(updatedDraft);
+    if (agentV2Ref.current) v2Ref.current.onDraftChanged(updatedDraft);
     // Also update the draft in the message that owns it
     setMessages(prev => prev.map(m =>
       m.draft && !m.draftCancelled && !m.draftSaved && !m.draftSent
@@ -2072,6 +2293,13 @@ export function ChatInterface({
     setIsDeleting(true);
     
     try {
+      if (agentV2Ref.current) {
+        // v2: the server deletes its Gmail draft and emits `draft_cleared` (cancels the card).
+        const ok = await v2Ref.current.runAction('discard_draft', { draft: draftToDiscard });
+        if (!ok) throw new Error('discard failed');
+        v2AddSystem('↩️ Discarded. What next?', 'archived');
+        return;
+      }
       // If the draft was saved to Gmail, delete it
       if (draftToDiscard.gmailDraftId && onDeleteDraft) {
         await onDeleteDraft(draftToDiscard.gmailDraftId);
@@ -3043,6 +3271,22 @@ export function ChatInterface({
               isSaving={isSaving}
               isDeleting={isDeleting}
             />
+          </motion.div>
+        )}
+
+        {/* v2: undo banner for immediate actions (archive / snooze / star), 5 s */}
+        {agentV2 && v2ActionUndo && (
+          <motion.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} className="flex justify-center mt-3">
+            <div className="flex items-center gap-3 px-3 py-1.5 rounded-full text-xs" style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border-subtle)', color: 'var(--text-secondary)' }}>
+              <span className="truncate max-w-[260px]">{v2ActionUndo.label}</span>
+              <button
+                onClick={() => { setV2ActionUndo(null); v2.runAction('undo_last'); }}
+                className="flex items-center gap-1 px-2 py-0.5 rounded-full font-medium"
+                style={{ color: 'rgb(251, 191, 36)', border: '1px solid rgba(251,191,36,0.35)' }}
+              >
+                <RotateCcw className="w-3 h-3" /> Undo
+              </button>
+            </div>
           </motion.div>
         )}
 

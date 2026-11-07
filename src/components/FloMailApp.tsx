@@ -9,7 +9,7 @@ import { ReconnectBanner } from './ReconnectBanner';
 import { InboxList, MailFolder } from './InboxList';
 import { ChatInterface } from './ChatInterface';
 import { EmailThread, EmailDraft, AIProvider, AIDraftingPreferences, DraftTone, DraftLength, SignOffStyle } from '@/types';
-import { Loader2, LogOut, User, ArrowLeft, ChevronLeft, ChevronRight, Archive, Search, X, Clock, ChevronDown, Pencil, Edit3, Volume2, AudioLines, Bot } from 'lucide-react';
+import { Loader2, LogOut, User, ArrowLeft, ChevronLeft, ChevronRight, Archive, Search, X, Clock, ChevronDown, Pencil, Edit3, Volume2, AudioLines, Bot, Sparkles } from 'lucide-react';
 import { OPENAI_MODELS } from '@/lib/openai';
 import { CLAUDE_MODELS } from '@/lib/anthropic';
 import { sendEmail, archiveThread, getAttachment, createGmailDraft, updateGmailDraft, hasSnoozedLabel, fetchThread, fetchInbox, markAsRead } from '@/lib/gmail';
@@ -18,6 +18,7 @@ import { DraftAttachment } from '@/types';
 import { SnoozePicker } from './SnoozePicker';
 import { FloatingTTSMiniPlayer } from './TTSController';
 import { VoiceModeInterface } from './VoiceModeInterface';
+import { VoiceModeInterfaceV2 } from './VoiceModeInterfaceV2';
 import { hasVoiceHistory } from '@/lib/voice-chat-persistence';
 import { SnoozeOption } from '@/lib/snooze-persistence';
 import { getUserSettings, saveUserSettings, subscribeToUserSettings, migrateSettingsFromLocalStorage, migrateStoredSettings, VoiceSettings } from '@/lib/user-settings-persistence';
@@ -164,6 +165,9 @@ export function FloMailApp() {
   const [showVoiceSettings, setShowVoiceSettings] = useState(false);
   const [voiceSettings, setVoiceSettings] = useState<VoiceSettings>(DEFAULT_VOICE_SETTINGS);
 
+  // v2 brain (one server-side agent for text + voice) — beta, persisted in user settings
+  const [agentV2, setAgentV2] = useState(false);
+
   // Settings have been moved up to avoid "used before declaration" error
 
   // Load and subscribe to user settings from Firestore
@@ -185,6 +189,7 @@ export function FloMailApp() {
         setVoiceSettings(settings.voiceSettings);
         // Sync to localStorage so TTSController reads the correct speed/voice on first play
         writeVoiceSettings(settings.voiceSettings);
+        setAgentV2(!!settings.agentV2);
         setSettingsLoaded(true);
 
         // Subscribe to real-time updates
@@ -195,6 +200,7 @@ export function FloMailApp() {
           setVoiceSettings(updatedSettings.voiceSettings);
           // Keep localStorage in sync for TTSController
           writeVoiceSettings(updatedSettings.voiceSettings);
+          setAgentV2(!!updatedSettings.agentV2);
         });
       });
     });
@@ -244,6 +250,15 @@ export function FloMailApp() {
       // Also update localStorage for backward compatibility
       localStorage.setItem('flomail-drafting-preferences', JSON.stringify(updated));
       return updated;
+    });
+  }, [user?.uid]);
+
+  // Persist the v2 toggle
+  const updateAgentV2 = useCallback((enabled: boolean) => {
+    setAgentV2(enabled);
+    if (!user?.uid) return;
+    saveUserSettings(user.uid, { agentV2: enabled }).catch(error => {
+      console.error('Failed to save agent v2 setting:', error);
     });
   }, [user?.uid]);
 
@@ -650,6 +665,71 @@ export function FloMailApp() {
     // Update URL to root
     window.history.pushState({}, '', '/');
   }, [triggerRefresh, selectedThread]);
+
+  // v2: the brain asked the screen to open a specific thread (open_thread / queue navigation)
+  const handleNavigateToThread = useCallback(async (threadId: string) => {
+    if (selectedThreadRef.current?.id === threadId) return;
+    const navThreads = folderThreadsRef.current.length > 0 ? folderThreadsRef.current : allThreads;
+    const known = navThreads.find(t => t.id === threadId);
+    if (known) {
+      await handleSelectThread(known, currentMailFolder, navThreads);
+      return;
+    }
+    try {
+      const token = await getAccessToken();
+      if (!token) return;
+      const full = await fetchThread(token, threadId);
+      setSelectedThread(full);
+      setIsComposeMode(false);
+      setCurrentView('chat');
+    } catch (e) {
+      console.error('Failed to open thread from agent:', e);
+      setErrorToast('Could not open that email.');
+    }
+  }, [allThreads, currentMailFolder, getAccessToken, handleSelectThread]);
+
+  // v2: the server already executed an action (archive / snooze / move / undo); keep lists and
+  // navigation in sync. Removal from the inbox auto-advances like v1's handleArchive.
+  const handleAgentAction = useCallback((action: { action: string; threadIds: string[]; label: string }) => {
+    const removes = action.action === 'archive' || action.action === 'snooze';
+    if (action.action === 'undo') {
+      emailCache.invalidateFolder('inbox');
+      emailCache.invalidateFolder('snoozed');
+      triggerRefresh();
+      return;
+    }
+    emailCache.invalidateFolder('inbox');
+    emailCache.invalidateFolder('all');
+    if (action.action === 'snooze' || action.action === 'unsnooze') emailCache.invalidateFolder('snoozed');
+    if (!removes) {
+      if (action.action === 'move_to_inbox' || action.action === 'unsnooze') triggerRefresh();
+      return;
+    }
+    const ids = new Set(action.threadIds);
+    const navThreads = folderThreadsRef.current.length > 0 ? folderThreadsRef.current : allThreads;
+    const current = selectedThreadRef.current;
+    const currentIndex = current ? navThreads.findIndex(t => t.id === current.id) : -1;
+    const remaining = navThreads.filter(t => !ids.has(t.id));
+    setAllThreads(prev => prev.filter(t => !ids.has(t.id)));
+    setFolderThreads(remaining);
+    if (!current || !ids.has(current.id)) return;
+    if (remaining.length === 0) {
+      setSelectedThread(null);
+      setCurrentDraft(null);
+      setCurrentView('inbox');
+      return;
+    }
+    const next = remaining[currentIndex] || remaining[currentIndex - 1] || remaining[0];
+    currentThreadIndexRef.current = remaining.findIndex(t => t.id === next.id);
+    setCurrentDraft(null);
+    const cached = getCachedThread(next.id);
+    setSelectedThread(cached || next);
+    if (!cached) {
+      getAccessToken().then(token => (token ? fetchThread(token, next.id) : null)).then(full => {
+        if (full && selectedThreadRef.current?.id === full.id) setSelectedThread(full);
+      }).catch(e => console.error('Failed to fetch next thread after agent action:', e));
+    }
+  }, [allThreads, getAccessToken, getCachedThread, triggerRefresh]);
 
   // Check if the current thread has voice conversation history
   useEffect(() => {
@@ -1867,6 +1947,28 @@ export function FloMailApp() {
 
               </div>
 
+              {/* Agent v2 toggle (beta) */}
+              <button
+                type="button"
+                onClick={() => updateAgentV2(!agentV2)}
+                className="w-full flex items-center justify-between px-4 py-3 hover:bg-white/5 transition-colors"
+                style={{ borderBottom: '1px solid var(--border-subtle)' }}
+                title="One server-side agent for text and voice. Off = classic (v1) behaviour."
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Sparkles className="w-4 h-4 flex-shrink-0" style={{ color: 'rgb(6, 182, 212)' }} />
+                  <span className="text-xs font-medium uppercase tracking-wide truncate" style={{ color: 'var(--text-secondary)' }}>
+                    Agent v2 (one brain, server-side) — beta
+                  </span>
+                </div>
+                <span
+                  className="relative inline-flex h-5 w-9 flex-shrink-0 items-center rounded-full transition-colors"
+                  style={{ background: agentV2 ? 'rgb(6, 182, 212)' : 'var(--bg-interactive)' }}
+                >
+                  <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${agentV2 ? 'translate-x-4' : 'translate-x-0.5'}`} />
+                </span>
+              </button>
+
               {/* Sign out */}
               <button
                 onClick={signOut}
@@ -2096,6 +2198,8 @@ export function FloMailApp() {
               onSaveDraft={handleSaveDraft}
               onDeleteDraft={handleDeleteDraft}
               onGoToInbox={handleGoToInbox}
+              agentV2={agentV2}
+              onNavigateToThread={handleNavigateToThread}
             />
           </div>
         )}
@@ -2135,12 +2239,33 @@ export function FloMailApp() {
                 onPreviousEmail={handlePreviousEmail}
                 onGoToInbox={handleGoToInbox}
                 onRegisterArchiveHandler={(handler) => { archiveHandlerRef.current = handler; }}
+                agentV2={agentV2}
+                navQueue={navThreads.map(t => t.id)}
+                onNavigateToThread={handleNavigateToThread}
+                onAgentAction={handleAgentAction}
               />
             </motion.div>
           </AnimatePresence>
         )}
 
-        {currentView === 'chat' && isVoiceMode && (
+        {currentView === 'chat' && isVoiceMode && agentV2 && (
+          <div className="absolute inset-0">
+            <VoiceModeInterfaceV2
+              thread={selectedThread || undefined}
+              folder={currentMailFolder}
+              navQueue={navThreads.map(t => t.id)}
+              onPreviousEmail={handlePreviousEmail}
+              onNextEmail={handleNextEmail}
+              onGoToInbox={handleGoToInbox}
+              onNavigateToThread={handleNavigateToThread}
+              onAgentAction={handleAgentAction}
+              onExitVoiceMode={() => setIsVoiceMode(false)}
+              voiceModeSettings={voiceSettings}
+            />
+          </div>
+        )}
+
+        {currentView === 'chat' && isVoiceMode && !agentV2 && (
           <div className="absolute inset-0">
             <VoiceModeInterface
               thread={selectedThread || undefined}

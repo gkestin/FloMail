@@ -478,7 +478,7 @@ export interface ElevenLabsClientTool {
   type: 'client';
   name: string;
   description: string;
-  parameters: Record<string, any>;
+  parameters: Record<string, unknown>;
   expects_response: boolean;
   response_timeout_secs?: number;
 }
@@ -495,6 +495,13 @@ export interface ElevenLabsAgentConfig {
         temperature?: number;
         max_tokens?: number;
         tools?: ElevenLabsClientTool[];
+        /** v2: the brain is our own OpenAI-compatible endpoint (llm must be 'custom-llm'). */
+        custom_llm?: {
+          url: string;
+          model_id?: string;
+          request_headers?: Record<string, string>;
+          api_type?: 'chat_completions';
+        };
       };
     };
     tts?: {
@@ -520,6 +527,8 @@ export interface ElevenLabsAgentConfig {
   };
   platform_settings?: {
     overrides?: {
+      /** v2: lets the client pass `customLlmExtraBody` (uid/sessionId/tz) to our LLM endpoint. */
+      custom_llm_extra_body?: boolean;
       conversation_config_override?: {
         agent?: {
           first_message?: boolean;
@@ -548,12 +557,29 @@ export interface ElevenLabsAgentConfig {
  * Tool DEFINITIONS are included here so the LLM knows they exist.
  * Tool IMPLEMENTATIONS are provided client-side via clientTools in useConversation.
  */
+/**
+ * v2 ("one brain"): ElevenLabs is ears/mouth only. The agent's LLM is our
+ * POST /api/agent/llm (Custom LLM), which owns the prompt and the tools, so
+ * the ElevenLabs prompt is a stub and there are NO client tools.
+ */
+export interface AgentConfigV2Options {
+  /** Absolute URL of the custom LLM endpoint, e.g. `${PUBLIC_BASE_URL}/api/agent/llm`. */
+  customLlmUrl: string;
+  /** Value sent as the `x-flomail-llm-secret` header (ELEVENLABS_CUSTOM_LLM_SECRET). */
+  secret: string;
+}
+
+const V2_PROMPT_STUB =
+  'You are FloMail, a voice email assistant. Your replies are produced by the FloMail brain; speak them naturally. Dynamic variables: uid={{uid}}, sessionId={{sessionId}}, tz={{tz}}.';
+
 export function buildAgentConfig(options: {
   voiceId?: string;
   llmModel?: string;
   /** ElevenLabs TTS speed, 0.7–1.2 (from the unified voice setting). */
   speed?: number;
+  v2?: AgentConfigV2Options;
 }): ElevenLabsAgentConfig {
+  if (options.v2) return buildAgentConfigV2(options.v2, options.voiceId, options.speed);
   return {
     conversation_config: {
       agent: {
@@ -609,6 +635,62 @@ export function buildAgentConfig(options: {
               prompt: true,
             },
           },
+        },
+      },
+    },
+  };
+}
+
+function buildAgentConfigV2(v2: AgentConfigV2Options, voiceId?: string, speed?: number): ElevenLabsAgentConfig {
+  return {
+    conversation_config: {
+      agent: {
+        name: 'FloMail v2',
+        first_message: 'How can I help?',
+        language: 'en',
+        prompt: {
+          prompt: V2_PROMPT_STUB,
+          llm: 'custom-llm',
+          custom_llm: {
+            url: v2.customLlmUrl,
+            model_id: 'flomail-brain',
+            request_headers: { 'x-flomail-llm-secret': v2.secret },
+            api_type: 'chat_completions',
+          },
+          temperature: 0.5,
+          max_tokens: 1200,
+          tools: [],
+        },
+      },
+      tts: {
+        model_id: 'eleven_flash_v2_5',
+        voice_id: voiceId || '21m00Tcm4TlvDq8ikWAM',
+        stability: 0.5,
+        similarity_boost: 0.8,
+        speed: typeof speed === 'number' ? Math.min(1.2, Math.max(0.7, speed)) : 1.0,
+      },
+      asr: { quality: 'high', provider: 'scribe_realtime' },
+      turn: { turn_eagerness: 'eager', speculative_turn: false, spelling_patience: 'off', turn_timeout: 7 },
+      conversation: {
+        client_events: [
+          'audio',
+          'agent_response',
+          'agent_response_correction',
+          'user_transcript',
+          'tentative_user_transcript',
+          'interruption',
+          'conversation_initiation_metadata',
+          'ping',
+          'vad_score',
+        ],
+      },
+    },
+    platform_settings: {
+      overrides: {
+        custom_llm_extra_body: true,
+        conversation_config_override: {
+          agent: { first_message: true },
+          tts: { voice_id: true, speed: true, stability: true },
         },
       },
     },
@@ -757,7 +839,7 @@ export class VoiceSoundEffects {
       // Warm pentatonic notes (C major pentatonic, octave 5-6 range — bright but soft)
       const notes = [523, 587, 659, 784, 880, 1047, 784, 659]; // C5 D5 E5 G5 A5 C6 G5 E5
       let noteIndex = 0;
-      let timeOffset = 0.3; // Initial delay
+      const timeOffset = 0.3; // Initial delay
 
       // Schedule a sequence of soft chime notes
       const scheduleChime = () => {

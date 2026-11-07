@@ -992,6 +992,33 @@ export async function deleteGmailDraft(accessToken: string, draftId: string): Pr
   }
 }
 
+/**
+ * Send a saved Gmail draft by id (drafts.send atomically sends AND deletes it).
+ * Server-safe: calls the Gmail API directly (no relative /api proxy).
+ * A 404 means the draft is already gone (sent/deleted) and is reported, not thrown,
+ * so a duplicate commit (client + cron sweeper) stays idempotent.
+ */
+export async function sendGmailDraft(
+  accessToken: string,
+  draftId: string
+): Promise<{ status: 'sent' | 'already_gone'; messageId?: string; threadId?: string }> {
+  const response = await fetch(`${GMAIL_API_BASE}/drafts/${draftId}/send`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({}),
+  });
+  if (response.status === 404) return { status: 'already_gone' };
+  if (!response.ok) {
+    const text = await response.text();
+    throw new Error(`Failed to send draft (${response.status}): ${text.slice(0, 200)}`);
+  }
+  const data = (await response.json().catch(() => ({}))) as { id?: string; threadId?: string };
+  return { status: 'sent', messageId: data.id, threadId: data.threadId };
+}
+
 // Gmail draft info returned from API
 export interface GmailDraftInfo {
   id: string;
