@@ -8,7 +8,7 @@ import { LoginScreen } from './LoginScreen';
 import { InboxList, MailFolder } from './InboxList';
 import { ChatInterface } from './ChatInterface';
 import { EmailThread, EmailDraft, AIProvider, AIDraftingPreferences, DraftTone, DraftLength, SignOffStyle } from '@/types';
-import { Loader2, LogOut, User, ArrowLeft, ChevronLeft, ChevronRight, Archive, Search, X, Clock, ChevronDown, Pencil, Edit3, Volume2, AudioLines, Mic, Bot } from 'lucide-react';
+import { Loader2, LogOut, User, ArrowLeft, ChevronLeft, ChevronRight, Archive, Search, X, Clock, ChevronDown, Pencil, Edit3, Volume2, AudioLines, Bot } from 'lucide-react';
 import { OPENAI_MODELS } from '@/lib/openai';
 import { CLAUDE_MODELS } from '@/lib/anthropic';
 import { sendEmail, archiveThread, getAttachment, createGmailDraft, updateGmailDraft, hasSnoozedLabel, fetchThread, fetchInbox, markAsRead } from '@/lib/gmail';
@@ -19,7 +19,10 @@ import { FloatingTTSMiniPlayer } from './TTSController';
 import { VoiceModeInterface } from './VoiceModeInterface';
 import { hasVoiceHistory } from '@/lib/voice-chat-persistence';
 import { SnoozeOption } from '@/lib/snooze-persistence';
-import { getUserSettings, saveUserSettings, subscribeToUserSettings, migrateSettingsFromLocalStorage, TTSSettings, VoiceModeSettings } from '@/lib/user-settings-persistence';
+import { getUserSettings, saveUserSettings, subscribeToUserSettings, migrateSettingsFromLocalStorage, migrateStoredSettings, VoiceSettings } from '@/lib/user-settings-persistence';
+import { DEFAULT_VOICE_SETTINGS, writeVoiceSettings } from '@/lib/voice-settings';
+import { ELEVENLABS_VOICES, SPEED_MIN, SPEED_MAX, voiceLabelFor } from '@/lib/voices';
+import { authedFetch } from '@/lib/api-client';
 import { useThreadPreloader } from '@/hooks/useThreadPreloader';
 
 import { User as UserType } from '@/types';
@@ -149,22 +152,9 @@ export function FloMailApp() {
   const [showAIModelSettings, setShowAIModelSettings] = useState(false);
   const [showDraftingSettings, setShowDraftingSettings] = useState(false);
 
-  // TTS Settings
-  const [showTTSSettings, setShowTTSSettings] = useState(false);
-  const [ttsSettings, setTtsSettings] = useState<TTSSettings>({
-    voice: 'nova',
-    speed: 1.0,
-    useNaturalVoice: true,
-  });
-
-  // Voice Mode Settings (ElevenLabs)
-  const [showVoiceModeSettings, setShowVoiceModeSettings] = useState(false);
-  const [voiceModeSettings, setVoiceModeSettings] = useState<VoiceModeSettings>({
-    voiceId: '21m00Tcm4TlvDq8ikWAM',
-    voiceLabel: 'Rachel',
-    speed: 1.0,
-    stability: 0.5,
-  });
+  // Voice Settings — ONE setting shared by read-aloud (TTS) and voice mode
+  const [showVoiceSettings, setShowVoiceSettings] = useState(false);
+  const [voiceSettings, setVoiceSettings] = useState<VoiceSettings>(DEFAULT_VOICE_SETTINGS);
 
   // Settings have been moved up to avoid "used before declaration" error
 
@@ -174,17 +164,19 @@ export function FloMailApp() {
 
     let unsubscribe: (() => void) | undefined;
 
-    // First, migrate any existing localStorage settings to Firestore
-    migrateSettingsFromLocalStorage(user.uid).then(() => {
+    // First, migrate any existing localStorage settings to Firestore, then
+    // upgrade the stored doc shape (v1 ttsSettings/voiceModeSettings → voiceSettings)
+    migrateSettingsFromLocalStorage(user.uid)
+      .then(() => migrateStoredSettings(user.uid))
+      .then(() => {
       // Then load settings from Firestore
       getUserSettings(user.uid).then(settings => {
         setAiProvider(settings.aiProvider);
         setAiModel(settings.aiModel);
         setAiDraftingPreferences({ ...defaultPreferences, ...settings.aiDraftingPreferences });
-        setTtsSettings(settings.ttsSettings);
+        setVoiceSettings(settings.voiceSettings);
         // Sync to localStorage so TTSController reads the correct speed/voice on first play
-        localStorage.setItem('flomail_tts_settings', JSON.stringify(settings.ttsSettings));
-        if (settings.voiceModeSettings) setVoiceModeSettings(settings.voiceModeSettings);
+        writeVoiceSettings(settings.voiceSettings);
         setSettingsLoaded(true);
 
         // Subscribe to real-time updates
@@ -192,10 +184,9 @@ export function FloMailApp() {
           setAiProvider(updatedSettings.aiProvider);
           setAiModel(updatedSettings.aiModel);
           setAiDraftingPreferences({ ...defaultPreferences, ...updatedSettings.aiDraftingPreferences });
-          setTtsSettings(updatedSettings.ttsSettings);
+          setVoiceSettings(updatedSettings.voiceSettings);
           // Keep localStorage in sync for TTSController
-          localStorage.setItem('flomail_tts_settings', JSON.stringify(updatedSettings.ttsSettings));
-          if (updatedSettings.voiceModeSettings) setVoiceModeSettings(updatedSettings.voiceModeSettings);
+          writeVoiceSettings(updatedSettings.voiceSettings);
         });
       });
     });
@@ -215,18 +206,19 @@ export function FloMailApp() {
     }
   }, [settingsLoaded, user?.displayName, user?.uid, aiDraftingPreferences]);
 
-  // Save TTS settings to Firestore
-  const updateTTSSettings = useCallback((updates: Partial<TTSSettings>) => {
+  // Save voice settings (read-aloud + voice mode) to Firestore
+  const updateVoiceSettings = useCallback((updates: Partial<VoiceSettings>) => {
     if (!user?.uid) return;
 
-    setTtsSettings(prev => {
-      const updated = { ...prev, ...updates };
+    setVoiceSettings(prev => {
+      const updated: VoiceSettings = { ...prev, ...updates };
+      if (updates.voiceId) updated.voiceLabel = voiceLabelFor(updates.voiceId);
       // Save to Firestore
-      saveUserSettings(user.uid, { ttsSettings: updated }).catch(error => {
-        console.error('Failed to save TTS settings:', error);
+      saveUserSettings(user.uid, { voiceSettings: updated }).catch(error => {
+        console.error('Failed to save voice settings:', error);
       });
-      // Also update localStorage for backward compatibility with TTSController
-      localStorage.setItem('flomail_tts_settings', JSON.stringify(updated));
+      // Mirror to localStorage so TTSController reads it synchronously
+      writeVoiceSettings(updated);
       return updated;
     });
   }, [user?.uid]);
@@ -243,19 +235,6 @@ export function FloMailApp() {
       });
       // Also update localStorage for backward compatibility
       localStorage.setItem('flomail-drafting-preferences', JSON.stringify(updated));
-      return updated;
-    });
-  }, [user?.uid]);
-
-  // Save Voice Mode settings to Firestore
-  const updateVoiceModeSettings = useCallback((updates: Partial<VoiceModeSettings>) => {
-    if (!user?.uid) return;
-
-    setVoiceModeSettings(prev => {
-      const updated = { ...prev, ...updates };
-      saveUserSettings(user.uid, { voiceModeSettings: updated }).catch(error => {
-        console.error('Failed to save voice mode settings:', error);
-      });
       return updated;
     });
   }, [user?.uid]);
@@ -1210,7 +1189,7 @@ export function FloMailApp() {
       await saveSnoozedEmail(user.uid, threadToSnooze.id, snoozeUntil, emailInfo);
 
       // 2) Then apply the Gmail label (this is what removes it from the inbox).
-      const response = await fetch('/api/snooze', {
+      const response = await authedFetch('/api/snooze', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1274,7 +1253,7 @@ export function FloMailApp() {
       await saveSnoozedEmail(user.uid, threadToSnooze.id, snoozeUntil, emailInfo);
 
       // 2) Then apply the Gmail label.
-      const response = await fetch('/api/snooze', {
+      const response = await authedFetch('/api/snooze', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1685,25 +1664,25 @@ export function FloMailApp() {
                   </AnimatePresence>
                 </div>
 
-                {/* ── Text-to-Speech ───────────────────────────────── */}
+                {/* ── Voice (read-aloud + voice mode) ──────────────── */}
                 <div style={{ borderBottom: '1px solid var(--border-subtle)' }}>
                   <button
                     type="button"
-                    onClick={() => setShowTTSSettings(!showTTSSettings)}
+                    onClick={() => setShowVoiceSettings(!showVoiceSettings)}
                     className="w-full flex items-center justify-between px-4 py-3 hover:bg-white/5 transition-colors"
                   >
                     <div className="flex items-center gap-2.5">
                       <Volume2 className="w-4 h-4" style={{ color: 'rgb(34, 197, 94)' }} />
-                      <span className="text-xs font-medium uppercase tracking-wide" style={{ color: 'var(--text-secondary)' }}>Text-to-Speech</span>
+                      <span className="text-xs font-medium uppercase tracking-wide" style={{ color: 'var(--text-secondary)' }}>Voice</span>
                     </div>
                     <ChevronDown
-                      className={`w-4 h-4 transition-transform ${showTTSSettings ? 'rotate-180' : ''}`}
+                      className={`w-4 h-4 transition-transform ${showVoiceSettings ? 'rotate-180' : ''}`}
                       style={{ color: 'var(--text-muted)' }}
                     />
                   </button>
 
                   <AnimatePresence>
-                    {showTTSSettings && (
+                    {showVoiceSettings && (
                       <motion.div
                         initial={{ height: 0, opacity: 0 }}
                         animate={{ height: 'auto', opacity: 1 }}
@@ -1712,17 +1691,18 @@ export function FloMailApp() {
                         className="overflow-hidden"
                       >
                         <div className="px-4 pb-3 space-y-4">
-                          {/* Natural Voice Toggle */}
+                          {/* Natural (AI) vs System voice — applies to read-aloud; voice mode is always natural */}
                           <div className="space-y-2">
                             <label className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-                              Voice Quality
+                              Read-aloud Voice
                             </label>
                             <div className="flex gap-2">
                               <button
                                 type="button"
-                                onClick={() => updateTTSSettings({ useNaturalVoice: true })}
+                                title="ElevenLabs voice (falls back to the system voice automatically if unavailable)"
+                                onClick={() => updateVoiceSettings({ useNaturalVoice: true })}
                                 className="flex-1 px-2 py-1.5 rounded-lg text-xs font-medium transition-all"
-                                style={ttsSettings.useNaturalVoice ? {
+                                style={voiceSettings.useNaturalVoice ? {
                                   background: 'rgba(34, 197, 94, 0.2)',
                                   color: 'rgb(134, 239, 172)',
                                   border: '1px solid rgba(34, 197, 94, 0.5)'
@@ -1736,9 +1716,10 @@ export function FloMailApp() {
                               </button>
                               <button
                                 type="button"
-                                onClick={() => updateTTSSettings({ useNaturalVoice: false })}
+                                title="Your device's built-in voice (instant, offline)"
+                                onClick={() => updateVoiceSettings({ useNaturalVoice: false })}
                                 className="flex-1 px-2 py-1.5 rounded-lg text-xs font-medium transition-all"
-                                style={!ttsSettings.useNaturalVoice ? {
+                                style={!voiceSettings.useNaturalVoice ? {
                                   background: 'rgba(34, 197, 94, 0.2)',
                                   color: 'rgb(134, 239, 172)',
                                   border: '1px solid rgba(34, 197, 94, 0.5)'
@@ -1753,104 +1734,15 @@ export function FloMailApp() {
                             </div>
                           </div>
 
-                          {/* Voice Selection */}
-                          {ttsSettings.useNaturalVoice && (
-                            <div className="space-y-2">
-                              <label className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-                                Voice
-                              </label>
-                              <div className="relative">
-                                <select
-                                  value={ttsSettings.voice}
-                                  onChange={(e) => updateTTSSettings({ voice: e.target.value })}
-                                  className="w-full px-2 py-1.5 rounded-lg text-xs appearance-none cursor-pointer focus:outline-none"
-                                  style={{
-                                    background: 'var(--bg-interactive)',
-                                    border: '1px solid var(--border-subtle)',
-                                    color: 'var(--text-primary)'
-                                  }}
-                                >
-                                  <option value="alloy">Alloy (Neutral)</option>
-                                  <option value="echo">Echo (Male)</option>
-                                  <option value="fable">Fable (Expressive)</option>
-                                  <option value="onyx">Onyx (Deep Male)</option>
-                                  <option value="nova">Nova (Female)</option>
-                                  <option value="shimmer">Shimmer (Soft Female)</option>
-                                </select>
-                                <ChevronDown className="absolute right-2 top-1/2 -translate-y-1/2 w-3 h-3 pointer-events-none" style={{ color: 'var(--text-muted)' }} />
-                              </div>
-                            </div>
-                          )}
-
-                          {/* Speed */}
+                          {/* Voice selection (ElevenLabs) — used by read-aloud (when Natural) and voice mode */}
                           <div className="space-y-2">
                             <label className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-                              Speed: {ttsSettings.speed.toFixed(1)}x
-                            </label>
-                            <input
-                              type="range"
-                              min="0.5"
-                              max="2.0"
-                              step="0.1"
-                              value={ttsSettings.speed}
-                              onChange={(e) => updateTTSSettings({ speed: parseFloat(e.target.value) })}
-                              className="w-full h-1.5 rounded-lg appearance-none cursor-pointer"
-                              style={{
-                                background: `linear-gradient(to right, rgb(34, 197, 94) 0%, rgb(34, 197, 94) ${((ttsSettings.speed - 0.5) / 1.5) * 100}%, var(--bg-interactive) ${((ttsSettings.speed - 0.5) / 1.5) * 100}%, var(--bg-interactive) 100%)`,
-                                accentColor: 'rgb(34, 197, 94)'
-                              }}
-                            />
-                            <div className="flex justify-between text-xs" style={{ color: 'var(--text-muted)' }}>
-                              <span>0.5x</span>
-                              <span>1.0x</span>
-                              <span>2.0x</span>
-                            </div>
-                          </div>
-                        </div>
-                      </motion.div>
-                    )}
-                  </AnimatePresence>
-                </div>
-
-                {/* ── Voice Mode (ElevenLabs) ──────────────────────── */}
-                <div style={{ borderBottom: '1px solid var(--border-subtle)' }}>
-                  <button
-                    type="button"
-                    onClick={() => setShowVoiceModeSettings(!showVoiceModeSettings)}
-                    className="w-full flex items-center justify-between px-4 py-3 hover:bg-white/5 transition-colors"
-                  >
-                    <div className="flex items-center gap-2.5">
-                      <Mic className="w-4 h-4" style={{ color: 'rgb(6, 182, 212)' }} />
-                      <span className="text-xs font-medium uppercase tracking-wide" style={{ color: 'var(--text-secondary)' }}>Voice Mode</span>
-                    </div>
-                    <ChevronDown
-                      className={`w-4 h-4 transition-transform ${showVoiceModeSettings ? 'rotate-180' : ''}`}
-                      style={{ color: 'var(--text-muted)' }}
-                    />
-                  </button>
-
-                  <AnimatePresence>
-                    {showVoiceModeSettings && (
-                      <motion.div
-                        initial={{ height: 0, opacity: 0 }}
-                        animate={{ height: 'auto', opacity: 1 }}
-                        exit={{ height: 0, opacity: 0 }}
-                        transition={{ duration: 0.2 }}
-                        className="overflow-hidden"
-                      >
-                        <div className="px-4 pb-3 space-y-4">
-                          {/* Voice selection */}
-                          <div className="space-y-2">
-                            <label className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-                              Assistant Voice
+                              Voice
                             </label>
                             <div className="relative">
                               <select
-                                value={voiceModeSettings.voiceId}
-                                onChange={(e) => {
-                                  const opt = e.target.selectedOptions[0];
-                                  updateVoiceModeSettings({ voiceId: e.target.value, voiceLabel: opt?.text?.split(' (')[0] || e.target.value });
-                                }}
+                                value={voiceSettings.voiceId}
+                                onChange={(e) => updateVoiceSettings({ voiceId: e.target.value })}
                                 className="w-full px-2 py-1.5 rounded-lg text-xs appearance-none cursor-pointer focus:outline-none"
                                 style={{
                                   background: 'var(--bg-interactive)',
@@ -1858,14 +1750,9 @@ export function FloMailApp() {
                                   color: 'var(--text-primary)'
                                 }}
                               >
-                                <option value="21m00Tcm4TlvDq8ikWAM">Rachel (Calm Female)</option>
-                                <option value="EXAVITQu4vr4xnSDxMaL">Bella (Warm Female)</option>
-                                <option value="ErXwobaYiN019PkySvjV">Antoni (Warm Male)</option>
-                                <option value="VR6AewLTigWG4xSOukaG">Arnold (Deep Male)</option>
-                                <option value="pNInz6obpgDQGcFmaJgB">Adam (Clear Male)</option>
-                                <option value="yoZ06aMxZJJ28mfd3POQ">Sam (Raspy Male)</option>
-                                <option value="jBpfuIE2acCO8z3wKNLl">Gigi (Animated Female)</option>
-                                <option value="onwK4e9ZLuTAKqWW03F9">Daniel (Authoritative)</option>
+                                {ELEVENLABS_VOICES.map(v => (
+                                  <option key={v.id} value={v.id}>{v.name} ({v.description})</option>
+                                ))}
                               </select>
                               <ChevronDown className="absolute right-2 top-1/2 -translate-y-1/2 w-3 h-3 pointer-events-none" style={{ color: 'var(--text-muted)' }} />
                             </div>
@@ -1874,54 +1761,30 @@ export function FloMailApp() {
                           {/* Speed */}
                           <div className="space-y-2">
                             <label className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-                              Speaking Speed: {voiceModeSettings.speed.toFixed(1)}x
+                              Speed: {voiceSettings.speed.toFixed(1)}x
                             </label>
                             <input
                               type="range"
-                              min="0.7"
-                              max="1.5"
+                              min={SPEED_MIN}
+                              max={SPEED_MAX}
                               step="0.1"
-                              value={voiceModeSettings.speed}
-                              onChange={(e) => updateVoiceModeSettings({ speed: parseFloat(e.target.value) })}
+                              value={voiceSettings.speed}
+                              onChange={(e) => updateVoiceSettings({ speed: parseFloat(e.target.value) })}
                               className="w-full h-1.5 rounded-lg appearance-none cursor-pointer"
                               style={{
-                                background: `linear-gradient(to right, rgb(6, 182, 212) 0%, rgb(6, 182, 212) ${((voiceModeSettings.speed - 0.7) / 0.8) * 100}%, var(--bg-interactive) ${((voiceModeSettings.speed - 0.7) / 0.8) * 100}%, var(--bg-interactive) 100%)`,
-                                accentColor: 'rgb(6, 182, 212)'
+                                background: `linear-gradient(to right, rgb(34, 197, 94) 0%, rgb(34, 197, 94) ${((voiceSettings.speed - SPEED_MIN) / (SPEED_MAX - SPEED_MIN)) * 100}%, var(--bg-interactive) ${((voiceSettings.speed - SPEED_MIN) / (SPEED_MAX - SPEED_MIN)) * 100}%, var(--bg-interactive) 100%)`,
+                                accentColor: 'rgb(34, 197, 94)'
                               }}
                             />
                             <div className="flex justify-between text-xs" style={{ color: 'var(--text-muted)' }}>
-                              <span>0.7x</span>
+                              <span>{SPEED_MIN.toFixed(1)}x</span>
                               <span>1.0x</span>
-                              <span>1.5x</span>
-                            </div>
-                          </div>
-
-                          {/* Stability */}
-                          <div className="space-y-2">
-                            <label className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-                              Voice Stability: {(voiceModeSettings.stability * 100).toFixed(0)}%
-                            </label>
-                            <input
-                              type="range"
-                              min="0"
-                              max="1"
-                              step="0.05"
-                              value={voiceModeSettings.stability}
-                              onChange={(e) => updateVoiceModeSettings({ stability: parseFloat(e.target.value) })}
-                              className="w-full h-1.5 rounded-lg appearance-none cursor-pointer"
-                              style={{
-                                background: `linear-gradient(to right, rgb(6, 182, 212) 0%, rgb(6, 182, 212) ${voiceModeSettings.stability * 100}%, var(--bg-interactive) ${voiceModeSettings.stability * 100}%, var(--bg-interactive) 100%)`,
-                                accentColor: 'rgb(6, 182, 212)'
-                              }}
-                            />
-                            <div className="flex justify-between text-xs" style={{ color: 'var(--text-muted)' }}>
-                              <span>Expressive</span>
-                              <span>Stable</span>
+                              <span>{SPEED_MAX.toFixed(1)}x</span>
                             </div>
                           </div>
 
                           <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                            Voice mode uses the AI model selected above. Changes apply on next voice session.
+                            One voice for read-aloud and voice mode. Voice mode speaks between 0.7x and 1.2x and picks up changes on the next session.
                           </p>
                         </div>
                       </motion.div>
@@ -2213,7 +2076,7 @@ export function FloMailApp() {
               onGoToInbox={handleGoToInbox}
               onExitVoiceMode={() => setIsVoiceMode(false)}
               onVoiceHistoryChange={handleVoiceHistoryChange}
-              voiceModeSettings={voiceModeSettings}
+              voiceModeSettings={voiceSettings}
             />
           </div>
         )}
