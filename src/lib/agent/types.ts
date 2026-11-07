@@ -101,6 +101,8 @@ export interface AgentSession {
   incognito?: boolean;
   /** Short notes the client or background jobs inject before the next turn ("new mail from X"). */
   pendingContext?: string[];
+  /** One-off notices already shown in this session (e.g. "v2 uses Claude"). */
+  noticesShown?: string[];
 }
 
 // ---------------------------------------------------------------------------
@@ -152,7 +154,15 @@ export type UIEvent =
   | { type: 'send_cancelled'; draftId: string }
   | { type: 'action'; action: UndoableActionKind | 'unsubscribe'; threadIds: string[]; label: string; undoUntil?: number }
   | { type: 'undone'; label: string }
-  | { type: 'navigate'; target: { kind: 'thread'; threadId: string } | { kind: 'inbox'; folder?: MailFolderId } }
+  | {
+      type: 'navigate';
+      target:
+        | { kind: 'thread'; threadId: string }
+        | { kind: 'inbox'; folder?: MailFolderId }
+        /** Relative navigation when the server has no queue (client resolves from its own list). */
+        | { kind: 'next' }
+        | { kind: 'previous' };
+    }
   | { type: 'focus'; focus: SessionFocus }
   | { type: 'summary'; text: string; sourceMessageIds: string[]; threadId: string }
   | { type: 'brief'; brief: InboxBrief }
@@ -184,6 +194,8 @@ export interface AgentContext {
   /** Gmail access token minted server-side for this user. */
   accessToken: string;
   now: Date;
+  /** IANA timezone of the user (from the client); used for snooze times and dates. */
+  tz?: string;
   /** Emit a UI event to the screen (SSE and/or Firestore). */
   emit: (event: UIEvent) => void;
   /** Fetch the thread currently in focus (cached per turn). */

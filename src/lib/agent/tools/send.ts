@@ -1,0 +1,80 @@
+/**
+ * send_email (undo-send: arms a pending send, does NOT send yet) and undo_send.
+ * Commit happens via /api/agent/commit-send (client, after 5 s) or the cron
+ * sweeper (jobs/pending-sends.ts) — see send-commit.ts.
+ */
+import type { EmailDraft } from '@/types';
+import { SEND_UNDO_WINDOW_MS, type AgentContext, type AgentTool, type PendingSend, type ToolResult } from '../types';
+import { syncGmailDraft } from './draft';
+import { errorText, fail, ok } from './helpers';
+
+function pendingFromDraft(draft: EmailDraft, draftId: string, now: number): PendingSend {
+  return {
+    draftId,
+    threadId: draft.threadId,
+    to: draft.to,
+    subject: draft.subject,
+    commitAt: now + SEND_UNDO_WINDOW_MS,
+    createdAt: now,
+  };
+}
+
+/** Arms the undo-send window for the session's current draft (shared with the UI Send button). */
+export async function armSend(ctx: AgentContext): Promise<ToolResult> {
+  const draft = ctx.session.draft;
+  if (!draft) return fail('There is no draft to send. Call prepare_draft first.');
+  if (ctx.session.pendingSend && ctx.session.pendingSend.commitAt > ctx.now.getTime()) {
+    return fail('A send is already pending. Wait for it or call undo_send.');
+  }
+  if (draft.to.length === 0) return fail('The draft has no recipient.');
+  let synced: EmailDraft;
+  try {
+    synced = await syncGmailDraft(ctx, draft);
+  } catch (e) {
+    return fail(`Could not save the draft to Gmail, so nothing was sent: ${errorText(e)}. The draft is still on screen.`);
+  }
+  if (!synced.gmailDraftId) return fail('Gmail did not return a draft id; nothing was sent.');
+  ctx.session.draft = synced;
+  const pending = pendingFromDraft(synced, synced.gmailDraftId, ctx.now.getTime());
+  ctx.session.pendingSend = pending;
+  ctx.patchSession({ draft: synced, pendingSend: pending });
+  ctx.emit({ type: 'send_pending', pending });
+  ctx.log({ kind: 'send', label: `Queued send to ${synced.to.join(', ')} re '${synced.subject}' (5 s undo)`, threadId: synced.threadId });
+  return ok(`Send queued to ${synced.to.join(', ')}. It goes out in five seconds unless the user says undo.`);
+}
+
+/** Cancels the pending send and puts the draft back on screen. */
+export function cancelSend(ctx: AgentContext): ToolResult {
+  const pending = ctx.session.pendingSend;
+  if (!pending) return fail('There is no pending send to undo (it may already have gone out).');
+  if (pending.commitAt <= ctx.now.getTime()) return fail('The undo window has closed; the email was sent.');
+  ctx.session.pendingSend = undefined;
+  ctx.patchSession({ pendingSend: undefined });
+  ctx.emit({ type: 'send_cancelled', draftId: pending.draftId });
+  if (ctx.session.draft) ctx.emit({ type: 'draft', draft: ctx.session.draft });
+  ctx.log({ kind: 'send', label: `Undid the send to ${pending.to.join(', ')}`, threadId: pending.threadId });
+  return ok('Send cancelled. The draft is back on screen, still saved in Gmail.');
+}
+
+export const sendEmailTool: AgentTool = {
+  name: 'send_email',
+  description: 'Send the current draft. Only after the user confirms. The email actually goes out five seconds later unless the user says undo.',
+  input_schema: {
+    type: 'object',
+    properties: { confirm: { type: 'string', enum: ['confirmed'], description: 'Must be "confirmed".' } },
+    required: ['confirm'],
+  },
+  statusLabel: 'Sending…',
+  execute: async (ctx, args) => {
+    if (args.confirm !== 'confirmed') return fail('Ask the user to confirm before sending.');
+    return armSend(ctx);
+  },
+};
+
+export const undoSendTool: AgentTool = {
+  name: 'undo_send',
+  description: 'Cancel a send that is still inside its five-second undo window. Use when the user says undo / wait / stop / don\'t send right after send_email.',
+  input_schema: { type: 'object', properties: {}, required: [] },
+  statusLabel: 'Cancelling send…',
+  execute: async (ctx) => cancelSend(ctx),
+};

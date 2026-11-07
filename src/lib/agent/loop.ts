@@ -1,0 +1,263 @@
+/**
+ * The ONE agent loop: load session → apply client patches → build prompt →
+ * model call (streaming text) → execute tool_use blocks sequentially → repeat
+ * (max 8 iterations) → persist session → `turn_done`.
+ *
+ * Used by POST /api/agent/turn (SSE sink) and POST /api/agent/llm (Firestore
+ * sink, ElevenLabs speaks the returned text). UI buttons that bypass the model
+ * (undo banner, Send/Discard on the draft card) run through `withAgentContext`.
+ */
+import 'server-only';
+import type { EmailDraft, EmailThread } from '@/types';
+import { fetchThread } from '@/lib/gmail';
+import { getAccessTokenForUser } from '@/lib/server/google-tokens';
+import { loadUserContext } from './context';
+import type { EventSink } from './events';
+import { resolveModel } from './models';
+import { buildSystemPrompt } from './prompt';
+import { getProvider } from './providers';
+import { getSession, loadOrCreateSession, saveSession } from './session';
+import { getTool, statusLabelFor, toolsForMode } from './tools';
+import type { AgentContext, AgentMode, AgentSession, HistoryToolCall, LedgerEntry, SessionFocus, ToolResult, UIEvent } from './types';
+
+export const MAX_ITERATIONS = 8;
+const MAX_TOKENS = 2000;
+const TOOL_SUMMARY_CHARS = 160;
+
+export interface ContextParams {
+  uid: string;
+  userEmail: string;
+  userName?: string;
+  mode: AgentMode;
+  sessionId: string;
+  tz?: string;
+  sink: EventSink;
+  signal?: AbortSignal;
+  /** Client-side focus (folder, thread, queue) applied before the turn. */
+  focusPatch?: Partial<SessionFocus>;
+  /** Draft as edited on screen (null clears it). */
+  draftPatch?: EmailDraft | null;
+}
+
+export interface RunTurnParams extends ContextParams {
+  userText: string;
+  modelId?: string;
+  /** Receives spoken text deltas as they stream (voice transport starts TTS early). */
+  onSpokenDelta?: (delta: string) => void;
+}
+
+export interface TurnResult {
+  /** Final assistant text of the turn (what voice mode speaks). */
+  spokenText: string;
+  session: AgentSession;
+}
+
+interface LiveContext {
+  ctx: AgentContext;
+  dirty: Set<keyof AgentSession>;
+  /** Context notes already shown to the model this turn (dropped at save). */
+  consumedContext: string[];
+}
+
+function applyFocusPatch(session: AgentSession, patch: Partial<SessionFocus> | undefined, dirty: Set<keyof AgentSession>): void {
+  if (!patch) return;
+  dirty.add('focus');
+  const next: SessionFocus = { ...session.focus, ...patch };
+  if (!Array.isArray(next.queue)) next.queue = session.focus.queue;
+  if (next.threadId && next.queue.length) {
+    const idx = next.queue.indexOf(next.threadId);
+    next.index = idx;
+  } else if (!next.threadId) {
+    next.index = -1;
+  }
+  session.focus = next;
+}
+
+function applyDraftPatch(session: AgentSession, patch: EmailDraft | null | undefined, dirty: Set<keyof AgentSession>): void {
+  if (patch === undefined) return;
+  session.draft = patch ?? undefined;
+  dirty.add('draft');
+}
+
+function buildContext(params: ContextParams, session: AgentSession, accessToken: string): LiveContext {
+  const cache = new Map<string, Promise<EmailThread | null>>();
+  const dirty = new Set<keyof AgentSession>();
+  const getThread = (threadId: string): Promise<EmailThread | null> => {
+    const hit = cache.get(threadId);
+    if (hit) return hit;
+    const p = fetchThread(accessToken, threadId).catch((e: unknown) => {
+      console.warn('[agent/loop] fetchThread failed', threadId, e instanceof Error ? e.message : e);
+      return null;
+    });
+    cache.set(threadId, p);
+    return p;
+  };
+  const ctx: AgentContext = {
+    uid: params.uid,
+    userEmail: params.userEmail,
+    userName: params.userName,
+    mode: params.mode,
+    session,
+    accessToken,
+    now: new Date(),
+    tz: params.tz,
+    emit: (event: UIEvent) => params.sink.emit(event),
+    getFocusThread: () => (session.focus.threadId ? getThread(session.focus.threadId) : Promise.resolve(null)),
+    getThread,
+    log: (entry: Omit<LedgerEntry, 'at'>) => {
+      session.ledger.push({ ...entry, at: Date.now() });
+      dirty.add('ledger');
+    },
+    patchSession: (patch: Partial<AgentSession>) => {
+      Object.assign(session, patch);
+      (Object.keys(patch) as (keyof AgentSession)[]).forEach((k) => dirty.add(k));
+    },
+    signal: params.signal,
+  };
+  return { ctx, dirty, consumedContext: [] };
+}
+
+/** Fields another request may have changed meanwhile (commit-send, undo, PATCH) win unless this turn touched them. */
+async function reconcileAndSave(live: LiveContext): Promise<void> {
+  const { session } = live.ctx;
+  const { dirty } = live;
+  const fresh = await getSession(session.uid, session.id).catch(() => null);
+  if (fresh) {
+    if (!dirty.has('pendingSend')) session.pendingSend = fresh.pendingSend;
+    if (!dirty.has('draft')) session.draft = fresh.draft;
+    if (!dirty.has('lastAction')) session.lastAction = fresh.lastAction;
+    if (!dirty.has('focus')) session.focus = fresh.focus;
+    const consumed = new Set(live.consumedContext);
+    session.pendingContext = (fresh.pendingContext || []).filter((n) => !consumed.has(n));
+  }
+  await saveSession(session);
+}
+
+/**
+ * Loads the session, builds the tool context, runs `fn`, persists and flushes.
+ * `fn` must not throw for user-facing failures; it should emit `error` instead.
+ */
+export async function withAgentContext<T>(params: ContextParams, fn: (ctx: AgentContext, live: LiveContext) => Promise<T>): Promise<T> {
+  const session = await loadOrCreateSession(params.uid, params.sessionId, params.mode);
+  const accessToken = await getAccessTokenForUser(params.uid);
+  const live = buildContext(params, session, accessToken);
+  applyFocusPatch(session, params.focusPatch, live.dirty);
+  applyDraftPatch(session, params.draftPatch, live.dirty);
+  try {
+    return await fn(live.ctx, live);
+  } finally {
+    await reconcileAndSave(live).catch((e) => console.error('[agent/loop] persist failed', e));
+    await params.sink.flush().catch(() => undefined);
+  }
+}
+
+function isFailure(result: ToolResult): boolean {
+  return result.content.startsWith('ERROR:');
+}
+
+async function executeToolCall(ctx: AgentContext, call: HistoryToolCall): Promise<ToolResult> {
+  const tool = getTool(call.name);
+  if (!tool) return { content: `ERROR: Unknown tool "${call.name}".` };
+  if (tool.modes && !tool.modes.includes(ctx.mode)) return { content: `ERROR: "${call.name}" is not available in ${ctx.mode} mode.` };
+  const label = statusLabelFor(tool, call.args);
+  ctx.emit({ type: 'tool_started', name: call.name, label });
+  let result: ToolResult;
+  try {
+    result = await tool.execute(ctx, call.args);
+  } catch (e) {
+    result = { content: `ERROR: ${e instanceof Error ? e.message : String(e)}` };
+  }
+  const ok = !isFailure(result);
+  ctx.emit({ type: 'tool_finished', name: call.name, label, ok, summary: result.content.slice(0, TOOL_SUMMARY_CHARS) });
+  if (!ok) console.warn('[agent/loop] tool failed', call.name, result.content);
+  return result;
+}
+
+function maybeEmitModelNotice(ctx: AgentContext, notice: string | undefined): void {
+  if (!notice) return;
+  const shown = ctx.session.noticesShown || [];
+  if (shown.includes(notice)) return;
+  ctx.session.noticesShown = [...shown, notice];
+  ctx.patchSession({ noticesShown: ctx.session.noticesShown });
+  ctx.emit({ type: 'notice', text: notice });
+}
+
+async function buildPrompt(ctx: AgentContext, mode: AgentMode, tz: string | undefined): Promise<string> {
+  const thread = await ctx.getFocusThread();
+  const user = await loadUserContext(ctx.uid, ctx.userEmail, thread);
+  return buildSystemPrompt({
+    mode,
+    userEmail: ctx.userEmail,
+    userName: ctx.userName,
+    tz,
+    now: ctx.now,
+    draftingPreferences: user.draftingPreferences,
+    focusThread: thread,
+    folder: ctx.session.focus.folder,
+    session: ctx.session,
+    styleProfileText: user.styleProfileText,
+    contactNotes: user.contactNotes,
+  });
+}
+
+async function runModelLoop(ctx: AgentContext, params: RunTurnParams, system: string): Promise<string> {
+  const resolved = resolveModel(params.modelId);
+  maybeEmitModelNotice(ctx, resolved.notice);
+  const provider = getProvider(resolved.provider);
+  const tools = toolsForMode(params.mode);
+  const spoken: string[] = [];
+  for (let i = 0; i < MAX_ITERATIONS; i++) {
+    if (params.signal?.aborted) break;
+    let first = true;
+    const step = await provider.step({
+      modelId: resolved.modelId,
+      system,
+      history: ctx.session.history,
+      tools,
+      maxTokens: MAX_TOKENS,
+      signal: params.signal,
+      onText: (delta) => {
+        ctx.emit({ type: 'assistant_text', text: delta, final: false });
+        params.onSpokenDelta?.(first && spoken.length ? ` ${delta}` : delta);
+        first = false;
+      },
+    });
+    if (step.text) {
+      ctx.emit({ type: 'assistant_text', text: step.text, final: true });
+      spoken.push(step.text);
+    }
+    ctx.session.history.push({ role: 'assistant', content: step.text, at: Date.now(), toolCalls: step.toolCalls.length ? step.toolCalls : undefined });
+    if (!step.toolCalls.length) break;
+    let endTurn = false;
+    for (const call of step.toolCalls) {
+      const result = await executeToolCall(ctx, call);
+      ctx.session.history.push({ role: 'tool', toolCallId: call.id, name: call.name, content: result.content, at: Date.now() });
+      if (result.endTurn) endTurn = true;
+    }
+    if (endTurn) break;
+    if (i === MAX_ITERATIONS - 1) ctx.emit({ type: 'notice', text: 'Reached the maximum number of steps for one turn.' });
+  }
+  return spoken.join(' ').trim();
+}
+
+/** Runs one user turn through the model and tools. Always ends with `turn_done`. */
+export async function runTurn(params: RunTurnParams): Promise<TurnResult> {
+  return withAgentContext(params, async (ctx, live) => {
+    let spokenText = '';
+    try {
+      const system = await buildPrompt(ctx, params.mode, params.tz);
+      live.consumedContext = [...(ctx.session.pendingContext || [])];
+      ctx.session.pendingContext = [];
+      ctx.session.history.push({ role: 'user', content: params.userText, at: Date.now() });
+      spokenText = await runModelLoop(ctx, params, system);
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      console.error('[agent/loop] turn failed', message);
+      ctx.emit({ type: 'error', text: `Something went wrong: ${message}` });
+      if (!spokenText) spokenText = 'Sorry, something went wrong on my side. Nothing was changed.';
+    } finally {
+      ctx.emit({ type: 'turn_done' });
+    }
+    return { spokenText, session: ctx.session };
+  });
+}
