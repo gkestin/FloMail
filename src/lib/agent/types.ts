@@ -8,6 +8,7 @@
  */
 
 import type { EmailDraft, EmailThread } from '@/types';
+import type { ServerTurnMetrics } from '@/lib/voice/contract';
 
 export type AgentMode = 'voice' | 'text';
 
@@ -112,8 +113,8 @@ export interface AgentSession {
 }
 
 // ---------------------------------------------------------------------------
-// UI events (server → screen). Text turns: SSE. Voice turns: Firestore
-// users/{uid}/agentSessions/{sessionId}/events/{autoId} with onSnapshot.
+// UI events (server → screen). Both modes: the SSE response of /api/agent/turn
+// (voice v3 no longer relays turn events through Firestore — docs/VOICE-V3.md).
 // ---------------------------------------------------------------------------
 
 export interface BriefItem {
@@ -179,7 +180,26 @@ export type UIEvent =
   | { type: 'ledger'; entries: LedgerEntry[] }
   | { type: 'notice'; text: string } // non-error information ("Restored unsent draft")
   | { type: 'error'; text: string }
+  /**
+   * Voice v3: text to SPEAK that the model did not generate (docs/VOICE-V3.md §5).
+   * `intro`/`canned` are also the agent's caption; `email`/`draft` are verbatim
+   * read-aloud segments (one paragraph per event) and highlight `ref` on screen.
+   * Text mode renders `intro`/`canned` as assistant text and ignores the rest.
+   */
+  | { type: 'speak'; text: string; kind: SpeakKind; ref?: SpeakRef; label?: string }
+  /** Server timings of this turn (Settings → Agent activity; the client adds its own). */
+  | { type: 'turn_metrics'; metrics: ServerTurnMetrics }
   | { type: 'turn_done' };
+
+export type SpeakKind = 'email' | 'draft' | 'intro' | 'canned';
+
+export interface SpeakRef {
+  threadId?: string;
+  messageId?: string;
+  /** 0-based paragraph index within the message/draft, and the total. */
+  part?: number;
+  parts?: number;
+}
 
 // ---------------------------------------------------------------------------
 // Tools (executed on the server)
@@ -222,6 +242,12 @@ export interface ToolResult {
   content: string;
   /** If true the loop stops calling the model after this tool (e.g. navigation handled). */
   endTurn?: boolean;
+  /**
+   * Canned line that finishes the turn without another model call (docs/VOICE-V3.md §6.2),
+   * e.g. "Archived — Klarna promo. Next: …". Only honoured together with `endTurn`; the loop
+   * emits it as `speak {kind:'canned'}` and records it in history as the assistant's words.
+   */
+  spoken?: string;
 }
 
 export interface AgentTool<Args = Record<string, unknown>> {
