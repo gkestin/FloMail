@@ -138,6 +138,12 @@ export class SpeechQueue {
     this.pump();
   }
 
+  /** The model's text step is over (a tool starts): speak its last sentence now, even without `final:true`. */
+  closeOpen(): void {
+    for (const item of this.items.values()) if (!item.closed && item.interruptedAt === null) this.close(item);
+    this.pump();
+  }
+
   /** `turn_done` (or the stream ended): nothing more will come for this turn. */
   endTurn(): void {
     for (const item of this.items.values()) if (!item.closed && item.interruptedAt === null) this.close(item);
@@ -327,6 +333,8 @@ export class SpeechQueue {
   private item(key: string): Item {
     let item = this.items.get(key);
     if (!item) {
+      // Text arrives in order: a new caption means the previous one is complete.
+      for (const other of this.items.values()) if (!other.closed && other.interruptedAt === null) this.close(other);
       item = { key, text: '', cut: 0, chunker: new SentenceChunker(), segments: [], closed: false, paragraph: false, shown: 0, interruptedAt: null, lastDeltaAt: this.deps.now(), turn: this.turn, reported: '' };
       this.items.set(key, item);
     }

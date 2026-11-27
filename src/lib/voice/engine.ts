@@ -469,6 +469,7 @@ export class VoiceEngine {
         this.queue.pushSpeak(caption.key, event.text);
         break;
       case 'tool_started':
+        if (!muted) this.queue.closeOpen();
         this.input({ type: 'toolStarted' });
         break;
       case 'tool_finished':

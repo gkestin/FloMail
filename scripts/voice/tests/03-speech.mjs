@@ -97,6 +97,18 @@ export async function run({ test, load, assert }) {
     assert.deepEqual(tts.spoken(), ["I didn't catch that — say it again?", "Klarna: see there's a link for details."]);
   });
 
+  await test('queue: a model step with no final:true is finished by a tool start or by the next caption', () => {
+    const a = rig();
+    a.queue.beginTurn();
+    a.queue.pushDelta('a1', 'Let me check.');
+    assert.deepEqual(a.tts.spoken(), []); // could still be "Let me check. And…"
+    a.queue.closeOpen(); // tool_started
+    assert.deepEqual(a.tts.spoken(), ['Let me check.']);
+    a.queue.pushDelta('a2', 'Found three emails.');
+    a.queue.pushSpeak('c1', 'Archived — Klarna promo.'); // a new caption closes a2
+    assert.deepEqual(a.tts.spoken(), ['Let me check.', 'Found three emails.', 'Archived — Klarna promo.']);
+  });
+
   await test('queue: waits for the adapter, then feeds everything in arrival order', () => {
     const { tts, queue, state } = rig();
     state.noTts = true;
@@ -380,6 +392,21 @@ export async function run({ test, load, assert }) {
     assert.ok(tl.startedBy(8 * 50) >= 'Hi  there'.length);
     tl.finish();
     assert.equal(tl.startedBy(chars.length * 50), tl.speech.length); // everything shows once the audio is over
+  });
+
+  await test('timeline: a stray leading space, rewritten characters and case changes do not shift the mapping', () => {
+    const tl = new UtteranceTimeline('u', 16, true);
+    tl.feed('Archived. Next up is a note. ');
+    // The context-opening " " comes back first; "A" was lower-cased; "note" came back as "n0te".
+    const chars = [' ', ...'archived. Next up is a n0te.'];
+    tl.addAlignment({ chars, startMs: chars.map((_, i) => i * 50), durMs: chars.map(() => 50) });
+    tl.addAudio(chars.length * 50);
+    const at = (word) => tl.speech.indexOf(word);
+    const startedAt = (ms) => tl.startedBy(ms);
+    assert.equal(startedAt(50 + 1), 1); // "a" of "archived" is our "A" (the stray space consumed nothing)
+    assert.equal(startedAt(50 * (1 + at('Next')) + 1), at('Next') + 1);
+    assert.equal(startedAt(50 * (1 + at('note')) + 1), at('note') + 1);
+    assert.equal(startedAt(50 * (1 + at('note') + 3) + 1), at('note') + 4); // "n0te" stayed in step
   });
 
   await test('timeline: sync marks are exact anchors; between them time follows the weights', () => {

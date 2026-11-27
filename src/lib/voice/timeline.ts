@@ -80,7 +80,13 @@ export class UtteranceTimeline {
     this.receivedMs += ms;
   }
 
-  /** Maps alignment characters onto `speech` in order (tolerates dropped or re-spaced characters). */
+  /**
+   * Maps alignment characters onto `speech` in order. Vendors may add a stray
+   * space (the context-opening " "), collapse whitespace, drop or rewrite a
+   * character: whitespace only ever matches the current position, other
+   * characters are searched a few positions ahead, and anything unmatched
+   * simply takes the next slot so the two sequences cannot drift apart.
+   */
   addAlignment(a: TtsAlignment): void {
     for (let k = 0; k < a.chars.length; k++) {
       if (this.aligned >= this.speech.length) break;
@@ -88,24 +94,32 @@ export class UtteranceTimeline {
       const last = this.aligned > 0 ? this.starts[this.aligned - 1] : 0;
       const start = Math.max(last, a.startMs[k] ?? last);
       const end = start + (a.durMs[k] ?? 0);
-      let at = -1;
+      if (/^\s*$/.test(ch)) {
+        if (/\s/.test(this.speech[this.aligned])) this.place(this.aligned, start, end);
+        continue;
+      }
       const limit = Math.min(this.speech.length, this.aligned + ALIGN_LOOKAHEAD);
-      for (let p = this.aligned; p < limit; p++) {
-        const s = this.speech[p];
-        if (s === ch || (/\s/.test(s) && /\s/.test(ch)) || s.toLowerCase() === ch.toLowerCase()) {
-          at = p;
-          break;
-        }
+      let at = -1;
+      for (let p = this.aligned; p < limit && at < 0; p++) if (this.speech[p] === ch) at = p;
+      for (let p = this.aligned; p < limit && at < 0; p++) if (this.speech[p].toLowerCase() === ch.toLowerCase()) at = p;
+      if (at < 0) {
+        // Rewritten character: it stands for the next non-space character of our text.
+        at = this.aligned;
+        while (at < this.speech.length - 1 && /\s/.test(this.speech[at])) at += 1;
       }
-      if (at < 0) at = this.aligned;
-      for (let p = this.aligned; p < at; p++) {
-        this.starts[p] = start;
-        this.ends[p] = start;
-      }
-      this.starts[at] = start;
-      this.ends[at] = end;
-      this.aligned = at + 1;
+      this.place(at, start, end);
     }
+  }
+
+  /** Records the timing of `speech[at]`; characters skipped on the way start with it. */
+  private place(at: number, start: number, end: number): void {
+    for (let p = this.aligned; p < at; p++) {
+      this.starts[p] = start;
+      this.ends[p] = start;
+    }
+    this.starts[at] = start;
+    this.ends[at] = end;
+    this.aligned = at + 1;
   }
 
   /** Sync mark: the first `chars` characters correspond to the first `ms` of audio. */
