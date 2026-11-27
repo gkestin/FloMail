@@ -8,7 +8,8 @@ export type SttProviderId = 'deepgram-flux' | 'elevenlabs-scribe' | 'webspeech';
 export type TtsProviderId = 'deepgram-aura' | 'elevenlabs' | 'webspeech';
 
 export const STT_PROVIDER_ORDER: readonly SttProviderId[] = ['deepgram-flux', 'elevenlabs-scribe', 'webspeech'];
-export const TTS_PROVIDER_ORDER: readonly TtsProviderId[] = ['deepgram-aura', 'elevenlabs', 'webspeech'];
+/** Auto order: ElevenLabs gives char-level alignment (exact captions); Aura is the fast, cheap fallback. */
+export const TTS_PROVIDER_ORDER: readonly TtsProviderId[] = ['elevenlabs', 'deepgram-aura', 'webspeech'];
 
 /** Capture format every STT adapter receives from capture.ts. */
 export const CAPTURE_SAMPLE_RATE = 16_000;
@@ -74,7 +75,7 @@ export type TtsGrant =
       provider: 'elevenlabs';
       token: string; // single-use; query param `single_use_token`
       expiresAt: number;
-      url: string; // wss://api.elevenlabs.io/v1/text-to-speech/{voice_id}/stream-input
+      url: string; // wss://api.elevenlabs.io/v1/text-to-speech/{voice_id}/multi-stream-input (one socket per session, one context per utterance)
       model: string; // eleven_flash_v2_5
       voiceId: string;
       sampleRate: number;

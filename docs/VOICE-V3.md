@@ -40,7 +40,7 @@ No ElevenLabs Agents, no custom-LLM endpoint, no Firestore relay for per-turn ev
 | Layer | Primary | Fallbacks | Notes |
 |---|---|---|---|
 | STT | **Deepgram Flux** `wss://api.deepgram.com/v2/listen?model=flux-general-en` (LIVE-VERIFIED) | **ElevenLabs Scribe v3 Live** (LIVE-VERIFIED, works on the free plan) → Web Speech API | Flux: binary linear16 frames (80 ms), `TurnInfo` events, keyterms. Scribe: JSON+base64 frames, `partial_transcript` (+`turn_probability`) / `committed_transcript`. |
-| TTS | **Deepgram Aura-2** `wss://api.deepgram.com/v1/speak` (LIVE-VERIFIED) | ElevenLabs `stream-input` (paid plans only; char-level alignment; DOCS) → `speechSynthesis` | Aura: `Speak`/`Flush`/`Clear`/`Close`, binary linear16 @ 24 kHz, no word timestamps. |
+| TTS | **ElevenLabs Flash v2.5** `multi-stream-input` (LIVE-VERIFIED; char-level alignment ⇒ exact captions and exact truncation; premium voices) | **Deepgram Aura-2** `wss://api.deepgram.com/v1/speak` (LIVE-VERIFIED; fastest first audio ≈110 ms, cheapest, no timestamps) → `speechSynthesis` | Auto = ElevenLabs when its key works, falling back to Aura on `payment_required`/`quota_exceeded`/connect failure. User-selectable in Settings. |
 | Turn detection | STT-native (Flux `EndOfTurn`; Scribe VAD commit + `turn_probability`) plus a small client "utterance assembler" | tap-to-send always available | See §4. |
 
 Browser auth (all LIVE-VERIFIED): Deepgram `POST /v1/auth/grant {"ttl_seconds":60}` with `Authorization: Token <key>` → `{access_token, expires_in}`; open sockets with subprotocols `['bearer', jwt]` (server echoes `bearer`); one JWT works for listen and speak and only has to be valid at connect time. ElevenLabs `POST /v1/single-use-token/realtime_scribe` | `/tts_websocket` → `{token}` (`sutkn_…`, 15 min, single use; query param `token` on STT, `single_use_token` on TTS).
@@ -68,7 +68,15 @@ Browser auth (all LIVE-VERIFIED): Deepgram `POST /v1/auth/grant {"ttl_seconds":6
 - `keyterms=` fixed the name. Audio in: `{"message_type":"input_audio_chunk","audio_base_64":…,"commit":false,"sample_rate":16000}`, 100 ms chunks.
 - `scribe_v2_realtime` refreshes partials only every ~1 s — do not use.
 
-**ElevenLabs TTS**: `tts_websocket` token mints and the socket opens, but Greg's free plan is rejected: JSON `{"error":"payment_required","code":1008}` then close 1008. The engine must treat that as "provider unavailable" and fall back.
+**ElevenLabs TTS** (plan upgraded 2026-11-27 — before that the free plan answered `{"error":"payment_required","code":1008}` + close 1008, which the engine must still treat as "provider unavailable → fall back")
+- `POST /v1/single-use-token/tts_websocket` → token; `…/v1/text-to-speech/{voice_id}/stream-input?model_id=eleven_flash_v2_5&output_format=pcm_24000&sync_alignment=true&inactivity_timeout=…&single_use_token=…` and `…/multi-stream-input?…` both work with it.
+- Server messages are **camelCase**: `{audio: <b64 PCM>, isFinal, alignment, normalizedAlignment}` (+ `contextId` on multi). `alignment = {chars[], charStartTimesMs[], charDurationsMs[]}`, times relative to **that chunk**. Chunks are big (1–4 s of audio each) and arrive faster than real time. End: `{audio:null, isFinal:true}`.
+- Default buffering (`chunk_length_schedule`) waits for ~120 chars or a flush: first audio **≈350 ms after the flush** (624 ms after the first word when words trickle in). `auto_mode=true` gives first audio **≈220 ms** but ONLY send whole sentences — word-by-word input in auto mode produced 15.5 s of audio for an 8.6 s script (each fragment synthesized separately).
+- Socket reuse works (flush, wait, speak again). Multi-context: `{text, context_id}`, `{context_id, flush:true}`, `{context_id, close_context:true}` → `isFinal` for that context in ~50 ms, a new context speaks immediately (first audio ≈400 ms), `{close_socket:true}` ends. NOTE: by the time you close a context most of its audio has already been delivered — barge-in is stopping **playback** client-side; closing the context only stops further generation.
+- All eight voice ids in `src/lib/voices.ts` answer 200 on `/v1/text-to-speech/{id}/stream` with `eleven_flash_v2_5`.
+- The API key has no `user_read` permission (subscription/quota cannot be read) — detect exhaustion from `quota_exceeded` errors and fall back.
+
+**Aura-2 voices**: `aura-2-{thalia,andromeda,helena,apollo,arcas,aries,asteria,athena,hera,luna,orion,orpheus,zeus,odysseus,amalthea,iris,juno,cora,draco,pandora,hermes,saturn,jupiter,mars,neptune,pluto,phoebe,selene,vesta,electra,harmonia}-en` all answer 200 on this key; `&speed=1.2` is accepted on `/v1/speak` (HTTP).
 
 **Claude** (12k-token cached prefix, 33 tools): see §6.7.
 
