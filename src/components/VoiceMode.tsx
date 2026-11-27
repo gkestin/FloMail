@@ -109,9 +109,12 @@ export function VoiceMode({ thread, folder = 'inbox', navQueue, onPreviousEmail,
 
   const onNavigate = useCallback((target: NavigateTarget) => {
     const p = propsRef.current;
-    if (target.kind === 'next') p.onNextEmail?.();
-    else if (target.kind === 'previous') p.onPreviousEmail?.();
-    else if (target.kind === 'inbox') {
+    if (target.kind === 'next' || target.kind === 'previous') {
+      // Relative navigation: the list decides which thread; the next turn's `focus` tells the brain.
+      serverNavigatedRef.current.add('*');
+      if (target.kind === 'next') p.onNextEmail?.();
+      else p.onPreviousEmail?.();
+    } else if (target.kind === 'inbox') {
       serverNavigatedRef.current.add('');
       p.onGoToInbox?.();
     } else if (target.kind === 'thread') {
@@ -192,8 +195,9 @@ export function VoiceMode({ thread, folder = 'inbox', navQueue, onPreviousEmail,
     setHeaderExpanded(false);
     prefetchAhead();
     const key = id ?? '';
-    if (serverNavigatedRef.current.has(key)) {
+    if (serverNavigatedRef.current.has(key) || serverNavigatedRef.current.has('*')) {
       serverNavigatedRef.current.delete(key);
+      serverNavigatedRef.current.delete('*');
       return;
     }
     sessionRef.current.focusChanged();

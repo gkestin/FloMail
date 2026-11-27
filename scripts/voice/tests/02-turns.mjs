@@ -103,6 +103,13 @@ export async function run({ test, load, assert }) {
     assert.deepEqual(barge.admit('Yes', { agentBusy: false, agentAudible: false, voiceInterrupt: true, agentWords: [] }), { admit: true, echoPrefix: 0, stop: false, bargeIn: false });
   });
 
+  await test('echo with a few mis-heard words is still echo; a command word or a real sentence gets through', () => {
+    const agentWords = ['next', 'up', 'is', 'a', 'note', 'from', 'parth', 'nikumbh', 'about', 'thanksgiving'];
+    assert.deepEqual(barge.admit('next up is a note from part nickum about banks giving', { ...busy, agentWords }), { admit: false, reason: 'echo' });
+    assert.equal(barge.admit('a note from Parth skip', { ...busy, agentWords }).admit, true);
+    assert.equal(barge.admit('about Thanksgiving who else is coming', { ...busy, agentWords }).admit, true);
+  });
+
   await test('"Interrupt by voice" off: nothing interrupts audible speech (tap instead), but thinking can be interrupted', () => {
     assert.deepEqual(barge.admit('Skip this one', { ...busy, voiceInterrupt: false, agentWords: [] }), { admit: false, reason: 'voice_interrupt_off' });
     assert.equal(barge.admit('Skip this one', { agentBusy: true, agentAudible: false, voiceInterrupt: false, agentWords: [] }).admit, true);

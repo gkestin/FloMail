@@ -7,7 +7,7 @@
  * a point-in-time snapshot. Driven by scripts/voice/e2e.mjs (Playwright).
  *
  * Query: ?stt=auto|deepgram-flux|elevenlabs-scribe|webspeech &tts=auto|elevenlabs|deepgram-aura|webspeech
- *        &interrupt=0 (tap to interrupt) &timings=0 &sounds=1 &grants=<base64 JSON VoiceGrants>
+ *        &interrupt=0 (tap to interrupt) &timings=0 &sounds=1 &autostart=1 &grants=<base64 JSON VoiceGrants>
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useAgentTurn } from '@/hooks/useAgentTurn';
@@ -45,7 +45,8 @@ export function VoiceHarness() {
 
   const session = useVoiceSession({
     enabled: true,
-    autoStart: false,
+    // ?autostart=1 mirrors the app (VoiceMode starts on mount; dev StrictMode mounts twice).
+    autoStart: query('autostart') === '1',
     sessionId: 'voice:harness',
     transport: {
       fetchGrants: (request) => {

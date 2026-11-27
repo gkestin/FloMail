@@ -134,9 +134,11 @@ function allowedAt(truth, playedMs, toleranceMs) {
   return nonWs(truth.chars.slice(0, end).join(''));
 }
 
-export function checkCaptions(run, { alignment }) {
+export function checkCaptions(run, { alignment, live = false }) {
   const { dom, trace, probe } = run;
   const exact = alignment;
+  // A real vendor without timestamps offers no ground truth for the middle of an utterance.
+  if (live && !exact) return checkCaptionEdges(run);
   const truths = exact ? truthFromAlignment(trace) : truthFromFeed(trace);
   const toleranceMs = exact ? 25 : 200;
   const finished = new Set();
@@ -197,6 +199,19 @@ export function checkCaptions(run, { alignment }) {
     out.push(check('read-aloud follows the audio one paragraph at a time', readingOrder && sawReading, `one-at-a-time=${readingOrder} sawReading=${sawReading}`));
   }
   return out;
+}
+
+/** What can be asserted without per-character truth: nothing before the audio, everything after it. */
+function checkCaptionEdges(run) {
+  const { dom, trace, probe } = run;
+  const firstAudio = trace.find((e) => e.type === 'audio_started');
+  const firstShown = dom.find((s) => nonWs(agentText(s)) > 0);
+  const transcript = probe.transcript.filter((i) => i.kind === 'assistant' || i.kind === 'reading');
+  const fullText = transcript.map((i) => (i.kind === 'assistant' ? i.text : i.parts.join(' '))).join(' ');
+  return [
+    check('nothing of a reply is shown before its audio starts', !!firstAudio && !!firstShown && firstShown.t >= firstAudio.t - 60, `first caption at ${firstShown?.t}, first audio at ${firstAudio?.t}`),
+    check('when the audio ends the full text is on screen', nonWs(agentText(dom.at(-1))) === nonWs(fullText), `${nonWs(agentText(dom.at(-1)))} of ${nonWs(fullText)} characters shown`),
+  ];
 }
 
 // ── metrics ───────────────────────────────────────────────────────────────────
@@ -278,7 +293,7 @@ export function checkBargeIn(run, { live = false }) {
   const neverShown = !end.items.some((i) => /MUST-NOT-APPEAR/.test(i.text) || i.parts.some((p) => /MUST-NOT-APPEAR/.test(p.text)));
   out.push(check('the turn in flight is aborted; nothing more of it is shown or spoken', aborted?.outcome === 'aborted' && lateSpeech.length === 0 && neverShown, `turn_end=${aborted?.outcome} lateSpeech=${lateSpeech.length} neverShown=${neverShown}`));
 
-  const captions = checkCaptions(run, { alignment: !live || probe.tts === 'elevenlabs' }).slice(0, 1);
+  const captions = live && probe.tts !== 'elevenlabs' ? [] : checkCaptions(run, { alignment: probe.tts === 'elevenlabs', live }).slice(0, 1);
   return [...out, ...captions];
 }
 

@@ -112,6 +112,9 @@ export function admit(text: string, ctx: AdmissionContext): Admission {
   const stop = leadingStopWords(fresh) > 0;
   if (!ctx.agentBusy) return { admit: true, echoPrefix, stop: false, bargeIn: false };
   if (ctx.agentAudible && !ctx.voiceInterrupt) return { admit: false, reason: 'voice_interrupt_off' };
-  if (stop || fresh.length >= 2 || fresh.some(isCommandWord)) return { admit: true, echoPrefix, stop, bargeIn: true };
+  const command = stop || fresh.some(isCommandWord);
+  // Mostly the agent's own words with a couple of mis-heard ones is still echo, not a new request.
+  if (!command && fresh.length * 2 < heard.length) return { admit: false, reason: 'echo' };
+  if (command || fresh.length >= 2) return { admit: true, echoPrefix, stop, bargeIn: true };
   return { admit: false, reason: 'too_short' };
 }

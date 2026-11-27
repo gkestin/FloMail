@@ -5,6 +5,47 @@
 
 let shared: AudioContext | null = null;
 
+export function isIosUserAgent(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.userAgent.includes('Mac') && navigator.maxTouchPoints > 1);
+}
+
+/** Where speech is played: the context destination, or (iOS) a MediaStream feeding an <audio> element. */
+export interface VoiceOutput {
+  node: AudioNode;
+  element: HTMLAudioElement | null;
+}
+
+const outputs = new WeakMap<AudioContext, VoiceOutput>();
+
+/**
+ * iOS treats WebAudio straight to the destination as "ambient" (quiet earpiece
+ * while the mic is open). Routed through an <audio> element it is media
+ * playback. The element is created once per context so that the tap that
+ * opened voice mode can unlock it.
+ */
+export function getVoiceOutput(ctx: AudioContext, elementRoute: boolean): VoiceOutput {
+  const existing = outputs.get(ctx);
+  if (existing && (existing.element !== null) === elementRoute) return existing;
+  let output: VoiceOutput = { node: ctx.destination, element: null };
+  if (elementRoute && typeof ctx.createMediaStreamDestination === 'function') {
+    const dest = ctx.createMediaStreamDestination();
+    const element = new Audio();
+    element.autoplay = true;
+    element.setAttribute('playsinline', '');
+    element.srcObject = dest.stream;
+    output = { node: dest, element };
+  }
+  outputs.set(ctx, output);
+  return output;
+}
+
+/** Must run inside a user gesture at least once on iOS; harmless elsewhere. */
+export function unlockVoiceOutput(ctx: AudioContext): void {
+  const element = outputs.get(ctx)?.element;
+  if (element && element.paused) void element.play().catch(() => undefined);
+}
+
 export function getVoiceAudioContext(): AudioContext {
   if (!shared || shared.state === 'closed') {
     const Ctor = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
@@ -22,6 +63,8 @@ export function primeVoiceAudio(): void {
   try {
     const ctx = getVoiceAudioContext();
     if (ctx.state !== 'running') void ctx.resume().catch(() => undefined);
+    getVoiceOutput(ctx, isIosUserAgent());
+    unlockVoiceOutput(ctx);
   } catch {
     /* no Web Audio: the engine reports it when the session starts */
   }

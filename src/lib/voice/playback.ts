@@ -8,6 +8,7 @@
  * context), per-utterance gain for click-free stop, optional
  * MediaStreamDestination → <audio> route (iOS treats that as media playback).
  */
+import { getVoiceOutput, isIosUserAgent, unlockVoiceOutput } from './audio-context';
 import { int16ToFloat32, pcmDurationMs } from './pcm';
 
 /** Lead before the first buffer of a run (and after an underrun), seconds. */
@@ -118,11 +119,6 @@ export class PlaybackLedger {
   }
 }
 
-export function isIosUserAgent(): boolean {
-  if (typeof navigator === 'undefined') return false;
-  return /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.userAgent.includes('Mac') && navigator.maxTouchPoints > 1);
-}
-
 export interface PlaybackOptions {
   /** Route through MediaStreamAudioDestinationNode → <audio>. Default: on for iOS user agents. */
   elementRoute?: boolean;
@@ -137,7 +133,6 @@ interface Pending {
 export class PcmPlayback {
   private readonly ledger = new PlaybackLedger();
   private readonly output: AudioNode;
-  private element: HTMLAudioElement | null = null;
   private gains = new Map<string, GainNode>();
   private sources = new Set<AudioBufferSourceNode>();
   private pending = new Map<string, Pending>();
@@ -151,19 +146,13 @@ export class PcmPlayback {
     private readonly ctx: AudioContext,
     options: PlaybackOptions = {},
   ) {
-    const elementRoute = options.elementRoute ?? isIosUserAgent();
-    if (elementRoute && typeof ctx.createMediaStreamDestination === 'function') {
-      const dest = ctx.createMediaStreamDestination();
-      const el = new Audio();
-      el.autoplay = true;
-      el.setAttribute('playsinline', '');
-      el.srcObject = dest.stream;
-      void el.play().catch(() => undefined);
-      this.element = el;
-      this.output = dest;
-    } else {
-      this.output = ctx.destination;
-    }
+    this.output = getVoiceOutput(ctx, options.elementRoute ?? isIosUserAgent()).node;
+    this.unlock();
+  }
+
+  /** iOS: (re)start the output element; call from a tap when possible. */
+  unlock(): void {
+    unlockVoiceOutput(this.ctx);
   }
 
   onStarted(fn: () => void): () => void {
@@ -245,11 +234,6 @@ export class PcmPlayback {
 
   dispose(): void {
     this.stop();
-    if (this.element) {
-      this.element.pause();
-      this.element.srcObject = null;
-      this.element = null;
-    }
     this.startedListeners.clear();
     this.drainedListeners.clear();
   }

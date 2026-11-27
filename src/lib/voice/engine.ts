@@ -292,6 +292,7 @@ export class VoiceEngine {
     const state = this.turns.state;
     // iOS suspended the context (call, Siri, background): this tap is the gesture that brings it back.
     if (this.view.get().needsGesture && this.ctx && state !== 'idle') void this.ctx.resume().catch(() => undefined);
+    this.playback?.unlock();
     if (state === 'idle' || state === 'error') void this.start();
     else if (state === 'paused') void this.resume();
     else this.input({ type: 'tap' });
@@ -314,10 +315,6 @@ export class VoiceEngine {
   /** First keystroke in the text box: the agent stops talking. */
   typing(): void {
     if (this.queue.pending || this.wasAudible) this.interruptAgent('typed');
-  }
-
-  interrupt(): void {
-    this.interruptAgent('tap');
   }
 
   /** The user opened another thread by hand: the brain introduces it. */

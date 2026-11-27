@@ -3,7 +3,9 @@
  *
  *   node scripts/voice/e2e.mjs                 MOCK mode: vendor sockets emulated (e2e-mocks.mjs)
  *   VOICE_E2E_GRANTS='<json VoiceGrants>' node scripts/voice/e2e.mjs
- *                                              LIVE mode: real vendors with short-lived tokens
+ *                                              LIVE mode: real vendors with short-lived tokens. One
+ *                                              VoiceGrants object runs the first scenario (tokens are
+ *                                              single-use); an array runs one scenario per element.
  *   VOICE_E2E_ONLY=barge   run one scenario     VOICE_E2E_KEEP=1   keep traces even when green
  *   VOICE_E2E_URL=http://localhost:3000         use an already running dev server
  *   VOICE_E2E_SHOTS=<dir>                       save a screenshot every 2 s (to look at the UI)
@@ -27,7 +29,8 @@ const { chromium } = require('playwright');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'flomail-voice-e2e-'));
-const LIVE = process.env.VOICE_E2E_GRANTS ? JSON.parse(process.env.VOICE_E2E_GRANTS) : null;
+const LIVE_SETS = process.env.VOICE_E2E_GRANTS ? [JSON.parse(process.env.VOICE_E2E_GRANTS)].flat() : [];
+const LIVE = LIVE_SETS.length > 0;
 const ONLY = process.env.VOICE_E2E_ONLY;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -96,12 +99,12 @@ async function startDevServer() {
 }
 
 // ── one browser per scenario (the fake-microphone file is a launch flag) ────────
-async function runScenario(base, scenario) {
+async function runScenario(base, scenario, liveGrants) {
   const timeline = buildTimeline(scenario.audio, path.join(work, `${scenario.id}.wav`));
   const browser = await chromium.launch({
     headless: process.env.VOICE_E2E_HEADED !== '1',
     args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${timeline.file}`, '--autoplay-policy=no-user-gesture-required'],
-    ...(LIVE && process.env.HTTPS_PROXY ? { proxy: { server: process.env.HTTPS_PROXY } } : {}),
+    ...(LIVE && process.env.HTTPS_PROXY ? { proxy: { server: process.env.HTTPS_PROXY, bypass: 'localhost,127.0.0.1' } } : {}),
   });
   const vendorLog = [];
   const consoleLog = [];
@@ -113,7 +116,7 @@ async function runScenario(base, scenario) {
 
     const params = new URLSearchParams(scenario.query ?? {});
     if (LIVE) {
-      params.set('grants', Buffer.from(JSON.stringify(LIVE)).toString('base64'));
+      params.set('grants', Buffer.from(JSON.stringify(liveGrants)).toString('base64'));
     } else {
       const state = { fluxFails: scenario.fluxFails ?? 0, elevenPaymentRequired: !!scenario.elevenPaymentRequired };
       await installFlux(page, { utterances: timeline.utterances, log: vendorLog, fail: () => state.fluxFails-- > 0 });
@@ -170,7 +173,7 @@ async function runScenario(base, scenario) {
         });
       }, 40);
     });
-    await page.click('[data-testid="harness-start"]');
+    if (scenario.query?.autostart !== '1') await page.click('[data-testid="harness-start"]');
     let shot = 0;
     const shots = process.env.VOICE_E2E_SHOTS
       ? setInterval(() => void page.screenshot({ path: path.join(process.env.VOICE_E2E_SHOTS, `${scenario.id}-${String(shot++).padStart(2, '0')}.png`) }).catch(() => undefined), 2000)
@@ -231,9 +234,11 @@ const scenarios = [
     id: 'sync',
     title: LIVE ? 'LIVE: one spoken command, end to end' : 'Flux + ElevenLabs: one spoken command, end to end',
     audio: [{ silence: 2500 }, { say: 'short' }, { silence: 60_000 }],
+    // Like the app: the session starts on mount (React StrictMode mounts twice in dev).
+    query: { autostart: '1' },
     until: turnFinished(2),
     timeoutMs: 70_000,
-    checks: (run) => [...checkOrder(run, { live: !!LIVE }), ...checkCaptions(run, { alignment: !LIVE || run.probe.tts === 'elevenlabs' }), ...checkMetrics(run)],
+    checks: (run) => [...checkOrder(run, { live: LIVE }), ...checkCaptions(run, { alignment: run.probe.tts === 'elevenlabs', live: LIVE }), ...checkMetrics(run)],
   },
   {
     id: 'barge',
@@ -242,7 +247,7 @@ const scenarios = [
     brain: slowReadingBrain,
     until: turnFinished(3),
     timeoutMs: 80_000,
-    checks: (run) => checkBargeIn(run, { live: !!LIVE }),
+    checks: (run) => checkBargeIn(run, { live: LIVE }),
   },
   {
     id: 'tts-fallback',
@@ -271,14 +276,15 @@ const server = await startDevServer();
 const rows = [];
 let failed = 0;
 try {
-  for (const scenario of scenarios) {
-    if (ONLY && scenario.id !== ONLY) continue;
-    if (LIVE && scenario.mockOnly) continue;
+  let selected = scenarios.filter((s) => (!ONLY || s.id === ONLY) && !(LIVE && s.mockOnly));
+  // LIVE tokens are single-use: one scenario per set of grants (the last one may use the rest for reconnects).
+  if (LIVE) selected = selected.slice(0, LIVE_SETS.length);
+  for (const [index, scenario] of selected.entries()) {
     process.stdout.write(`\n▶ ${scenario.title}\n`);
     let run;
     let results;
     try {
-      run = await runScenario(server.url, scenario);
+      run = await runScenario(server.url, scenario, index === selected.length - 1 ? LIVE_SETS.slice(index) : [LIVE_SETS[index]]);
       results = [{ name: 'scenario ran to the end', pass: run.completed, detail: run.completed ? '' : `timed out; last state ${run.probe?.state}` }, ...scenario.checks(run)];
     } catch (e) {
       results = [{ name: 'scenario ran to the end', pass: false, detail: String(e && e.stack ? e.stack : e).split('\n').slice(0, 3).join(' | ') }];
