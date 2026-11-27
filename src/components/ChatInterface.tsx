@@ -437,6 +437,10 @@ export function ChatInterface({
       case 'assistant_text':
         if (last?.kind === 'assistant') v2UpsertAssistant(last.id, last.text, last.streaming);
         setIsLoading(false); break;
+      case 'speak':
+        // Canned lines / intros are the agent's words in text mode too; verbatim read-aloud (email/draft) is voice-only.
+        if ((event.kind === 'intro' || event.kind === 'canned') && last?.kind === 'assistant') v2UpsertAssistant(last.id, last.text, false);
+        setIsLoading(false); break;
       case 'draft':
         v2ShowDraft(event.draft); break;
       case 'draft_cleared':

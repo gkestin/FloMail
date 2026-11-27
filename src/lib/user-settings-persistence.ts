@@ -11,8 +11,12 @@ import {
 
 export type { VoiceSettings } from './voice-settings';
 
-/** Bumped when stored settings need a one-time migration. 2 = unified voiceSettings. */
-export const SETTINGS_VERSION = 2;
+/**
+ * Bumped when stored settings need a one-time migration.
+ * 2 = unified voiceSettings; 3 = voice v3 fields (providers, Deepgram voice,
+ * interrupt-by-voice, instant commands, timings) filled with their defaults.
+ */
+export const SETTINGS_VERSION = 3;
 
 export interface UserSettings {
   // AI Settings
@@ -26,9 +30,9 @@ export interface UserSettings {
 
   settingsVersion: number;
 
-  // v2 brain: one server-side agent for text + voice (beta). Off = v1 paths.
+  // v2 brain for TEXT chat (beta). Off = v1 text paths. Voice mode always uses the brain.
   agentV2?: boolean;
-  /** v2 voice turns: which Claude answers (fast Haiku by default; see lib/agent/models.ts VOICE_MODEL_CHOICES). */
+  /** Voice turns: which Claude answers (fast Haiku by default; see lib/agent/models.ts VOICE_MODEL_CHOICES). */
   voiceAgentModel?: string;
 
   // Metadata
@@ -85,6 +89,7 @@ function fromFirestore(data: DocumentData): UserSettings {
 /**
  * One-time migration of a stored settings doc to SETTINGS_VERSION.
  * v1 → v2: write `voiceSettings` derived from the legacy blobs and delete them.
+ * v2 → v3: `coerceVoiceSettings` adds the voice v3 fields with their defaults.
  * Idempotent; safe to call on every load.
  */
 export async function migrateStoredSettings(userId: string): Promise<void> {

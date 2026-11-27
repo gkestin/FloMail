@@ -3,7 +3,7 @@
 /**
  * Compact in-transcript cards for the brain's inbox-level intelligence events
  * (docs/UX-INTENT.md "Open app, no thread", "Waiting-on", "Batch"). Shared by
- * VoiceModeInterfaceV2 and the v2 text path in ChatInterface.
+ * voice mode (VoiceMode) and the v2 text path in ChatInterface.
  *
  *  - AgentBriefCard      ← `brief` event: counts + top needs-you rows
  *  - AgentWaitingOnCard  ← `waiting_on` event: who, subject, days, Nudge
