@@ -67,9 +67,10 @@ gcloud projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:$SA" 
 # ---------------------------------------------------------------- 4. rules + indexes
 bold "4. Firestore rules and indexes"
 FB="npx --yes firebase-tools@latest"
-if ! $FB login:list 2>/dev/null | grep -q '@'; then
-  warn "Firebase CLI not signed in — opening the login flow"
-  $FB login || die "firebase login failed"
+# A cached Firebase login can be stale (401 on deploy), so probe with a real call.
+if ! $FB projects:list --json >/dev/null 2>&1; then
+  warn "Firebase CLI not signed in (or token expired) — opening the login flow"
+  $FB login --reauth || die "firebase login failed"
 fi
 $FB deploy --only firestore:rules,firestore:indexes --project "$PROJECT" --non-interactive \
   && ok "rules + indexes deployed" || die "firebase deploy failed"
