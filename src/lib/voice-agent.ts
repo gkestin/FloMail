@@ -663,7 +663,7 @@ function buildAgentConfigV2(v2: AgentConfigV2Options, voiceId?: string, speed?: 
         },
       },
       tts: {
-        model_id: 'eleven_flash_v2_5',
+        model_id: 'eleven_flash_v2', // English agents must use turbo/flash v2 (ElevenLabs rejects v2_5 here)
         voice_id: voiceId || '21m00Tcm4TlvDq8ikWAM',
         stability: 0.5,
         similarity_boost: 0.8,
