@@ -1929,7 +1929,7 @@ export function FloMailApp() {
                           {/* Voice selection (ElevenLabs) — used by read-aloud (when Natural) and voice mode */}
                           <div className="space-y-2">
                             <label className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-                              Voice
+                              ElevenLabs voice
                             </label>
                             <div className="relative">
                               <select
@@ -2012,7 +2012,6 @@ export function FloMailApp() {
                               value={voiceSettings.deepgramVoice}
                               onChange={(v) => updateVoiceSettings({ deepgramVoice: v })}
                               options={DEEPGRAM_VOICES.map(v => ({ value: v.id, label: `${v.name} (${v.description})` }))}
-                              hint="The ElevenLabs voice is the one chosen above."
                             />
 
                             <VoiceToggle

@@ -93,6 +93,7 @@ export function VoiceMode({ thread, folder = 'inbox', navQueue, onPreviousEmail,
   const [draftBusy, setDraftBusy] = useState<'send' | 'save' | 'discard' | null>(null);
 
   const bottomRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
   const propsRef = useRef({ thread, folder, navQueue, onPreviousEmail, onNextEmail, onGoToInbox, onNavigateToThread, onAgentAction, voiceAgentModel });
   propsRef.current = { thread, folder, navQueue, onPreviousEmail, onNextEmail, onGoToInbox, onNavigateToThread, onAgentAction, voiceAgentModel };
   const prevThreadIdRef = useRef<string | undefined>(thread?.id);
@@ -230,6 +231,26 @@ export function VoiceMode({ thread, folder = 'inbox', navQueue, onPreviousEmail,
     bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [view.transcript.length, liveText, session.state]);
 
+  // Captions grow word by word without re-rendering this component: keep the newest words in view
+  // (unless the user scrolled up to read something).
+  const reveals = session.reveals;
+  useEffect(() => {
+    let frame = 0;
+    const follow = (): void => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        const box = scrollRef.current;
+        if (box && box.scrollHeight - box.scrollTop - box.clientHeight < 160) bottomRef.current?.scrollIntoView({ block: 'end' });
+      });
+    };
+    const unsubscribe = reveals.subscribe(follow);
+    return () => {
+      unsubscribe();
+      if (frame) cancelAnimationFrame(frame);
+    };
+  }, [reveals]);
+
   // The message being read aloud right now (highlighted in the header thread view).
   const readingMessageId = useMemo(() => {
     if (session.state !== 'speaking') return null;
@@ -247,7 +268,7 @@ export function VoiceMode({ thread, folder = 'inbox', navQueue, onPreviousEmail,
 
       <VoiceBanners error={session.error} onReconnect={session.start} incognito={isIncognito} onToggleIncognito={toggleIncognito} pendingSend={view.pendingSend} onUndoSend={() => void agent.runAction('undo_send')} />
 
-      <div className="flex-1 overflow-y-auto px-4 py-3 space-y-2.5">
+      <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-3 space-y-2.5">
         <div className="flex items-center justify-end gap-1 -mt-1 mb-1">
           <button onClick={toggleIncognito} className="flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] transition-colors" style={{ color: isIncognito ? 'rgb(139,92,246)' : 'var(--text-muted)', background: isIncognito ? 'rgba(139,92,246,0.15)' : 'transparent', opacity: isIncognito ? 1 : 0.6 }} title={isIncognito ? 'Incognito ON' : 'Enable incognito'}>
             <Ghost className="w-3 h-3" />
