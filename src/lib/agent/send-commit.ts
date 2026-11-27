@@ -17,7 +17,8 @@
  */
 import 'server-only';
 import { FieldValue } from 'firebase-admin/firestore';
-import { sendGmailDraft } from '@/lib/gmail';
+import { sendGmailDraft, verifySentSince } from '@/lib/gmail';
+import { adminAuth } from '@/lib/server/firebase-admin';
 import { getAccessTokenForUser } from '@/lib/server/google-tokens';
 import { appendEvent, deleteSessionFields, patchSessionDoc, replaceSessionFields, sessionRef } from './session';
 import type { EmailDraft } from '@/types';
@@ -31,6 +32,7 @@ export const RETRY_DELAY_MS = 15_000;
 
 export type CommitOutcome =
   | { status: 'sent'; pending: PendingSend }
+  /** drafts.send said the draft was gone AND a sent copy was verified in Gmail. */
   | { status: 'already_gone'; pending: PendingSend }
   | { status: 'none' }
   | { status: 'not_due'; commitAt: number }
@@ -46,12 +48,27 @@ export interface CommitOptions {
   /** Where to also deliver the UI events (events subcollection is always written). */
   emit?: (event: UIEvent) => void;
   now?: number;
+  /** The user's address (for sent-verification); looked up from Firebase Auth when omitted. */
+  userEmail?: string;
 }
 
 interface Claim {
   pending: PendingSend;
   ledger: LedgerEntry[];
   draft?: EmailDraft;
+  pendingContext: string[];
+}
+
+const emailCache = new Map<string, string>();
+
+async function userEmailFor(uid: string, opts: CommitOptions): Promise<string> {
+  if (opts.userEmail) return opts.userEmail;
+  const hit = emailCache.get(uid);
+  if (hit) return hit;
+  const record = await adminAuth().getUser(uid);
+  const email = record.email || '';
+  if (email) emailCache.set(uid, email);
+  return email;
 }
 
 type ClaimResult =
@@ -88,6 +105,7 @@ async function claimPendingSend(uid: string, sessionId: string, opts: CommitOpti
       pending: { ...pending, committing: true, committingAt: now },
       ledger: (snap.get('ledger') as LedgerEntry[] | undefined) || [],
       draft: snap.get('draft') as EmailDraft | undefined,
+      pendingContext: (snap.get('pendingContext') as string[] | undefined) || [],
     };
     return { kind: 'claimed', claim };
   });
@@ -138,12 +156,45 @@ async function scheduleRetry(uid: string, sessionId: string, claim: Claim, error
   return { status: 'retrying', pending, attempts, error };
 }
 
+/**
+ * Gmail no longer has the draft. That is only "sent" if the mail is provably
+ * out (a message from the user newer than the arming time in the thread / in
+ * Sent). Otherwise the send is abandoned with the draft restored and the
+ * agent told, so it never claims "Sent" on a 404.
+ */
+async function abandonNotFound(uid: string, sessionId: string, claim: Claim, opts: CommitOptions): Promise<CommitOutcome> {
+  const error = 'Gmail no longer has that draft and no sent copy was found';
+  await deleteSessionFields(uid, sessionId, ['pendingSend']);
+  const note = `The send to ${claim.pending.to.join(', ')} did NOT go through: Gmail no longer had the draft (${claim.pending.draftId}) and nothing matching was found in Sent. Tell the user plainly; the draft is back on screen to redo.`;
+  await replaceSessionFields(uid, sessionId, { pendingContext: [...claim.pendingContext, note].slice(-10) });
+  await publish(uid, sessionId, { type: 'send_cancelled', draftId: claim.pending.draftId }, opts);
+  if (claim.draft) await publish(uid, sessionId, { type: 'draft', draft: claim.draft }, opts);
+  await publish(uid, sessionId, { type: 'error', text: `Couldn't send to ${claim.pending.to.join(', ')} — Gmail no longer had the draft and it is not in Sent. Nothing went out; the draft is back.` }, opts);
+  return { status: 'failed', pending: claim.pending, error };
+}
+
+async function resolveNotFound(uid: string, sessionId: string, claim: Claim, accessToken: string, opts: CommitOptions, now: number): Promise<CommitOutcome> {
+  const { pending } = claim;
+  const verified = await verifySentSince({
+    accessToken,
+    threadId: pending.threadId,
+    userEmail: await userEmailFor(uid, opts),
+    sinceMs: pending.createdAt,
+    to: pending.to,
+    subject: pending.subject,
+  });
+  if (!verified) return abandonNotFound(uid, sessionId, claim, opts);
+  await markSent(uid, sessionId, claim, opts, now);
+  return { status: 'already_gone', pending };
+}
+
 async function sendClaimed(uid: string, sessionId: string, claim: Claim, opts: CommitOptions, now: number): Promise<CommitOutcome> {
   try {
     const accessToken = await getAccessTokenForUser(uid);
     const result = await sendGmailDraft(accessToken, claim.pending.draftId);
+    if (result.status === 'not_found') return await resolveNotFound(uid, sessionId, claim, accessToken, opts, now);
     await markSent(uid, sessionId, claim, opts, now);
-    return { status: result.status, pending: claim.pending };
+    return { status: 'sent', pending: claim.pending };
   } catch (e) {
     const error = e instanceof Error ? e.message : String(e);
     console.error('[agent/send-commit] attempt failed', uid, sessionId, error);

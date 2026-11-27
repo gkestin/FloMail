@@ -34,6 +34,7 @@ import {
   createGmailDraft,
   updateGmailDraft,
   deleteGmailDraft,
+  draftsSendRequest,
   listGmailDrafts,
   getDraftForThread,
   getAttachment,
@@ -228,14 +229,15 @@ export class GmailDriver implements MailDriver {
   }
 
   async sendDraft(draftId: string, _message?: OutgoingMessage): Promise<{ id: string }> {
-    // Use the drafts.send endpoint which sends and deletes the draft
-    const response = await fetch(`${GMAIL_API_BASE}/drafts/${draftId}/send`, {
+    // drafts.send (POST /drafts/send { id }) sends and deletes the draft atomically
+    const req = draftsSendRequest(draftId);
+    const response = await fetch(req.url, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${this.accessToken}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({}),
+      body: req.body,
     });
 
     if (!response.ok) {

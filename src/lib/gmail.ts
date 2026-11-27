@@ -677,7 +677,8 @@ export async function sendEmail(accessToken: string, draft: EmailDraft): Promise
         return; // Draft is automatically deleted by Gmail
       }
 
-      // If draft not found (404), fall back to sending as new message
+      // If the draft is not found (404: already sent, deleted or a stale id), fall back to
+      // sending the content as a new message so the email is never lost.
       if (response.status === 404) {
         console.log('[sendEmail] Draft not found in Gmail, falling back to messages/send');
         // Continue to the regular send flow below
@@ -993,30 +994,97 @@ export async function deleteGmailDraft(accessToken: string, draftId: string): Pr
 }
 
 /**
+ * Gmail drafts.send is `POST users/me/drafts/send` with body `{ id }` (there is
+ * no `/drafts/{id}/send` resource — that path 404s for EVERY draft). Shared by
+ * every send path so the URL/body live in one place.
+ */
+export function draftsSendRequest(draftId: string): { url: string; body: string } {
+  return { url: `${GMAIL_API_BASE}/drafts/send`, body: JSON.stringify({ id: draftId }) };
+}
+
+/**
  * Send a saved Gmail draft by id (drafts.send atomically sends AND deletes it).
  * Server-safe: calls the Gmail API directly (no relative /api proxy).
- * A 404 means the draft is already gone (sent/deleted) and is reported, not thrown,
- * so a duplicate commit (client + cron sweeper) stays idempotent.
+ * A 404 means Gmail has no draft with that id (already sent — or deleted, or a
+ * stale id). It is reported, not thrown, and callers MUST verify with
+ * verifySentSince before treating it as sent.
  */
 export async function sendGmailDraft(
   accessToken: string,
   draftId: string
-): Promise<{ status: 'sent' | 'already_gone'; messageId?: string; threadId?: string }> {
-  const response = await fetch(`${GMAIL_API_BASE}/drafts/${draftId}/send`, {
+): Promise<{ status: 'sent' | 'not_found'; messageId?: string; threadId?: string }> {
+  const req = draftsSendRequest(draftId);
+  const response = await fetch(req.url, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${accessToken}`,
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({}),
+    body: req.body,
   });
-  if (response.status === 404) return { status: 'already_gone' };
+  if (response.status === 404) return { status: 'not_found' };
   if (!response.ok) {
     const text = await response.text();
     throw new Error(`Failed to send draft (${response.status}): ${text.slice(0, 200)}`);
   }
   const data = (await response.json().catch(() => ({}))) as { id?: string; threadId?: string };
   return { status: 'sent', messageId: data.id, threadId: data.threadId };
+}
+
+export interface VerifySentParams {
+  accessToken: string;
+  /** Thread the draft belonged to (replies/forwards); omitted for new emails. */
+  threadId?: string;
+  userEmail: string;
+  /** Only messages at/after this time count (the moment the send was armed). */
+  sinceMs: number;
+  /** Used to find a NEW email (no thread) in Sent. */
+  to?: string[];
+  subject?: string;
+}
+
+interface MetadataMessage {
+  id: string;
+  internalDate?: string;
+  labelIds?: string[];
+  payload?: { headers?: { name: string; value: string }[] };
+}
+
+function isFromUser(msg: MetadataMessage, userEmail: string): boolean {
+  if (msg.labelIds?.includes('SENT')) return true;
+  const from = msg.payload?.headers?.find((h) => h.name.toLowerCase() === 'from')?.value || '';
+  return from.toLowerCase().includes(userEmail.toLowerCase());
+}
+
+/** Clock slack: Gmail's internalDate vs our server clock. */
+const VERIFY_SLACK_MS = 2 * 60 * 1000;
+
+/**
+ * Independent proof that an email went out: a message from the user, newer
+ * than `sinceMs`, in the thread (or, for a new email, in Sent to those
+ * recipients with that subject). Used when drafts.send says the draft is gone.
+ */
+export async function verifySentSince(params: VerifySentParams): Promise<boolean> {
+  const { accessToken, userEmail } = params;
+  const since = params.sinceMs - VERIFY_SLACK_MS;
+  const headers = { Authorization: `Bearer ${accessToken}` };
+  if (params.threadId) {
+    const res = await fetch(
+      `${GMAIL_API_BASE}/threads/${encodeURIComponent(params.threadId)}?format=metadata&metadataHeaders=From&metadataHeaders=Date`,
+      { headers }
+    );
+    if (!res.ok) throw new Error(`threads.get failed (${res.status})`);
+    const data = (await res.json()) as { messages?: MetadataMessage[] };
+    return (data.messages || []).some((m) => isFromUser(m, userEmail) && Number(m.internalDate || 0) >= since);
+  }
+  const terms = ['in:sent', `after:${Math.floor(since / 1000)}`];
+  const firstTo = params.to?.[0];
+  if (firstTo) terms.push(`to:${firstTo}`);
+  if (params.subject?.trim()) terms.push(`subject:"${params.subject.replace(/"/g, '').slice(0, 80)}"`);
+  const list = await fetch(`${GMAIL_API_BASE}/messages?maxResults=5&q=${encodeURIComponent(terms.join(' '))}`, { headers });
+  if (!list.ok) throw new Error(`messages.list failed (${list.status})`);
+  const data = (await list.json()) as { messages?: { id: string }[] };
+  return (data.messages || []).length > 0;
 }
 
 /**

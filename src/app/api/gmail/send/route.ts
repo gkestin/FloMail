@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { draftsSendRequest } from '@/lib/gmail';
 import { requireUserFromHeaderOrBody, errorResponse, HttpError } from '@/lib/server/auth';
 
 const GMAIL_API_BASE = 'https://gmail.googleapis.com/gmail/v1/users/me';
@@ -41,14 +42,17 @@ export async function POST(request: NextRequest) {
     if (!accessToken) throw new HttpError(401, 'Missing accessToken');
 
     if (draftId) {
-      const resp = await fetch(`${GMAIL_API_BASE}/drafts/${encodeURIComponent(draftId)}/send`, {
+      // drafts.send = POST /drafts/send { id } (the /drafts/{id}/send path does not exist).
+      const req = draftsSendRequest(draftId);
+      const resp = await fetch(req.url, {
         method: 'POST',
         headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({}),
+        body: req.body,
       });
       if (resp.ok) return NextResponse.json({ success: true, via: 'draft' });
-      // Draft already gone (already sent) -> stay idempotent for duplicate beacons.
-      if (resp.status === 404) return NextResponse.json({ success: true, via: 'draft-already-gone' });
+      // Draft not found: already sent by an earlier commit (duplicate beacon) — or deleted.
+      // Without `raw` there is nothing else to send; report it as not-found, not as sent.
+      if (resp.status === 404 && !raw) return NextResponse.json({ success: false, via: 'draft-not-found', error: 'Draft not found' }, { status: 404 });
       if (!raw) {
         const t = await resp.text();
         return NextResponse.json(

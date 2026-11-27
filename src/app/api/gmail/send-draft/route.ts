@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { draftsSendRequest } from '@/lib/gmail';
 import { requireUser, errorResponse, HttpError } from '@/lib/server/auth';
 
 const GMAIL_API_BASE = 'https://gmail.googleapis.com/gmail/v1/users/me';
@@ -26,14 +27,15 @@ export async function POST(request: NextRequest) {
 
     console.log('[send-draft] Sending draft:', draftId);
 
-    // Call Gmail API server-side (no CORS issues)
-    const response = await fetch(`${GMAIL_API_BASE}/drafts/${encodeURIComponent(draftId)}/send`, {
+    // Call Gmail API server-side (no CORS issues). drafts.send = POST /drafts/send { id }.
+    const req = draftsSendRequest(draftId);
+    const response = await fetch(req.url, {
       method: 'POST',
       headers: {
         'Authorization': `Bearer ${accessToken}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({}),
+      body: req.body,
     });
 
     // Get response as text first to handle both JSON and HTML responses

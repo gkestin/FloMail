@@ -30,7 +30,7 @@ export async function POST(req: NextRequest): Promise<Response> {
     const body = await readJson(req);
     const user = await userFromHeaderOrBody(req, body);
     const sessionId = requireSessionId(body.sessionId);
-    const outcome = await commitPendingSend(user.uid, sessionId, { force: true });
+    const outcome = await commitPendingSend(user.uid, sessionId, { force: true, userEmail: user.email });
     return Response.json(outcome);
   } catch (e) {
     return errorResponse(e);
