@@ -313,9 +313,16 @@ export async function run({ test, load, assert }) {
     const s = rig();
     s.queue.setSilent(true);
     s.queue.beginTurn();
-    s.queue.pushDelta('a1', 'No voice available.');
-    assert.equal(s.queue.revealed('a1').chars, 'No voice available.'.length);
+    s.queue.pushDelta('a1', 'No voice available. ');
+    s.queue.pushFinal('a1', 'No voice available. Shown as text.');
+    s.queue.endTurn();
+    assert.deepEqual(s.queue.revealed('a1'), { chars: 'No voice available. Shown as text.'.length, status: 'done' });
     assert.equal(s.queue.pending, false);
+    // The voice comes back (Resume): what was shown as text is not spoken after the fact, and stays shown.
+    s.queue.setSilent(false);
+    s.queue.tick();
+    assert.deepEqual(s.tts.spoken(), []);
+    assert.deepEqual(s.queue.revealed('a1'), { chars: 'No voice available. Shown as text.'.length, status: 'done' });
   });
 
   await test('voice that never produces audio: after 4 s the reply is shown as text and the stall is reported', () => {

@@ -22,7 +22,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildTimeline } from './e2e-audio.mjs';
 import { MOCK_URLS, installAura, installElevenLabsTts, installFlux, installScribe } from './e2e-mocks.mjs';
-import { checkBargeIn, checkCaptions, checkFallback, checkMetrics, checkOrder } from './e2e-checks.mjs';
+import { checkBargeIn, checkCaptions, checkControls, checkFallback, checkMetrics, checkOrder } from './e2e-checks.mjs';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
@@ -179,11 +179,13 @@ async function runScenario(base, scenario, liveGrants) {
       ? setInterval(() => void page.screenshot({ path: path.join(process.env.VOICE_E2E_SHOTS, `${scenario.id}-${String(shot++).padStart(2, '0')}.png`) }).catch(() => undefined), 2000)
       : null;
 
+    const marks = {};
+    if (scenario.drive) await scenario.drive(page, { waitFor: (predicate, ms = 20_000) => waitFor(page, predicate, ms), mark: async (name) => (marks[name] = await page.evaluate(() => performance.now())), sleep });
     const done = await waitFor(page, scenario.until, scenario.timeoutMs ?? 45_000);
     await sleep(scenario.settleMs ?? 400);
     if (shots) clearInterval(shots);
     const data = await page.evaluate(() => ({ trace: window.__voiceTrace, dom: window.__domLog, probe: window.__voiceProbe(), timings: document.querySelector('[data-testid="voice-timings"]')?.textContent ?? null }));
-    return { ...data, vendorLog, consoleLog, timeline, completed: done };
+    return { ...data, vendorLog, consoleLog, timeline, marks, completed: done };
   } finally {
     await browser.close();
   }
@@ -250,6 +252,16 @@ const scenarios = [
     checks: (run) => checkBargeIn(run, { live: LIVE }),
   },
   {
+    id: 'controls',
+    mockOnly: true,
+    title: 'Controls: typed turn, tap to interrupt, Pause (zero cost), typed turn while paused, Resume',
+    audio: [{ silence: 120_000 }],
+    drive: driveControls,
+    until: `(trace) => trace.filter((e) => e.type === 'ready').length >= 2`,
+    timeoutMs: 20_000,
+    checks: (run) => checkControls(run),
+  },
+  {
     id: 'tts-fallback',
     mockOnly: true,
     title: 'ElevenLabs answers payment_required → Deepgram Aura, with a notice',
@@ -270,6 +282,36 @@ const scenarios = [
     checks: (run) => [...checkFallback(run, { kind: 'stt', from: 'deepgram-flux', to: 'elevenlabs-scribe', notice: /Deepgram Flux isn't available.*ElevenLabs Scribe/ }), ...checkOrder(run, {})],
   },
 ];
+
+/** Keyboard, tap-to-interrupt, Pause, a typed turn while paused, Resume — the controls, with no speech at all. */
+async function driveControls(page, { waitFor, mark, sleep }) {
+  const lastState = (s) => `(trace) => trace.filter((e) => e.type === 'state').at(-1)?.state === '${s}'`;
+  const type = async (text) => {
+    if (!(await page.locator('[data-testid="voice-input"]').count())) await page.click('[data-testid="voice-keyboard"]');
+    await page.fill('[data-testid="voice-input"]', text);
+    await page.keyboard.press('Enter');
+  };
+  await waitFor(`(trace) => trace.some((e) => e.type === 'turn_end') && trace.filter((e) => e.type === 'state').at(-1)?.state === 'listening'`);
+  await type('Summarize this one');
+  await waitFor(lastState('speaking'));
+  await sleep(1500);
+  await mark('tap');
+  await page.click('[data-testid="voice-mic"]'); // tap while speaking = interrupt
+  await waitFor(lastState('listening'));
+  await sleep(600);
+  await mark('pause');
+  await page.click('[data-testid="voice-pause"]');
+  await waitFor(lastState('paused'));
+  await sleep(700);
+  await mark('typedWhilePaused');
+  await type('And the next one');
+  await waitFor(`(trace) => trace.filter((e) => e.type === 'turn_end').length >= 3`);
+  await sleep(500);
+  await mark('resume');
+  await page.click('[data-testid="voice-mic"]'); // tap while paused = resume
+  await waitFor(lastState('listening'));
+  await mark('end');
+}
 
 // ── main ──────────────────────────────────────────────────────────────────────
 const server = await startDevServer();

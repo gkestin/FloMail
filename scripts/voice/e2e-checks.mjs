@@ -310,3 +310,31 @@ export function checkFallback(run, { kind, from, to, notice }) {
     check('the session keeps working on the fallback provider', spoke && trace.some((e) => e.type === 'final' && e.send), `audio after switch=${spoke}`),
   ];
 }
+
+// ── controls ──────────────────────────────────────────────────────────────────
+export function checkControls(run) {
+  const { trace, dom, marks, vendorLog, probe } = run;
+  const requests = of(trace, 'turn_request');
+  const typed = trace.filter((e) => e.type === 'final' && e.source === 'typed');
+  const out = [];
+  out.push(check('a typed turn goes through the same stream and is spoken', typed.length === 2 && requests[1]?.text === 'Summarize this one' && trace.some((e) => e.type === 'audio_started' && e.t > typed[0].t), `typed=${typed.length} request=${JSON.stringify(requests[1]?.text)}`));
+
+  const tap = trace.find((e) => e.type === 'barge_in' && e.reason === 'tap');
+  const stopped = tap ? trace.slice(trace.indexOf(tap)).find((e) => e.type === 'audio_stopped') : null;
+  const cut = dom.find((s) => s.t > (marks.tap ?? Infinity) && s.items.some((i) => i.interrupted));
+  out.push(check('tapping the mic while the agent speaks interrupts it (audio stops, caption cut)', !!tap && !!stopped && stopped.t - marks.tap <= 250 && !!cut && tap.cut === true, `tap→stop ${stopped && marks.tap ? Math.round(stopped.t - marks.tap) : '?'} ms cut=${!!cut}`));
+
+  const afterPause = dom.filter((s) => s.t > marks.pause + 400 && s.t < marks.resume);
+  const fluxClosed = vendorLog.filter((v) => v.vendor === 'flux' && v.event === 'connect').length === 2; // one before the pause, one after the resume
+  const audioWhilePaused = trace.filter((e) => e.type === 'tts_audio' && e.t > marks.pause && e.t < marks.resume).length;
+  out.push(check('Pause closes the mic and the sockets; the chip says so', afterPause.length > 5 && afterPause.every((s) => s.state === 'paused') && fluxClosed && audioWhilePaused === 0, `paused samples=${afterPause.length} states=${[...new Set(afterPause.map((s) => s.state))]} fluxConnects=${vendorLog.filter((v) => v.vendor === 'flux' && v.event === 'connect').length} audio=${audioWhilePaused}`));
+
+  const beforeResume = dom.findLast((s) => s.t < marks.resume);
+  const reply = probe.transcript.filter((i) => i.kind === 'assistant').at(-1)?.text ?? '';
+  const shownWhilePaused = beforeResume ? beforeResume.items.filter((i) => i.kind === 'assistant').at(-1)?.text : '';
+  out.push(check('a typed turn while paused is answered as text (no audio, full caption at once)', requests[2]?.text === 'And the next one' && reply.length > 0 && shownWhilePaused === reply, `request=${JSON.stringify(requests[2]?.text)} shown=${JSON.stringify((shownWhilePaused || '').slice(0, 40))}`));
+
+  const opens = requests.filter((r) => r.event === 'open').length;
+  out.push(check('Resume reconnects and listens again, without a second greeting', of(trace, 'ready').length === 2 && opens === 1 && probe.state === 'listening', `ready=${of(trace, 'ready').length} opens=${opens} state=${probe.state}`));
+  return out;
+}

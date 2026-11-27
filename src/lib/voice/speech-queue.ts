@@ -198,7 +198,10 @@ export class SpeechQueue {
   /** No voice at all: captions appear immediately. */
   setSilent(on: boolean): void {
     this.silent = on;
-    if (on) this.onTtsLost();
+    if (on) {
+      this.onTtsLost();
+      this.pump();
+    }
   }
 
   // ── clock ──────────────────────────────────────────────────────────────────
@@ -345,7 +348,11 @@ export class SpeechQueue {
   }
 
   private pump(): void {
-    if (this.silent) return;
+    if (this.silent) {
+      // Shown as text: these sentences are finished, they must not be spoken when a voice comes back.
+      for (; this.next < this.order.length; this.next++) this.order[this.next].fed = true;
+      return;
+    }
     const tts = this.deps.tts();
     if (!tts || !tts.ready) return;
     while (this.next < this.order.length) {
