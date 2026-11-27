@@ -8,6 +8,7 @@ import { undoBatch } from '@/lib/intelligence/batch';
 import type { EmailThread } from '@/types';
 import type { AgentContext, AgentTool, JSONSchema, LastAction, ToolResult, UndoableActionKind } from '../types';
 import { describeThread, errorText, fail, isToolResult, ok, requireFocusThread } from './helpers';
+import { advanceAfterRemoval } from './focus';
 import { persistLastAction, recordAction } from './record';
 import { getSession } from '../session';
 import { undoSnooze, undoUnsnooze } from './snooze';
@@ -51,7 +52,16 @@ async function runSimple(ctx: AgentContext, key: keyof typeof SIMPLE_ACTIONS): P
     return fail(`Could not ${key.replace(/_/g, ' ')}: ${errorText(e)}. The email is ${action.stateIfFailed}.`);
   }
   await recordAction(ctx, { kind: action.kind, threadIds: [thread.id], label: `${action.verb} ${describeThread(thread)}` });
-  return ok(`${action.verb} ${describeThread(thread)}. Undoable for five seconds.`);
+  const { hint, moved } = leavesCurrentList(ctx, key) ? await advanceAfterRemoval(ctx, [thread.id]) : { hint: '', moved: false };
+  return ok(`${action.verb} ${describeThread(thread)}. Undoable for five seconds.${hint}`, moved && ctx.mode === 'text');
+}
+
+/** Archive/snooze take the thread out of the inbox list; move_to_inbox takes it out of an archive/all list. */
+function leavesCurrentList(ctx: AgentContext, key: keyof typeof SIMPLE_ACTIONS): boolean {
+  const folder = ctx.session.focus.folder;
+  if (key === 'archive') return folder === 'inbox';
+  if (key === 'move_to_inbox') return folder === 'archive';
+  return false;
 }
 
 const INVERSE: Record<Exclude<UndoableActionKind, 'snooze' | 'unsnooze' | 'batch'>, (token: string, threadId: string) => Promise<void>> = {

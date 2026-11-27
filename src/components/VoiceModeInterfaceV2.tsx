@@ -12,6 +12,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { AlertCircle, ArrowRight, ChevronDown, Ghost, Keyboard, Loader2, Pause, Play, RotateCcw, Send, X } from 'lucide-react';
 import { useConversation } from '@elevenlabs/react';
+import type { TentativeUserTranscript } from '@elevenlabs/types';
 import { AgentBatchPreview, AgentBriefCard, AgentWaitingOnCard } from './AgentIntelCards';
 import { DraftCard } from './DraftCard';
 import { ProfessionalEmailRenderer } from './ProfessionalEmailRenderer';
@@ -52,6 +53,8 @@ export interface VoiceModeInterfaceV2Props {
   onAgentAction?: (action: { action: string; threadIds: string[]; label: string }) => void;
   onExitVoiceMode: () => void;
   voiceModeSettings?: { voiceId?: string; speed?: number; stability?: number };
+  /** Claude model for spoken turns (Settings → Voice agent model); the server validates it. */
+  voiceAgentModel?: string;
 }
 
 type VoiceStatus = 'disconnected' | 'connecting' | 'listening' | 'speaking' | 'processing' | 'paused' | 'thinking';
@@ -86,6 +89,11 @@ function threadHeadline(thread: EmailThread | undefined): string {
 const LAST_SEQ_KEY = 'flomail_v2_voice_lastseq';
 /** Extra time the client commit waits once the user starts talking inside the undo window. */
 const SPEECH_UNDO_GRACE_MS = 3_000;
+
+/** False for "...", lone punctuation and other wordless ASR output. */
+function hasWords(text: string): boolean {
+  return /[\p{L}\p{N}]/u.test(text);
+}
 
 /** Where the event subscription should start: after the last event this tab saw, else "now" with clock-skew slack. */
 function initialSinceSeq(sessionId: string): number {
@@ -217,6 +225,7 @@ export function VoiceModeInterfaceV2({
   onAgentAction,
   onExitVoiceMode,
   voiceModeSettings,
+  voiceAgentModel,
 }: VoiceModeInterfaceV2Props) {
   const { user } = useAuth();
   const sessionIdRef = useRef<string>(voiceSessionId());
@@ -236,8 +245,8 @@ export function VoiceModeInterfaceV2({
 
   const soundsRef = useRef<VoiceSoundEffects>(new VoiceSoundEffects());
   const messagesEndRef = useRef<HTMLDivElement>(null);
-  const propsRef = useRef({ thread, folder, navQueue, onPreviousEmail, onNextEmail, onGoToInbox, onNavigateToThread, onAgentAction });
-  propsRef.current = { thread, folder, navQueue, onPreviousEmail, onNextEmail, onGoToInbox, onNavigateToThread, onAgentAction };
+  const propsRef = useRef({ thread, folder, navQueue, onPreviousEmail, onNextEmail, onGoToInbox, onNavigateToThread, onAgentAction, voiceAgentModel });
+  propsRef.current = { thread, folder, navQueue, onPreviousEmail, onNextEmail, onGoToInbox, onNavigateToThread, onAgentAction, voiceAgentModel };
   const visitedThreadsRef = useRef<Set<string>>(new Set());
   const lastActionLabelRef = useRef<{ label: string; at: number } | null>(null);
   const prevThreadIdRef = useRef<string | undefined>(thread?.id);
@@ -250,12 +259,20 @@ export function VoiceModeInterfaceV2({
     return { folder: p.folder, threadId: p.thread?.id, queue, index: p.thread?.id ? queue.indexOf(p.thread.id) : -1, queueSource: 'folder' as const };
   }, []);
 
+  // Thread ids the SERVER told us to open: when the matching thread prop arrives we must not
+  // PATCH the focus back (the server already has it) — that echo rewrote the queue from the
+  // client list and kept re-opening archived mail. Only user-initiated navigation patches.
+  const serverNavigatedRef = useRef<Set<string>>(new Set());
+
   const onNavigate = useCallback((target: NavigateTarget) => {
     const p = propsRef.current;
     if (target.kind === 'next') p.onNextEmail?.();
     else if (target.kind === 'previous') p.onPreviousEmail?.();
-    else if (target.kind === 'inbox') p.onGoToInbox?.();
-    else if (target.kind === 'thread') {
+    else if (target.kind === 'inbox') {
+      serverNavigatedRef.current.add('');
+      p.onGoToInbox?.();
+    } else if (target.kind === 'thread') {
+      serverNavigatedRef.current.add(target.threadId);
       if (p.onNavigateToThread) p.onNavigateToThread(target.threadId);
       else if (p.thread?.id !== target.threadId) p.onNextEmail?.();
     }
@@ -337,6 +354,9 @@ export function VoiceModeInterfaceV2({
     onMessage: ({ message, role }) => {
       const text = typeof message === 'string' ? message.trim() : '';
       if (!text) return;
+      // ASR sometimes delivers "..." for a spoken sentence; the server answers "didn't catch that",
+      // but it is not something the user said — keep it out of the transcript and the undo clock.
+      if (role === 'user' && !hasWords(text)) return;
       if (role === 'user') {
         setTentativeTranscript('');
         setIsThinking(true);
@@ -352,15 +372,17 @@ export function VoiceModeInterfaceV2({
       if (mode === 'speaking') setIsThinking(false);
     },
     onInterruption: () => agentRef.current.extendCommit(SPEECH_UNDO_GRACE_MS),
+    // Verified against @elevenlabs/client (BaseConversation.onMessage): the SDK has no dedicated
+    // callback for `tentative_user_transcript`; unhandled socket events fall through to `onDebug`
+    // with the raw event, typed as TentativeUserTranscript in @elevenlabs/types. The agent's
+    // client_events list includes it (buildAgentConfigV2).
     onDebug: (event: unknown) => {
-      const e = event as { type?: string; tentative_user_transcription_event?: { user_transcript?: string } };
-      if (e?.type === 'tentative_user_transcript') {
-        const t = e.tentative_user_transcription_event?.user_transcript;
-        if (t?.trim()) {
-          setTentativeTranscript(t.trim());
-          agentRef.current.extendCommit(SPEECH_UNDO_GRACE_MS);
-        }
-      }
+      const e = event as Partial<TentativeUserTranscript> | null;
+      if (e?.type !== 'tentative_user_transcript') return;
+      const t = e.tentative_user_transcription_event?.user_transcript?.trim();
+      if (!t || !hasWords(t)) return;
+      setTentativeTranscript(t);
+      agentRef.current.extendCommit(SPEECH_UNDO_GRACE_MS);
     },
   });
   const conversationRef = useRef(conversation);
@@ -392,7 +414,7 @@ export function VoiceModeInterfaceV2({
           // Voice + speed are baked into the agent config (the server caches one
           // agent per voice/speed); the greeting travels as a dynamic variable.
           dynamicVariables: { uid: user.uid, sessionId, tz, first_message: firstMessage ?? greeting() },
-          customLlmExtraBody: { uid: user.uid, sessionId, tz, sessionToken: data.sessionToken },
+          customLlmExtraBody: { uid: user.uid, sessionId, tz, sessionToken: data.sessionToken, modelId: propsRef.current.voiceAgentModel },
         });
         if (propsRef.current.thread) visitedThreadsRef.current.add(propsRef.current.thread.id);
       } catch (e) {
@@ -449,7 +471,10 @@ export function VoiceModeInterfaceV2({
     };
   }, []);
 
-  // ── Thread change: patch focus + inject a context note (no session restart) ──
+  // ── Thread change (no session restart) ──
+  // User-initiated (Prev/Next buttons, tapping a thread): PATCH the focus and inject a
+  // "Now viewing" note so the brain follows. Server-initiated (a `navigate` event we just
+  // applied): the server already moved its focus — only the transcript divider is added.
   useEffect(() => {
     const id = thread?.id;
     if (id === prevThreadIdRef.current) return;
@@ -457,6 +482,12 @@ export function VoiceModeInterfaceV2({
     const label = thread ? `Now viewing: ${threadHeadline(thread)}` : 'Now viewing: the inbox';
     agentRef.current.addItem({ kind: 'context', text: label });
     setEmailPreviewExpanded(false);
+    if (id) visitedThreadsRef.current.add(id);
+    const echoKey = id ?? '';
+    if (serverNavigatedRef.current.has(echoKey)) {
+      serverNavigatedRef.current.delete(echoKey);
+      return;
+    }
     patchSession({ sessionId, focus: focusOf() })
       .then(() => agentRef.current.runAction('inject_context', { text: label, draft: draftRef.current }))
       .catch((e) => console.warn('[VoiceV2] thread change sync failed', e));
@@ -467,7 +498,6 @@ export function VoiceModeInterfaceV2({
         /* ignore */
       }
     }
-    if (id) visitedThreadsRef.current.add(id);
   }, [thread, sessionId, focusOf]);
 
   // ── Keyboard turn: through ElevenLabs when connected (it speaks the reply), else SSE + read-aloud ──

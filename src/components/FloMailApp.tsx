@@ -9,7 +9,7 @@ import { ReconnectBanner } from './ReconnectBanner';
 import { InboxList, MailFolder } from './InboxList';
 import { ChatInterface } from './ChatInterface';
 import { EmailThread, EmailDraft, AIProvider, AIDraftingPreferences, DraftTone, DraftLength, SignOffStyle } from '@/types';
-import { Loader2, LogOut, User, ArrowLeft, ChevronLeft, ChevronRight, Archive, Search, X, Clock, ChevronDown, Pencil, Edit3, Volume2, AudioLines, Bot, Sparkles } from 'lucide-react';
+import { Loader2, LogOut, User, ArrowLeft, ChevronLeft, ChevronRight, Archive, Search, X, Clock, ChevronDown, Pencil, Edit3, Volume2, AudioLines, Bot, Sparkles, Activity } from 'lucide-react';
 import { OPENAI_MODELS } from '@/lib/openai';
 import { CLAUDE_MODELS } from '@/lib/anthropic';
 import { sendEmail, archiveThread, getAttachment, createGmailDraft, updateGmailDraft, hasSnoozedLabel, fetchThread, fetchInbox, markAsRead } from '@/lib/gmail';
@@ -19,6 +19,7 @@ import { SnoozePicker } from './SnoozePicker';
 import { FloatingTTSMiniPlayer } from './TTSController';
 import { VoiceModeInterface } from './VoiceModeInterface';
 import { VoiceModeInterfaceV2 } from './VoiceModeInterfaceV2';
+import { AgentDiagnostics } from './AgentDiagnostics';
 import { hasVoiceHistory } from '@/lib/voice-chat-persistence';
 import { SnoozeOption } from '@/lib/snooze-persistence';
 import { getUserSettings, saveUserSettings, subscribeToUserSettings, migrateSettingsFromLocalStorage, migrateStoredSettings, VoiceSettings } from '@/lib/user-settings-persistence';
@@ -26,6 +27,7 @@ import { DEFAULT_VOICE_SETTINGS, writeVoiceSettings } from '@/lib/voice-settings
 import { ELEVENLABS_VOICES, SPEED_MIN, SPEED_MAX, voiceLabelFor } from '@/lib/voices';
 import { authedFetch } from '@/lib/api-client';
 import { useThreadPreloader } from '@/hooks/useThreadPreloader';
+import { VOICE_DEFAULT_MODEL_ID, VOICE_MODEL_CHOICES } from '@/lib/agent/models';
 // ── v2 intelligence (Brief card, new-mail toast, style profile) ──────────────
 import { InboxBriefSlot } from './InboxBriefSlot';
 import { NewMailToast } from './NewMailToast';
@@ -167,6 +169,8 @@ export function FloMailApp() {
 
   // v2 brain (one server-side agent for text + voice) — beta, persisted in user settings
   const [agentV2, setAgentV2] = useState(false);
+  const [voiceAgentModel, setVoiceAgentModel] = useState<string>(VOICE_DEFAULT_MODEL_ID);
+  const [showAgentActivity, setShowAgentActivity] = useState(false);
 
   // Settings have been moved up to avoid "used before declaration" error
 
@@ -190,6 +194,7 @@ export function FloMailApp() {
         // Sync to localStorage so TTSController reads the correct speed/voice on first play
         writeVoiceSettings(settings.voiceSettings);
         setAgentV2(!!settings.agentV2);
+        setVoiceAgentModel(settings.voiceAgentModel || VOICE_DEFAULT_MODEL_ID);
         setSettingsLoaded(true);
 
         // Subscribe to real-time updates
@@ -201,6 +206,7 @@ export function FloMailApp() {
           // Keep localStorage in sync for TTSController
           writeVoiceSettings(updatedSettings.voiceSettings);
           setAgentV2(!!updatedSettings.agentV2);
+          setVoiceAgentModel(updatedSettings.voiceAgentModel || VOICE_DEFAULT_MODEL_ID);
         });
       });
     });
@@ -250,6 +256,14 @@ export function FloMailApp() {
       // Also update localStorage for backward compatibility
       localStorage.setItem('flomail-drafting-preferences', JSON.stringify(updated));
       return updated;
+    });
+  }, [user?.uid]);
+
+  const updateVoiceAgentModel = useCallback((modelId: string) => {
+    setVoiceAgentModel(modelId);
+    if (!user?.uid) return;
+    saveUserSettings(user.uid, { voiceAgentModel: modelId }).catch(error => {
+      console.error('Failed to save voice agent model:', error);
     });
   }, [user?.uid]);
 
@@ -710,10 +724,11 @@ export function FloMailApp() {
     }
   }, [allThreads, currentMailFolder, getAccessToken, handleSelectThread]);
 
-  // v2: the server already executed an action (archive / snooze / move / undo); keep lists and
-  // navigation in sync. Removal from the inbox auto-advances like v1's handleArchive.
+  // v2: the server already executed an action (archive / snooze / move / batch / undo). This
+  // only keeps the lists and caches in sync. It NEVER navigates: the server owns the focus
+  // queue and auto-advances through `navigate` events (one owner, no double-stepping).
   const handleAgentAction = useCallback((action: { action: string; threadIds: string[]; label: string }) => {
-    const removes = action.action === 'archive' || action.action === 'snooze';
+    const removes = action.action === 'archive' || action.action === 'snooze' || action.action === 'batch' || action.action === 'unsubscribe';
     if (action.action === 'undo') {
       emailCache.invalidateFolder('inbox');
       emailCache.invalidateFolder('snoozed');
@@ -723,35 +738,23 @@ export function FloMailApp() {
     emailCache.invalidateFolder('inbox');
     emailCache.invalidateFolder('all');
     if (action.action === 'snooze' || action.action === 'unsnooze') emailCache.invalidateFolder('snoozed');
-    if (!removes) {
+    if (!removes || action.threadIds.length === 0) {
       if (action.action === 'move_to_inbox' || action.action === 'unsnooze') triggerRefresh();
       return;
     }
     const ids = new Set(action.threadIds);
     const navThreads = folderThreadsRef.current.length > 0 ? folderThreadsRef.current : allThreads;
     const current = selectedThreadRef.current;
-    const currentIndex = current ? navThreads.findIndex(t => t.id === current.id) : -1;
     const remaining = navThreads.filter(t => !ids.has(t.id));
+    // Keep the ref current synchronously so a `navigate` event in the same tick sees the trimmed list.
+    folderThreadsRef.current = remaining;
     setAllThreads(prev => prev.filter(t => !ids.has(t.id)));
     setFolderThreads(remaining);
-    if (!current || !ids.has(current.id)) return;
-    if (remaining.length === 0) {
-      setSelectedThread(null);
-      setCurrentDraft(null);
-      setCurrentView('inbox');
-      return;
+    if (current) {
+      const idx = remaining.findIndex(t => t.id === current.id);
+      if (idx !== -1) currentThreadIndexRef.current = idx;
     }
-    const next = remaining[currentIndex] || remaining[currentIndex - 1] || remaining[0];
-    currentThreadIndexRef.current = remaining.findIndex(t => t.id === next.id);
-    setCurrentDraft(null);
-    const cached = getCachedThread(next.id);
-    setSelectedThread(cached || next);
-    if (!cached) {
-      getAccessToken().then(token => (token ? fetchThread(token, next.id) : null)).then(full => {
-        if (full && selectedThreadRef.current?.id === full.id) setSelectedThread(full);
-      }).catch(e => console.error('Failed to fetch next thread after agent action:', e));
-    }
-  }, [allThreads, getAccessToken, getCachedThread, triggerRefresh]);
+  }, [allThreads, triggerRefresh]);
 
   // Check if the current thread has voice conversation history
   useEffect(() => {
@@ -1961,6 +1964,29 @@ export function FloMailApp() {
                           <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
                             One voice for read-aloud and voice mode. Voice mode speaks between 0.7x and 1.2x and picks up changes on the next session.
                           </p>
+
+                          {/* v2 voice brain model: the caller hears time-to-first-token, so the fast model is the default */}
+                          {agentV2 && (
+                            <div className="space-y-2">
+                              <label className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>Voice agent model (v2)</label>
+                              <div className="relative">
+                                <select
+                                  value={voiceAgentModel}
+                                  onChange={(e) => updateVoiceAgentModel(e.target.value)}
+                                  className="w-full px-3 py-2 rounded-lg text-sm appearance-none cursor-pointer focus:outline-none"
+                                  style={{ background: 'var(--bg-interactive)', border: '1px solid var(--border-subtle)', color: 'var(--text-primary)' }}
+                                >
+                                  {VOICE_MODEL_CHOICES.map((m) => (
+                                    <option key={m.id} value={m.id}>{m.label}</option>
+                                  ))}
+                                </select>
+                                <ChevronDown className="absolute right-2 top-1/2 -translate-y-1/2 w-4 h-4 pointer-events-none" style={{ color: 'var(--text-muted)' }} />
+                              </div>
+                              <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                                Applies to spoken turns on the next voice session. Text chat keeps using the AI Model above.
+                              </p>
+                            </div>
+                          )}
                         </div>
                       </motion.div>
                     )}
@@ -1968,6 +1994,39 @@ export function FloMailApp() {
                 </div>
 
               </div>
+
+              {/* ── Agent activity (v2 receipts + errors) ─────────────── */}
+              {agentV2 && (
+                <div style={{ borderBottom: '1px solid var(--border-subtle)' }}>
+                  <button
+                    type="button"
+                    onClick={() => setShowAgentActivity(!showAgentActivity)}
+                    className="w-full flex items-center justify-between px-4 py-3 hover:bg-white/5 transition-colors"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <Activity className="w-4 h-4" style={{ color: 'rgb(251, 191, 36)' }} />
+                      <span className="text-xs font-medium uppercase tracking-wide" style={{ color: 'var(--text-secondary)' }}>Agent activity</span>
+                    </div>
+                    <ChevronDown
+                      className={`w-4 h-4 transition-transform ${showAgentActivity ? 'rotate-180' : ''}`}
+                      style={{ color: 'var(--text-muted)' }}
+                    />
+                  </button>
+                  <AnimatePresence>
+                    {showAgentActivity && (
+                      <motion.div
+                        initial={{ height: 0, opacity: 0 }}
+                        animate={{ height: 'auto', opacity: 1 }}
+                        exit={{ height: 0, opacity: 0 }}
+                        transition={{ duration: 0.2 }}
+                        className="overflow-hidden"
+                      >
+                        <AgentDiagnostics />
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+                </div>
+              )}
 
               {/* Agent v2 toggle (beta) */}
               <button
@@ -2288,6 +2347,7 @@ export function FloMailApp() {
               onAgentAction={handleAgentAction}
               onExitVoiceMode={() => setIsVoiceMode(false)}
               voiceModeSettings={voiceSettings}
+              voiceAgentModel={voiceAgentModel}
             />
           </div>
         )}

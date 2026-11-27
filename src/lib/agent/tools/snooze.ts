@@ -16,6 +16,7 @@ import { SNOOZE_OPTION_IDS, formatSnoozeTime, isSnoozeOptionId, resolveAgentSnoo
 import type { EmailThread } from '@/types';
 import type { AgentContext, AgentTool, LastAction, ToolResult } from '../types';
 import { describeThread, errorText, fail, isToolResult, ok, requireFocusThread, stringArg } from './helpers';
+import { advanceAfterRemoval } from './focus';
 import { recordAction } from './record';
 
 function safeTz(tz?: string): string | undefined {
@@ -98,7 +99,8 @@ async function snoozeEmail(ctx: AgentContext, args: Record<string, unknown>): Pr
     label: `Snoozed ${describeThread(thread)} until ${when}`,
     undoData: { snoozeUntil: until.getTime() },
   });
-  return ok(`Snoozed until ${when}. It will return to the inbox then. Undoable for five seconds.`);
+  const { hint, moved } = ctx.session.focus.folder === 'inbox' ? await advanceAfterRemoval(ctx, [thread.id]) : { hint: '', moved: false };
+  return ok(`Snoozed until ${when}. It will return to the inbox then. Undoable for five seconds.${hint}`, moved && ctx.mode === 'text');
 }
 
 async function unsnoozeEmail(ctx: AgentContext): Promise<ToolResult> {

@@ -6,6 +6,7 @@
  */
 import 'server-only';
 import { ACTION_UNDO_WINDOW_MS, type AgentContext, type AgentTool, type ToolResult } from '@/lib/agent/types';
+import { advanceAfterRemoval } from '@/lib/agent/tools/focus';
 import { persistLastAction } from '@/lib/agent/tools/record';
 import { SNOOZE_OPTION_IDS, type SnoozeOptionId as SnoozeOption } from '@/lib/snooze-options';
 import { BatchError, cancelBatch, executeBatch, getLatestPendingBatch, planBatch, type BatchAction, type BatchFilter } from './batch';
@@ -259,12 +260,18 @@ const confirmBatch: AgentTool<ConfirmArgs> = {
         );
       }
       ctx.log({ kind: 'batch', label: result.label });
+      // Threads that left the inbox leave the queue too; if the open one went, the focus advances.
+      const removesFromList = (result.action === 'archive' || result.action === 'snooze') && ctx.session.focus.folder === 'inbox';
+      const advance = removesFromList ? await advanceAfterRemoval(ctx, result.threadIds) : { hint: '', moved: false };
       const problems = [
         result.skipped.length ? `${result.skipped.length} skipped (no one-click unsubscribe)` : '',
         result.failed.length ? `${result.failed.length} failed (${result.failed.map((f) => f.reason).slice(0, 2).join('; ')})` : '',
       ].filter(Boolean);
       const spoken = `${result.label}.${result.undoData ? ' Say undo in the next five seconds if you change your mind.' : ''}${problems.length ? ` ${problems.join(', ')}.` : ''}`;
-      return { content: `${result.label}. ${problems.join('. ')}${result.undoData ? ' Undo is available for 5 s via undo_last_action.' : ''} Spoken: "${spoken}"` };
+      return {
+        content: `${result.label}. ${problems.join('. ')}${result.undoData ? ' Undo is available for 5 s via undo_last_action.' : ''}${advance.hint} Spoken: "${spoken}"`,
+        endTurn: advance.moved && ctx.mode === 'text',
+      };
     } catch (e) {
       if (e instanceof BatchError) return fail(ctx, e.message);
       return fail(ctx, `The batch failed: ${errMessage(e)}. Nothing else was changed.`);

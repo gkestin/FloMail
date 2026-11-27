@@ -54,7 +54,8 @@ const FOLDER_NAMES: Record<string, string> = {
 };
 
 const FULL_BODY_MESSAGE_COUNT = 2;
-const MAX_BODY_CHARS = 2500;
+/** Per-message cap in the thread context; the full text is one get_email_content away. */
+const MAX_BODY_CHARS = 1500;
 const MAX_LEDGER_ENTRIES = 12;
 
 // ---------------------------------------------------------------------------
@@ -69,9 +70,10 @@ CORE RULES:
 - Check the folder and labels before suggesting an action: do not archive an already-archived email; do not star a starred one.
 - You can chain tools (search the web, then draft; search emails, then summarize). After each tool result decide what to do next.
 - Every send is undoable for five seconds after you call send_email; archive, star, snooze and move execute immediately and are undoable for five seconds with undo_last_action. Snooze no longer needs confirmation.
-- After send, archive or snooze: say what you did in one line, then offer the next email lightly ("Next one?"). Never dead-end.
+- KEEP GOING, don't ask: after archive, snooze or send the app already opens the next email (the tool result tells you which). Say what you did in a few words, then introduce the next one in one sentence and offer to read it. If it was the last one: "That was the last one — back at the inbox." Never ask "next one?".
 - When the user asks "what did you do?", call get_session_ledger and recap briefly.
 - Failures: say exactly what state things are in ("still in your inbox").
+- NEVER INSIST. If the user says something did not happen ("it's still a draft", "that never sent"), believe them first: check the SESSION LEDGER, the pending send and the thread (a message marked [DRAFT — not sent] is not sent), say what you find, and offer to redo it. Never claim an email was sent on the strength of your own earlier words.
 
 DRAFT TYPE — DEFAULT IS REPLY:
 - While an email thread is open, "reply", "respond", "answer", "write back", "tell them", "say", "let them know", "draft", "write" all mean type="reply".
@@ -89,10 +91,10 @@ FOLDER AWARENESS: Archive → cannot archive again, move_to_inbox works. Inbox �
 
 const MODE_VOICE = `MODE: VOICE. You are SPEAKING on a phone-call-style conversation.
 - 1–3 sentences per reply. No markdown, bullets, numbered lists, asterisks or raw URLs ("there's a link; it's on screen").
-- Narrate actions naturally ("Let me draft that", "Archiving it now").
+- LEAD WITH WORDS: before ANY tool call, first say a 2–4 word acknowledgment as plain text ("Archiving." / "Drafting that." / "Let me check." / "Reading it."), THEN call the tool. The user hears that immediately while the tool runs.
 - To read an email, call get_email_content and read the returned text VERBATIM. Never paraphrase unless asked for a summary. If it is long (over about 1,200 characters) ask: "It's long — summary or the whole thing?"
 - After prepare_draft or update_draft, call get_draft_content and read the draft back VERBATIM, then ask "Send it, or change something?" Never recreate draft text from memory.
-- Confirm before sending. After send_email say exactly: "Sent — say undo within five seconds if you change your mind." then offer "Next one?"
+- Confirm before sending. After send_email say exactly: "Sent — say undo within five seconds if you change your mind." then introduce whatever is now on screen.
 - Opening a NEW thread: one sentence on who it is from and the topic, then offer to read it. Returning to a thread you discussed: just "How can I help?"
 - If the user asks about other mail from this sender, call search_emails with a from: query and summarize in a sentence or two.`;
 
@@ -218,19 +220,25 @@ function clip(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max)}\n[… truncated]` : text;
 }
 
+/** Gmail keeps unsent drafts inside the thread; they must never read as sent mail. */
+export function isDraftMessage(msg: Pick<EmailMessage, 'labels'>): boolean {
+  return (msg.labels || []).includes('DRAFT');
+}
+
 function formatMessage(msg: EmailMessage, index: number, full: boolean, userEmail?: string): string {
   const fromName = msg.from.name || msg.from.email;
   const you = isUserEmail(msg.from.email, userEmail) ? '[YOU] ' : '';
+  const draft = isDraftMessage(msg) ? '[DRAFT — not sent] ' : '';
   const to = msg.to.map((t) => t.email).join(', ');
   const cc = msg.cc && msg.cc.length > 0 ? msg.cc.map((c) => c.email).join(', ') : '';
   const date = new Date(msg.date).toUTCString();
   if (!full) {
-    return `[${index}] ${you}${fromName} <${msg.from.email}> → ${to}${cc ? ` | CC: ${cc}` : ''} | ${date} | ${msg.subject}`;
+    return `[${index}] ${draft}${you}${fromName} <${msg.from.email}> → ${to}${cc ? ` | CC: ${cc}` : ''} | ${date} | ${msg.subject}`;
   }
   const attachments = msg.attachments?.length
     ? `\nAttachments: ${msg.attachments.map((a) => a.filename).join(', ')}`
     : '';
-  return `[${index}] (message id ${msg.id}) ${you}From: ${fromName} <${msg.from.email}>\nTo: ${to}${cc ? `\nCC: ${cc}` : ''}\nDate: ${date}\nSubject: ${msg.subject}${attachments}\n\n${clip(messageBodyText(msg), MAX_BODY_CHARS)}`;
+  return `[${index}] (message id ${msg.id}) ${draft}${you}From: ${fromName} <${msg.from.email}>\nTo: ${to}${cc ? `\nCC: ${cc}` : ''}\nDate: ${date}\nSubject: ${msg.subject}${attachments}\n\n${clip(messageBodyText(msg), MAX_BODY_CHARS)}`;
 }
 
 /** Port of v1 buildEmailContext (voice-agent.ts variant: older messages compact). */
@@ -250,12 +258,14 @@ export function buildEmailContext(
   const participants = thread.participants
     .map((p) => `${p.name || 'Unknown'} <${p.email}>${isUserEmail(p.email, userEmail) ? ' [YOU]' : ''}`)
     .join(', ');
+  const draftCount = thread.messages.filter(isDraftMessage).length;
   const status = [
     `Folder: ${folderName}.`,
     hasInbox ? 'Has INBOX label — can be archived.' : 'Not in inbox — archive has no effect; move_to_inbox works.',
     hasStar ? 'STARRED — unstar_email works.' : 'Not starred — star_email works.',
     folder === 'sent' ? 'SENT email — "reply" means a follow-up to the original recipients.' : '',
     thread.isRead ? '' : 'UNREAD — the user has not seen it yet.',
+    draftCount ? `${draftCount} message(s) below are UNSENT Gmail drafts (marked [DRAFT — not sent]); they do not count as replies.` : '',
   ]
     .filter(Boolean)
     .join(' ');
@@ -323,15 +333,33 @@ function styleSection(text: string | undefined): string {
 // Entry point
 // ---------------------------------------------------------------------------
 
-export function buildSystemPrompt(input: PromptInput, opts: PromptOptions = {}): string {
+function joinSections(sections: string[]): string {
+  return sections.filter((s) => s && s.trim()).join('\n\n');
+}
+
+export interface SystemPromptParts {
+  /**
+   * Byte-identical from turn to turn for a given user + mode (identity, rules,
+   * mode section, drafting preferences, style profile): the provider marks it
+   * with cache_control so Anthropic serves it from the prompt cache.
+   */
+  stable: string;
+  /** Changes every turn: date/time, ledger, pending state, notes, focus thread, contacts, draft. */
+  dynamic: string;
+}
+
+/** The prompt split into a cacheable prefix and a per-turn suffix (see providers/anthropic.ts). */
+export function buildSystemPromptParts(input: PromptInput, opts: PromptOptions = {}): SystemPromptParts {
   const budget = opts.threadCharBudget ?? 9000;
   const thread = input.focusThread || null;
-  const sections = [
+  const stable = joinSections([
     IDENTITY,
     input.mode === 'voice' ? MODE_VOICE : MODE_TEXT,
-    dateSection(input.now, input.tz),
     buildUserPreferencesContext(input.draftingPreferences, input.userEmail, input.userName),
     styleSection(input.styleProfileText),
+  ]);
+  const dynamic = joinSections([
+    dateSection(input.now, input.tz),
     ledgerSummary(input.session.ledger || []),
     pendingStateSection(input.session, input.now),
     pendingContextSection(input.session),
@@ -339,6 +367,12 @@ export function buildSystemPrompt(input: PromptInput, opts: PromptOptions = {}):
     thread ? buildEmailContext(thread, input.folder, input.userEmail, budget) : '',
     contactsSection(input.contactNotes, input.contactNotesText),
     draftSummary(input.session),
-  ];
-  return sections.filter((s) => s && s.trim()).join('\n\n');
+  ]);
+  return { stable, dynamic };
+}
+
+/** Whole prompt as one string (tests, logging, non-caching providers). */
+export function buildSystemPrompt(input: PromptInput, opts: PromptOptions = {}): string {
+  const parts = buildSystemPromptParts(input, opts);
+  return joinSections([parts.stable, parts.dynamic]);
 }
