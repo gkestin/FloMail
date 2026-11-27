@@ -20,7 +20,16 @@ export const TTS_SAMPLE_RATE = 24_000;
 export interface VoiceTokenRequest {
   sessionId: string;
   want: Array<'stt' | 'tts'>;
-  prefer?: { stt?: SttProviderId | 'auto'; tts?: TtsProviderId | 'auto' };
+  prefer?: {
+    stt?: SttProviderId | 'auto';
+    tts?: TtsProviderId | 'auto';
+    /** Vendor voice/model id for TTS (e.g. 'aura-2-thalia-en' or an ElevenLabs voice id); server validates. */
+    ttsVoice?: string;
+    /** Speaking rate multiplier (1 = normal); applied vendor-side when supported, else client-side. */
+    ttsSpeed?: number;
+  };
+  /** Thread on screen (for STT keyterms) when the session focus may be stale. */
+  threadId?: string;
   /** Providers that just failed on this client; the server skips them. */
   exclude?: { stt?: SttProviderId[]; tts?: TtsProviderId[] };
 }
@@ -58,6 +67,8 @@ export type TtsGrant =
       url: string; // wss://api.deepgram.com/v1/speak
       model: string; // aura-2-…-en
       sampleRate: number;
+      /** Only set when the vendor applies it; otherwise the client adjusts playback. */
+      speed?: number;
     }
   | {
       provider: 'elevenlabs';
@@ -124,6 +135,10 @@ export interface VoiceTurnExtras {
   interrupted?: { spokenText: string };
   /** Metrics of the previous turn (the client only knows them after playback started). */
   client?: ClientTurnMetrics;
+  /** false disables the reflex layer for this turn (Settings → "Instant commands"). Default true. */
+  reflex?: boolean;
+  /** Client-generated id echoed back in `turn_metrics`. */
+  turnId?: string;
 }
 
 /** Non-utterance turns in voice mode. */
