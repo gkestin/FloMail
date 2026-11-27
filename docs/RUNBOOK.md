@@ -2,6 +2,10 @@
 
 Branch `v2-overhaul` contains the whole v2 build: forced speech-stack swap, authenticated API routes, server-side snooze wake, Capacitor iOS shell with system-browser OAuth, the single server-side agent brain (text + voice), and the inbox-intelligence layer. Everything type-checks and builds; **nothing has been run against live Gmail / Firestore / ElevenLabs yet**. This file is the ordered checklist for the first live run. Each step links to the detailed runbook.
 
+## Fast path: one script
+
+Steps 1–7 below (push, APIs, IAM, rules + indexes, deploy, Cloud Scheduler, verify) are automated in `./scripts/v2-bringup.sh`; add `--with-push` to also set up Gmail Pub/Sub (step 8). It needs `gcloud` installed and will open the Google / Firebase login flows if they are not signed in. The secrets in step 5 are already in `.env.local`.
+
 ## 0. On your Mac (5 min)
 
 ```bash
