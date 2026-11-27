@@ -29,6 +29,8 @@ export interface SpeechQueueDeps {
   speed?(): number;
   /** Dev trace: a sentence was handed to the TTS. */
   onFeed?(utteranceId: string, text: string): void;
+  /** Text was fed but no audio came back (or started playing) in time: the voice is not working. */
+  onStall?(utteranceId: string): void;
 }
 
 export interface InterruptResult {
@@ -44,6 +46,8 @@ export interface InterruptResult {
 export const LOOKAHEAD_CHARS = 180;
 /** Model text with no sentence end for this long is spoken anyway. */
 const TAIL_WATCHDOG_MS = 1500;
+/** Text fed, nothing heard: after this long the reply is shown as text and the provider is reported. */
+export const NO_AUDIO_TIMEOUT_MS = 4000;
 export const ECHO_WINDOW_MS = 6000;
 
 interface Segment {
@@ -208,6 +212,14 @@ export class SpeechQueue {
     }
     for (const [id, tl] of this.timelines) {
       const played = this.deps.playedMs(id);
+      if (!tl.failed && !tl.cancelled && tl.fedAt !== null && tl.receivedMs === 0 && played === 0 && now - tl.fedAt > NO_AUDIO_TIMEOUT_MS) {
+        // Normally the engine switches provider, which hands the unspoken text to the next voice (onTtsLost).
+        this.deps.onStall?.(id);
+        if (!tl.failed) {
+          tl.failed = true; // nobody took over: this utterance's captions show in full from now on
+          if (this.current === tl) this.current = null;
+        }
+      }
       const started = tl.cancelled ? tl.logged : tl.startedBy(played);
       if (started > tl.logged) {
         this.echoLog.push({ at: now, text: tl.speech.slice(tl.logged, started) });
@@ -357,6 +369,7 @@ export class SpeechQueue {
         tts.beginUtterance(this.current.id);
       }
       seg.timeline = this.current;
+      if (this.current.fedAt === null) this.current.fedAt = this.deps.now();
       seg.offset = this.current.feed(`${seg.speech} `);
       seg.fed = true;
       tts.speak(seg.speech);

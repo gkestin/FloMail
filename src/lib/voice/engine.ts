@@ -119,6 +119,10 @@ export class VoiceEngine {
       now,
       speed: () => this.opts.prefs().speed,
       onFeed: (utteranceId, text) => this.trace('tts_feed', { utteranceId, text }),
+      onStall: (utteranceId) => {
+        this.trace('tts_stall', { utteranceId });
+        this.links.ttsStalled();
+      },
     });
     this.turns = new TurnManager({ now, recentAgentWords: () => this.queue.recentWords() }, { profile: profileFor('deepgram-flux'), voiceInterrupt: opts.prefs().voiceInterrupt });
     this.runner = new TurnRunner({
@@ -590,6 +594,8 @@ export class VoiceEngine {
     this.focusTimer = null;
     const result = this.queue.interrupt();
     this.playback?.stop(result.cancelled);
+    // Paused mid-sentence: the next turn still tells the brain how far it got.
+    if (result.cut) this.pendingInterrupted = { spokenText: result.spokenText };
     this.reveals.apply(this.queue.collectReveals());
     this.runner.abort();
     this.links.close();

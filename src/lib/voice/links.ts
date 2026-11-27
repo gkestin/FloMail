@@ -80,7 +80,7 @@ export class ProviderLinks {
     const grants = await this.deps.broker.request(['stt', 'tts']);
     if (gen !== this.generation) return;
     this.report(grants.notes, grants.routeError);
-    await Promise.all([this.connectStt(grants.stt, gen), this.connectTts(grants.tts, gen)]);
+    await Promise.all([this.connectStt(grants.stt, gen), this.trackTts(this.connectTts(grants.tts, gen))]);
   }
 
   close(): void {
@@ -90,6 +90,12 @@ export class ProviderLinks {
     this.dropStt();
     this.dropTts();
     this.ttsConnecting = null;
+  }
+
+  /** Text went in, no audio came out: treat the voice as unavailable and move to the next one. */
+  ttsStalled(): void {
+    const provider = this.tts?.provider;
+    if (provider) void this.trackTts(this.failoverTts(provider, 'no audio'));
   }
 
   /** Only the voice settings changed: replace the TTS connection. */
@@ -121,10 +127,16 @@ export class ProviderLinks {
       this.dropTts();
       await this.connectTts(grant, gen);
     };
-    this.ttsConnecting = run().finally(() => {
-      this.ttsConnecting = null;
+    return this.trackTts(run());
+  }
+
+  /** One TTS (re)connect at a time: `ensureTts` joins whatever is already in flight. */
+  private trackTts(operation: Promise<void>): Promise<void> {
+    const tracked = operation.finally(() => {
+      if (this.ttsConnecting === tracked) this.ttsConnecting = null;
     });
-    return this.ttsConnecting;
+    this.ttsConnecting = tracked;
+    return tracked;
   }
 
   // ── STT ────────────────────────────────────────────────────────────────────
@@ -166,8 +178,8 @@ export class ProviderLinks {
       await this.failoverStt(grant.provider, reasonOf(e), gen);
       return;
     }
-    if (gen !== this.generation) {
-      adapter.close();
+    if (gen !== this.generation || this.stt) {
+      adapter.close(); // the session moved on, or another (re)connect won the race
       return;
     }
     this.stt = adapter;
@@ -249,7 +261,7 @@ export class ProviderLinks {
       }),
       adapter.on('error', (e) => {
         trace('tts_error', { provider: grant.provider, kind: e.kind, message: e.message });
-        if (this.tts === adapter && e.kind === 'unavailable') void this.failoverTts(grant.provider, reasonOf(e.message));
+        if (this.tts === adapter && e.kind === 'unavailable') void this.trackTts(this.failoverTts(grant.provider, reasonOf(e.message)));
       }),
       adapter.on('close', (e) => {
         if (this.tts !== adapter || e.expected) return;
@@ -259,7 +271,9 @@ export class ProviderLinks {
       }),
     ];
     // The adapter must be reachable before `connect` resolves: providers answer "payment required" on the open socket.
+    const previous = this.tts;
     this.tts = adapter;
+    previous?.close();
     try {
       await adapter.connect(grant);
     } catch (e) {

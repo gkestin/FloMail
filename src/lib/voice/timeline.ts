@@ -51,6 +51,8 @@ export class UtteranceTimeline {
   sealed = false;
   /** How many characters were already written to the echo log. */
   logged = 0;
+  /** When the first text of this utterance went to the provider (stall watchdog). */
+  fedAt: number | null = null;
   private cum: number[] = [0];
   private starts: number[] = [];
   private ends: number[] = [];

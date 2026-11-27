@@ -318,6 +318,25 @@ export async function run({ test, load, assert }) {
     assert.equal(s.queue.pending, false);
   });
 
+  await test('voice that never produces audio: after 4 s the reply is shown as text and the stall is reported', () => {
+    const tts = fakeTts({ hasAlignment: true });
+    const state = { now: 0, stalls: [] };
+    const queue = new SpeechQueue({ tts: () => tts, playedMs: () => 0, now: () => state.now, onStall: (id) => state.stalls.push(id) });
+    queue.beginTurn();
+    queue.pushSpeak('c1', 'Archived — Klarna promo.');
+    queue.endTurn();
+    state.now = 3900;
+    queue.tick();
+    assert.deepEqual(queue.revealed('c1'), { chars: 0, status: 'pending' });
+    state.now = 4100;
+    queue.tick();
+    assert.deepEqual(state.stalls, ['u1']);
+    assert.deepEqual(queue.revealed('c1'), { chars: 'Archived — Klarna promo.'.length, status: 'done' });
+    assert.equal(queue.pending, false);
+    queue.tick();
+    assert.deepEqual(state.stalls, ['u1']); // reported once
+  });
+
   await test('echo window: words the agent spoke in the last 6 s, by the playback clock', () => {
     const { queue, state, deliver, play } = rig();
     queue.beginTurn();
