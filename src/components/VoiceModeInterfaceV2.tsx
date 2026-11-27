@@ -389,12 +389,10 @@ export function VoiceModeInterfaceV2({
         await conversationRef.current.startSession({
           agentId: data.agentId,
           connectionType: 'webrtc',
-          dynamicVariables: { uid: user.uid, sessionId, tz },
+          // Voice + speed are baked into the agent config (the server caches one
+          // agent per voice/speed); the greeting travels as a dynamic variable.
+          dynamicVariables: { uid: user.uid, sessionId, tz, first_message: firstMessage ?? greeting() },
           customLlmExtraBody: { uid: user.uid, sessionId, tz, sessionToken: data.sessionToken },
-          overrides: {
-            agent: { firstMessage: firstMessage ?? greeting() },
-            tts: { voiceId: voiceModeSettings?.voiceId, speed: voiceModeSettings?.speed, stability: voiceModeSettings?.stability },
-          },
         });
         if (propsRef.current.thread) visitedThreadsRef.current.add(propsRef.current.thread.id);
       } catch (e) {

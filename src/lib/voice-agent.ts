@@ -646,7 +646,9 @@ function buildAgentConfigV2(v2: AgentConfigV2Options, voiceId?: string, speed?: 
     conversation_config: {
       agent: {
         name: 'FloMail v2',
-        first_message: 'How can I help?',
+        // Greeting is injected per session as a dynamic variable (no override
+        // permission needed; ElevenLabs rejected first_message overrides at connect).
+        first_message: '{{first_message}}',
         language: 'en',
         prompt: {
           prompt: V2_PROMPT_STUB,

@@ -19,6 +19,9 @@ const AGENT_CACHE_TTL = 24 * 60 * 60 * 1000; // 24 hours
 let cachedV2AgentId: string | null = null;
 let cachedV2Voice: string | null = null;
 let cachedV2Speed: number | null = null;
+let cachedV2Version: number | null = null;
+/** Bump when buildAgentConfigV2 changes so warm instances recreate the agent. */
+const V2_CONFIG_VERSION = 2;
 let v2AgentCreatedAt = 0;
 
 interface V2Env {
@@ -62,7 +65,8 @@ async function getAgentV2(user: { uid: string }, apiKey: string, body: { voiceId
   let agentId = process.env.ELEVENLABS_AGENT_ID_V2 || null;
   const voiceChanged = body.voiceId && cachedV2Voice && body.voiceId !== cachedV2Voice;
   const speedChanged = typeof body.speed === 'number' && cachedV2Speed !== null && body.speed !== cachedV2Speed;
-  if (!agentId && !body.forceNew && !voiceChanged && !speedChanged && cachedV2AgentId && Date.now() - v2AgentCreatedAt < AGENT_CACHE_TTL) {
+  const versionChanged = cachedV2Version !== null && cachedV2Version !== V2_CONFIG_VERSION;
+  if (!agentId && !body.forceNew && !voiceChanged && !speedChanged && !versionChanged && cachedV2AgentId && Date.now() - v2AgentCreatedAt < AGENT_CACHE_TTL) {
     agentId = cachedV2AgentId;
   }
   if (!agentId) {
@@ -70,6 +74,7 @@ async function getAgentV2(user: { uid: string }, apiKey: string, body: { voiceId
     cachedV2AgentId = agentId;
     cachedV2Voice = body.voiceId || null;
     cachedV2Speed = typeof body.speed === 'number' ? body.speed : null;
+    cachedV2Version = V2_CONFIG_VERSION;
     v2AgentCreatedAt = Date.now();
     console.log('[Voice] Created ElevenLabs v2 agent:', agentId);
   }

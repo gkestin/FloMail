@@ -15,6 +15,12 @@ export async function POST(req: NextRequest): Promise<Response> {
     const watch = await registerWatch(user.uid);
     return Response.json({ ok: true, expiration: watch.expiration, historyId: watch.historyId });
   } catch (e) {
+    // Push is optional: a missing/forbidden Pub/Sub topic is "not set up", not a server fault.
+    const msg = e instanceof Error ? e.message : String(e);
+    if (/topic|not configured|permission|forbidden|403|404/i.test(msg)) {
+      console.warn('[gmail-watch] push not set up:', msg.slice(0, 200));
+      return Response.json({ ok: false, error: 'push_not_configured' }, { status: 503 });
+    }
     return errorResponse(e);
   }
 }
