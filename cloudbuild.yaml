@@ -48,8 +48,11 @@ steps:
       - '1'
       - '--timeout'
       - '300'
+      # One warm instance: with 0 every idle gap meant a Next.js cold start on the
+      # next voice turn (the 10 s turns). ~$7/month idle; see docs/RUNBOOK.md.
       - '--min-instances'
-      - '0'
+      - '1'
+      - '--cpu-boost'
       - '--max-instances'
       - '10'
       - '--set-env-vars'

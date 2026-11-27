@@ -28,6 +28,8 @@ export interface UserSettings {
 
   // v2 brain: one server-side agent for text + voice (beta). Off = v1 paths.
   agentV2?: boolean;
+  /** v2 voice turns: which Claude answers (fast Haiku by default; see lib/agent/models.ts VOICE_MODEL_CHOICES). */
+  voiceAgentModel?: string;
 
   // Metadata
   lastUpdated: Date;

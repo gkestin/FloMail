@@ -63,6 +63,10 @@ Settings → **Agent v2** → on. Text/push-to-talk chat now runs through `/api/
 
 With `PUBLIC_BASE_URL` and `ELEVENLABS_CUSTOM_LLM_SECRET` set and deployed, the app creates the v2 ElevenLabs agent itself (custom LLM → `/api/agent/llm`, no client tools, signed session token). Exact config and what to check in the ElevenLabs dashboard: `docs/runbook/brain.md` §"ElevenLabs agent configuration". The dual-session hot-swap is gone; moving between emails patches the server session.
 
+- **Voice agent model** (Settings → Voice, visible with Agent v2 on): spoken turns default to **Claude Haiku 4.5** — the caller hears time-to-first-token, and Haiku answers in a fraction of Sonnet's time. Switch to Sonnet 5 / Opus 5 if you want deeper drafting at the cost of latency; applies on the next voice session. Text chat keeps using the AI Model setting.
+- **Latency budget**: the first live run measured 1.7–10 s to first token from our endpoint. Fixes shipped: Anthropic prompt caching (stable prefix + tools cached across turns), parallel session/token/thread loads, Haiku by default, a spoken 2–4 word acknowledgment before any tool runs, and Cloud Run **`--min-instances 1 --cpu-boost`** in `cloudbuild.yaml`. The warm instance costs roughly **$7/month** idle (1 vCPU / 512 MiB in us-central1); without it every idle gap was a Next.js cold start on the next turn (the 10 s turns). Set it back to 0 only if that cost matters more than voice latency.
+- **Agent activity** (Settings, with Agent v2 on): the last 5 sessions with their action ledger and pending-send status, plus the last 50 structured errors the server recorded (`users/{uid}/diagnostics/errors`). "Copy diagnostics" puts the JSON on the clipboard — paste it when reporting a bad turn. ElevenLabs' own "custom_llm generation failed" now always has a matching entry here.
+
 ## 8. Inbox intelligence (optional pieces)
 
 - The **Brief** card (needs you / FYI / noise, waiting-on) appears at the top of the inbox automatically; "Start triage" walks the priority queue.
@@ -79,7 +83,8 @@ Google issues 7-day refresh tokens while the OAuth app is in Testing status. v2 
 
 ## Known gaps / what to watch on first live run
 
-- Firestore transactions (undo-send claim), Gmail attachment round-trip through drafts, and the ElevenLabs custom-LLM path (`/chat/completions` suffix, `custom_llm_extra_body`) are implemented from docs, not exercised live.
+- Firestore transactions (undo-send claim), Gmail attachment round-trip through drafts, and sent-verification after a drafts.send 404 (`verifySentSince`) are implemented from the API docs, not exercised live. The ElevenLabs custom-LLM path itself has run live (first session 2026-11-27).
+- Gmail `drafts.send` is `POST /drafts/send { id }`; the earlier `/drafts/{id}/send` call 404'd for every draft (so v1 undo-send and the first v2 run never actually sent). A 404 is now verified against the thread/Sent before anything says "Sent".
 - Eight ElevenLabs voice ids were carried over from v1 unverified (`src/lib/voices.ts`).
 - Snoozes that fail to wake 5× are pushed +24 h and flagged `deadLetter` (visible in Firestore) rather than retried every minute.
 - v2 brain is Claude-only; choosing a GPT model with Agent v2 on shows a notice and uses Claude.

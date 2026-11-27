@@ -11,4 +11,4 @@ export function getProvider(name: ProviderName): ModelProvider {
   return PROVIDERS[name];
 }
 
-export type { ModelCallParams, ModelProvider, ModelStep } from './types';
+export type { ModelCallParams, ModelProvider, ModelStep, SystemPrompt } from './types';

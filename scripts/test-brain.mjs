@@ -20,6 +20,11 @@ const { checkPublicHttpUrl } = await jiti.import(path.join(root, 'src/lib/server
 const { draftForStorage, attachRefsFromGmailDraft, needsAttachmentFetch } = await jiti.import(path.join(root, 'src/lib/agent/draft-storage.ts'));
 const { mergePendingContext } = await jiti.import(path.join(root, 'src/lib/agent/loop.ts'));
 const { resolveCommitFromSession, applyUIEvent, initialAgentView } = await jiti.import(path.join(root, 'src/lib/agent/view-model.ts'));
+const { draftsSendRequest, sendGmailDraft } = await jiti.import(path.join(root, 'src/lib/gmail.ts'));
+const { isMeaningfulUtterance } = await jiti.import(path.join(root, 'src/lib/agent/http.ts'));
+const { removeFromQueue } = await jiti.import(path.join(root, 'src/lib/agent/tools/focus.ts'));
+const { buildSystemPromptParts, isDraftMessage } = await jiti.import(path.join(root, 'src/lib/agent/prompt.ts'));
+const { toSystemBlocks, withToolCache } = await jiti.import(path.join(root, 'src/lib/agent/providers/anthropic.ts'));
 
 let passed = 0;
 function test(name, fn) {
@@ -221,6 +226,102 @@ test('reducer: send_pending → cancelled restores no draft on its own; committe
   const sent = applyUIEvent(st, { type: 'send_committed', draftId: 'd1', to: ['a@b.com'] });
   assert.equal(sent.pendingSend, null);
   assert.equal(sent.transcript[sent.transcript.length - 1].kind, 'sent');
+});
+
+await (async () => {
+  // drafts.send is POST users/me/drafts/send with body { id } — the /drafts/{id}/send path does not exist.
+  const req = draftsSendRequest('r-123');
+  assert.equal(req.url, 'https://gmail.googleapis.com/gmail/v1/users/me/drafts/send');
+  assert.deepEqual(JSON.parse(req.body), { id: 'r-123' });
+  const calls = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), init });
+    return new Response(JSON.stringify({ id: 'msg1', threadId: 't1' }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+  try {
+    const result = await sendGmailDraft('tok', 'r-123');
+    assert.equal(result.status, 'sent');
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, 'https://gmail.googleapis.com/gmail/v1/users/me/drafts/send');
+    assert.equal(calls[0].init.method, 'POST');
+    assert.deepEqual(JSON.parse(calls[0].init.body), { id: 'r-123' });
+    globalThis.fetch = async () => new Response('Not Found', { status: 404 });
+    assert.equal((await sendGmailDraft('tok', 'gone')).status, 'not_found', 'a 404 is reported as not_found, never as sent');
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  passed += 1;
+  console.log('ok - sendGmailDraft posts to /drafts/send with { id } and reports 404 as not_found');
+})();
+
+test('wordless ASR turns are rejected before the loop', () => {
+  for (const t of ['...', '…', ' . ', '?!', '—', '']) assert.equal(isMeaningfulUtterance(t), false, JSON.stringify(t));
+  for (const t of ['ok', 'archive it', 'Año', '2', 'なに']) assert.equal(isMeaningfulUtterance(t), true, t);
+});
+
+test('queue removal: archived thread leaves the queue and focus advances to what followed', () => {
+  const focus = { folder: 'inbox', threadId: 'b', queue: ['a', 'b', 'c', 'd'], index: 1, queueSource: 'folder' };
+  const r = removeFromQueue(focus, ['b']);
+  assert.equal(r.moved, true);
+  assert.deepEqual(r.focus.queue, ['a', 'c', 'd']);
+  assert.equal(r.focus.threadId, 'c');
+  assert.equal(r.focus.index, 1);
+  // last one removed → the new last
+  const last = removeFromQueue({ ...focus, threadId: 'd', index: 3 }, ['d']);
+  assert.equal(last.focus.threadId, 'c');
+  assert.equal(last.focus.index, 2);
+  // batch removes several incl. the open one
+  const batch = removeFromQueue(focus, ['a', 'b', 'c']);
+  assert.deepEqual(batch.focus.queue, ['d']);
+  assert.equal(batch.focus.threadId, 'd');
+  // queue empties → inbox
+  const empty = removeFromQueue({ ...focus, queue: ['b'], index: 0 }, ['b']);
+  assert.equal(empty.moved, true);
+  assert.equal(empty.focus.threadId, undefined);
+  assert.equal(empty.focus.index, -1);
+  // removing another thread keeps the focus, re-indexes
+  const other = removeFromQueue(focus, ['a']);
+  assert.equal(other.moved, false);
+  assert.equal(other.focus.threadId, 'b');
+  assert.equal(other.focus.index, 0);
+});
+
+test('prompt split: stable prefix is identical across turns, dynamic carries the thread; drafts labelled', () => {
+  const base = {
+    mode: 'voice', userEmail: me, userName: 'Greg', tz: 'America/New_York',
+    draftingPreferences: { userName: 'Greg', tones: ['friendly'], signOffStyle: 'best' }, folder: 'inbox',
+    styleProfileText: 'Writes tersely.',
+  };
+  const session = (ledger) => ({
+    id: 'voice:x', uid: 'u', mode: 'voice', createdAt: 0, updatedAt: 0,
+    focus: { folder: 'inbox', threadId: 't1', queue: ['t1'], index: 0, queueSource: 'folder' }, ledger, history: [],
+  });
+  const a = buildSystemPromptParts({ ...base, now: new Date('2026-11-27T10:00:00Z'), focusThread: thread, session: session([]) });
+  const b = buildSystemPromptParts({ ...base, now: new Date('2026-11-27T10:05:00Z'), focusThread: null, session: session([{ at: 1, kind: 'archive', label: 'Archived X' }]) });
+  assert.equal(a.stable, b.stable, 'stable prefix must not change between turns');
+  assert.match(a.stable, /MODE: VOICE/);
+  assert.match(a.stable, /LEAD WITH WORDS/);
+  assert.match(a.stable, /NEVER INSIST/);
+  assert.match(a.stable, /Writes tersely/);
+  assert.doesNotMatch(a.stable, /CURRENT DATE/);
+  assert.match(a.dynamic, /CURRENT DATE/);
+  assert.match(a.dynamic, /<current_email_thread/);
+  assert.match(b.dynamic, /Archived X/);
+  assert.doesNotMatch(a.stable, /Next one\?/);
+  // Draft messages in a thread are labelled and never read as sent
+  const withDraft = { ...thread, messages: [...thread.messages, { ...thread.messages[0], id: 'm2', labels: ['DRAFT'], from: { email: me }, body: 'unsent reply' }] };
+  const c = buildSystemPromptParts({ ...base, now: new Date(), focusThread: withDraft, session: session([]) });
+  assert.match(c.dynamic, /\[DRAFT — not sent\]/);
+  assert.match(c.dynamic, /1 message\(s\) below are UNSENT/);
+  assert.equal(isDraftMessage({ labels: ['DRAFT'] }), true);
+  // Provider caching: stable block + last tool carry cache_control
+  const blocks = toSystemBlocks(a);
+  assert.deepEqual(blocks[0].cache_control, { type: 'ephemeral' });
+  assert.equal(blocks[1].cache_control, undefined);
+  const tools = withToolCache([{ name: 'x', description: 'd', input_schema: { type: 'object', properties: {} } }, { name: 'y', description: 'd', input_schema: { type: 'object', properties: {} } }]);
+  assert.equal(tools[0].cache_control, undefined);
+  assert.deepEqual(tools[1].cache_control, { type: 'ephemeral' });
 });
 
 console.log(`\n${passed} checks passed`);

@@ -4,11 +4,11 @@
  */
 import 'server-only';
 import Anthropic from '@anthropic-ai/sdk';
-import type { ContentBlockParam, MessageParam, ToolResultBlockParam } from '@anthropic-ai/sdk/resources/messages/messages';
+import type { CacheControlEphemeral, ContentBlockParam, MessageParam, TextBlockParam, Tool, ToolResultBlockParam } from '@anthropic-ai/sdk/resources/messages/messages';
 import { FALLBACK_MODEL_ID } from '../models';
-import { toAnthropicTools } from '../tools';
+import { toAnthropicTools, type ProviderToolSpec } from '../tools';
 import type { HistoryMessage, HistoryToolCall } from '../types';
-import type { ModelCallParams, ModelProvider, ModelStep } from './types';
+import type { ModelCallParams, ModelProvider, ModelStep, SystemPrompt } from './types';
 
 let client: Anthropic | undefined;
 
@@ -77,6 +77,28 @@ function mergeAdjacentUsers(msgs: MessageParam[]): MessageParam[] {
   return out;
 }
 
+const EPHEMERAL = { type: 'ephemeral' as const };
+
+/**
+ * Prompt caching: the cache prefix is tools → system → messages, so the last
+ * tool definition and the stable system block carry cache_control. Everything
+ * after (the dynamic block, the history) is billed as fresh input each turn.
+ */
+export function toSystemBlocks(system: SystemPrompt): TextBlockParam[] {
+  const blocks: TextBlockParam[] = [{ type: 'text', text: system.stable, cache_control: EPHEMERAL }];
+  if (system.dynamic.trim()) blocks.push({ type: 'text', text: system.dynamic });
+  return blocks;
+}
+
+export function withToolCache(tools: ProviderToolSpec[]): Tool[] {
+  return tools.map((t, i) => ({
+    name: t.name,
+    description: t.description,
+    input_schema: t.input_schema,
+    ...(i === tools.length - 1 ? { cache_control: EPHEMERAL as CacheControlEphemeral } : {}),
+  }));
+}
+
 function isModelNotFound(e: unknown): boolean {
   const err = e as { status?: number; message?: string };
   return err?.status === 404 || /model/i.test(err?.message || '') && /not.?found|does not exist/i.test(err?.message || '');
@@ -87,8 +109,8 @@ async function runStream(params: ModelCallParams, modelId: string): Promise<Mode
     {
       model: modelId,
       max_tokens: params.maxTokens,
-      system: params.system,
-      tools: toAnthropicTools(params.tools),
+      system: toSystemBlocks(params.system),
+      tools: withToolCache(toAnthropicTools(params.tools)),
       messages: toAnthropicMessages(params.history),
     },
     { signal: params.signal },

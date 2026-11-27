@@ -10,9 +10,16 @@ export interface ModelStep {
   stopReason: string;
 }
 
+export interface SystemPrompt {
+  /** Cacheable across turns (identity, rules, mode, preferences). */
+  stable: string;
+  /** Per-turn context (date, focus thread, ledger, notes). */
+  dynamic: string;
+}
+
 export interface ModelCallParams {
   modelId: string;
-  system: string;
+  system: SystemPrompt;
   history: HistoryMessage[];
   tools: AgentTool[];
   maxTokens: number;

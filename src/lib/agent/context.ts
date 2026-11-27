@@ -62,11 +62,15 @@ async function safe<T>(label: string, p: Promise<T>): Promise<T | undefined> {
   }
 }
 
-export async function loadUserContext(uid: string, userEmail: string, thread: EmailThread | null): Promise<UserContext> {
+export async function loadUserContext(uid: string, userEmail: string, thread: EmailThread | null | Promise<EmailThread | null>): Promise<UserContext> {
+  // Preferences and style profile do not depend on the thread: fetch them while Gmail answers.
+  const prefsP = safe('preferences', loadPreferences(uid));
+  const styleP = safe('styleProfile', loadStyleProfile(uid));
+  const resolved = await thread;
   const [draftingPreferences, styleProfileText, contactNotesText] = await Promise.all([
-    safe('preferences', loadPreferences(uid)),
-    safe('styleProfile', loadStyleProfile(uid)),
-    safe('contacts', loadContactNotes(uid, participantEmails(thread, userEmail))),
+    prefsP,
+    styleP,
+    safe('contacts', loadContactNotes(uid, participantEmails(resolved, userEmail))),
   ]);
   return { draftingPreferences, styleProfileText, contactNotesText };
 }

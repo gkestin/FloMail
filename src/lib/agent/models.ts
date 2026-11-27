@@ -31,12 +31,23 @@ function isClaudeModelId(id: string): id is ClaudeModelId {
   return (CLAUDE_MODEL_IDS as readonly string[]).includes(id);
 }
 
-/** Maps a client-requested model id to something the brain can run. */
-export function resolveModel(requested?: string): ResolvedModel {
-  if (!requested) return { provider: 'anthropic', modelId: DEFAULT_MODEL_ID };
+/** Voice turns default to the fast model: time-to-first-token is what the caller hears. */
+export const VOICE_DEFAULT_MODEL_ID: ClaudeModelId = FAST_MODEL_ID;
+
+/** Choices offered by the "Voice agent model" setting (id → label). */
+export const VOICE_MODEL_CHOICES: ReadonlyArray<{ id: ClaudeModelId; label: string }> = [
+  { id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5 (fastest — default)' },
+  { id: 'claude-sonnet-5', label: 'Claude Sonnet 5' },
+  { id: 'claude-opus-5', label: 'Claude Opus 5 (slowest)' },
+];
+
+/** Maps a client-requested model id to something the brain can run (per-mode default). */
+export function resolveModel(requested?: string, mode: 'text' | 'voice' = 'text'): ResolvedModel {
+  const fallback = mode === 'voice' ? VOICE_DEFAULT_MODEL_ID : DEFAULT_MODEL_ID;
+  if (!requested) return { provider: 'anthropic', modelId: fallback };
   if (isClaudeModelId(requested)) return { provider: 'anthropic', modelId: requested };
   if (/^gpt-/i.test(requested) || /^o\d/i.test(requested)) {
-    return { provider: 'anthropic', modelId: DEFAULT_MODEL_ID, notice: GPT_NOTICE };
+    return { provider: 'anthropic', modelId: fallback, notice: GPT_NOTICE };
   }
-  return { provider: 'anthropic', modelId: DEFAULT_MODEL_ID };
+  return { provider: 'anthropic', modelId: fallback };
 }
