@@ -5,7 +5,8 @@
  */
 import type { NextRequest } from 'next/server';
 import { createSseResponse } from '@/lib/agent/events';
-import { parseDraftPatch, parseFocusPatch, parseMode, parseTz, readJson, requireSessionId, requireText } from '@/lib/agent/http';
+import { DIDNT_CATCH_THAT, isMeaningfulUtterance, parseDraftPatch, parseFocusPatch, parseMode, parseTz, readJson, requireSessionId, requireText } from '@/lib/agent/http';
+import { recordAgentError } from '@/lib/agent/diagnostics';
 import { runTurn } from '@/lib/agent/loop';
 import { errorResponse, requireUser } from '@/lib/server/auth';
 
@@ -21,6 +22,14 @@ export async function POST(req: NextRequest): Promise<Response> {
     const mode = parseMode(body.mode);
     const { response, sink } = createSseResponse();
 
+    // "..." / punctuation-only input (ASR hiccup): answer without running the loop or touching history.
+    if (!isMeaningfulUtterance(text)) {
+      sink.emit({ type: 'assistant_text', text: DIDNT_CATCH_THAT, final: true });
+      sink.emit({ type: 'turn_done' });
+      void sink.close();
+      return response;
+    }
+
     void runTurn({
       uid: user.uid,
       userEmail: user.email,
@@ -35,9 +44,9 @@ export async function POST(req: NextRequest): Promise<Response> {
       focusPatch: parseFocusPatch(body.focus),
       draftPatch: parseDraftPatch(body.draft),
     })
-      .catch((e) => {
-        console.error('[api/agent/turn] fatal', e);
-        sink.emit({ type: 'error', text: 'The agent could not run this turn.' });
+      .catch(async (e) => {
+        await recordAgentError(user.uid, { where: 'turn-route', error: e, sessionId, turnText: text });
+        sink.emit({ type: 'error', text: `The agent could not run this turn: ${e instanceof Error ? e.message : String(e)}` });
         sink.emit({ type: 'turn_done' });
       })
       .finally(() => void sink.close());

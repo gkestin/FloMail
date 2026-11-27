@@ -42,6 +42,12 @@ service cloud.firestore {
         }
       }
 
+      // v2 agent diagnostics: error ring buffer (server-written, owner-readable)
+      match /diagnostics/{docId} {
+        allow read: if request.auth != null && request.auth.uid == userId;
+        allow write: if false;
+      }
+
       // v2 inbox intelligence (server-written, client-readable)
       match /inboxBrief/{docId} {
         allow read: if request.auth != null && request.auth.uid == userId;

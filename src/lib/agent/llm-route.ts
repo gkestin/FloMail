@@ -17,7 +17,9 @@
 import 'server-only';
 import type { NextRequest } from 'next/server';
 import { FirestoreSink } from './events';
-import { asRecord, parseTz, readJson } from './http';
+import { DIDNT_CATCH_THAT, asRecord, isMeaningfulUtterance, parseTz, readJson } from './http';
+import { recordAgentError } from './diagnostics';
+import { resolveModel } from './models';
 import { runTurn } from './loop';
 import { isValidSessionId } from './session';
 import { verifyVoiceToken } from './voice-token';
@@ -36,6 +38,8 @@ interface Identity {
   uid: string;
   sessionId: string;
   tz?: string;
+  /** Voice model chosen in Settings (validated against the allow-list by resolveModel). */
+  modelId?: string;
 }
 
 function contentToText(content: unknown): string {
@@ -74,7 +78,9 @@ function identityFrom(req: NextRequest, body: Record<string, unknown>): Identity
   const token = typeof extra.sessionToken === 'string' ? extra.sessionToken : req.headers.get('x-flomail-token') || '';
   if (!uid || !isValidSessionId(sessionId)) throw new HttpError(400, 'Missing uid/sessionId in elevenlabs_extra_body');
   if (!verifyVoiceToken(uid, sessionId, token)) throw new HttpError(401, 'Invalid or expired voice session token');
-  return { uid, sessionId, tz };
+  // Not security-relevant: an unknown id falls back to the voice default inside resolveModel.
+  const modelId = typeof extra.modelId === 'string' ? resolveModel(extra.modelId, 'voice').modelId : undefined;
+  return { uid, sessionId, tz, modelId };
 }
 
 const userCache = new Map<string, { email: string; name?: string; at: number }>();
@@ -135,43 +141,62 @@ function jsonResponse(model: string, text: string): Response {
   });
 }
 
-/** Streams only the brain's spoken text; UI events go to Firestore for the screen. */
+const APOLOGY = 'Sorry, something went wrong on my side. Nothing was changed — try that again.';
+
+function reply(model: string, wantsStream: boolean, text: string): Response {
+  return wantsStream ? streamResponse(model, async (write) => write(text)) : jsonResponse(model, text);
+}
+
+/**
+ * Streams only the brain's spoken text; UI events go to Firestore for the screen.
+ * Catches EVERYTHING after identity is known: a failure is recorded in
+ * users/{uid}/diagnostics/errors, surfaced as an `error` event on the session,
+ * and the agent still speaks an apology before [DONE] (never a mute 500).
+ */
 export async function handleCustomLlm(req: NextRequest): Promise<Response> {
+  let identity: Identity | null = null;
+  let text: string | null = null;
+  const body = await readJson(req).catch(() => ({}) as Record<string, unknown>);
+  const model = typeof body.model === 'string' ? body.model : 'flomail-brain';
+  const wantsStream = body.stream !== false;
   try {
     requireCustomLlmSecret(req);
-    const body = await readJson(req);
-    const identity = identityFrom(req, body);
-    const model = typeof body.model === 'string' ? body.model : 'flomail-brain';
-    const text = lastUserText(parseMessages(body.messages));
-    const wantsStream = body.stream !== false;
-    if (!text) return wantsStream ? streamResponse(model, async (write) => write('How can I help?')) : jsonResponse(model, 'How can I help?');
+    identity = identityFrom(req, body);
+    text = lastUserText(parseMessages(body.messages));
+    if (!text) return reply(model, wantsStream, 'How can I help?');
+    // "..." / lone punctuation from the ASR: do not run the loop, do not write history.
+    if (!isMeaningfulUtterance(text)) return reply(model, wantsStream, DIDNT_CATCH_THAT);
 
-    const user = await lookupUser(identity.uid);
+    const { uid, sessionId, tz, modelId } = identity;
+    const user = await lookupUser(uid);
+    const sink = new FirestoreSink(uid, sessionId);
     const run = (onText?: (delta: string) => void) =>
-      runTurn({
-        uid: identity.uid,
-        userEmail: user.email,
-        userName: user.name,
-        mode: 'voice',
-        sessionId: identity.sessionId,
-        userText: text,
-        tz: identity.tz,
-        sink: new FirestoreSink(identity.uid, identity.sessionId),
-        signal: req.signal,
-        onSpokenDelta: onText,
-      });
+      runTurn({ uid, userEmail: user.email, userName: user.name, mode: 'voice', sessionId, userText: text as string, tz, modelId, sink, signal: req.signal, onSpokenDelta: onText });
 
     if (!wantsStream) return jsonResponse(model, (await run()).spokenText || FALLBACK_SPOKEN);
     return streamResponse(model, async (write) => {
       let streamed = false;
-      const result = await run((delta) => {
-        streamed = true;
-        write(delta);
-      });
-      // Nothing reached ElevenLabs (turn failed before any text, or tools only): never leave the agent mute.
-      if (!streamed) write(result.spokenText || FALLBACK_SPOKEN);
+      try {
+        const result = await run((delta) => {
+          streamed = true;
+          write(delta); // flushed straight into the response stream — no buffering
+        });
+        // Nothing reached ElevenLabs (tools only, or the turn failed before any text): never leave the agent mute.
+        if (!streamed) write(result.spokenText || FALLBACK_SPOKEN);
+      } catch (e) {
+        await recordAgentError(uid, { where: 'llm-route', error: e, sessionId, turnText: text ?? undefined });
+        sink.emit({ type: 'error', text: `Voice turn failed: ${e instanceof Error ? e.message : String(e)}` });
+        sink.emit({ type: 'turn_done' });
+        await sink.flush().catch(() => undefined);
+        if (!streamed) write(APOLOGY);
+      }
     });
   } catch (e) {
+    if (e instanceof HttpError) return errorResponse(e);
+    if (identity) {
+      await recordAgentError(identity.uid, { where: 'llm-route', error: e, sessionId: identity.sessionId, turnText: text ?? undefined });
+      return reply(model, wantsStream, APOLOGY);
+    }
     return errorResponse(e);
   }
 }

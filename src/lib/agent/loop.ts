@@ -12,9 +12,10 @@ import type { EmailDraft, EmailThread } from '@/types';
 import { fetchThread } from '@/lib/gmail';
 import { getAccessTokenForUser } from '@/lib/server/google-tokens';
 import { loadUserContext, touchFocusThreadContacts } from './context';
+import { recordAgentError } from './diagnostics';
 import type { EventSink } from './events';
 import { resolveModel } from './models';
-import { buildSystemPrompt } from './prompt';
+import { buildSystemPromptParts, type SystemPromptParts } from './prompt';
 import { getProvider } from './providers';
 import { getSession, loadOrCreateSession, saveSession } from './session';
 import { getTool, statusLabelFor, toolsForMode } from './tools';
@@ -177,11 +178,16 @@ function mergeLedger(mine: LedgerEntry[], theirs: LedgerEntry[]): LedgerEntry[] 
  * `fn` must not throw for user-facing failures; it should emit `error` instead.
  */
 export async function withAgentContext<T>(params: ContextParams, fn: (ctx: AgentContext, live: LiveContext) => Promise<T>): Promise<T> {
-  const session = await loadOrCreateSession(params.uid, params.sessionId, params.mode);
-  const accessToken = await getAccessTokenForUser(params.uid);
+  // Session load and token mint are independent: run them together (latency).
+  const [session, accessToken] = await Promise.all([
+    loadOrCreateSession(params.uid, params.sessionId, params.mode),
+    getAccessTokenForUser(params.uid),
+  ]);
   const live = buildContext(params, session, accessToken);
   applyFocusPatch(session, params.focusPatch, live.dirty);
   applyDraftPatch(session, params.draftPatch, live.dirty);
+  // Kick off the focus-thread fetch now so prompt assembly never waits for Gmail first.
+  if (session.focus.threadId) void live.ctx.getFocusThread();
   try {
     return await fn(live.ctx, live);
   } finally {
@@ -225,10 +231,11 @@ function maybeEmitModelNotice(ctx: AgentContext, notice: string | undefined): vo
   ctx.emit({ type: 'notice', text: notice });
 }
 
-async function buildPrompt(ctx: AgentContext, mode: AgentMode, tz: string | undefined): Promise<string> {
-  const thread = await ctx.getFocusThread();
-  const user = await loadUserContext(ctx.uid, ctx.userEmail, thread);
-  return buildSystemPrompt({
+async function buildPrompt(ctx: AgentContext, mode: AgentMode, tz: string | undefined): Promise<SystemPromptParts> {
+  const threadP = ctx.getFocusThread();
+  const user = await loadUserContext(ctx.uid, ctx.userEmail, threadP); // prefs/style load in parallel with the thread
+  const thread = await threadP;
+  return buildSystemPromptParts({
     mode,
     userEmail: ctx.userEmail,
     userName: ctx.userName,
@@ -243,8 +250,8 @@ async function buildPrompt(ctx: AgentContext, mode: AgentMode, tz: string | unde
   });
 }
 
-async function runModelLoop(ctx: AgentContext, params: RunTurnParams, initialSystem: string): Promise<string> {
-  const resolved = resolveModel(params.modelId);
+async function runModelLoop(ctx: AgentContext, params: RunTurnParams, initialSystem: SystemPromptParts): Promise<string> {
+  const resolved = resolveModel(params.modelId, params.mode);
   maybeEmitModelNotice(ctx, resolved.notice);
   const provider = getProvider(resolved.provider);
   const tools = toolsForMode(params.mode);
@@ -304,7 +311,7 @@ export async function runTurn(params: RunTurnParams): Promise<TurnResult> {
       spokenText = await runModelLoop(ctx, params, system);
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
-      console.error('[agent/loop] turn failed', message);
+      await recordAgentError(ctx.uid, { where: 'run-turn', error: e, sessionId: ctx.session.id, turnText: params.userText });
       ctx.emit({ type: 'error', text: `Something went wrong: ${message}` });
       if (!spokenText) spokenText = 'Sorry, something went wrong on my side. Nothing was changed.';
     } finally {

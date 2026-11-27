@@ -672,7 +672,9 @@ function buildAgentConfigV2(v2: AgentConfigV2Options, voiceId?: string, speed?: 
         speed: typeof speed === 'number' ? Math.min(1.2, Math.max(0.7, speed)) : 1.0,
       },
       asr: { quality: 'high', provider: 'scribe_realtime' },
-      turn: { turn_eagerness: 'eager', speculative_turn: false, spelling_patience: 'off', turn_timeout: 7 },
+      // 'normal': 'eager' + custom-LLM latency cut users off mid-sentence and delivered "..." turns.
+      // speculative_turn stays off: a speculative LLM call would run tools on a half sentence.
+      turn: { turn_eagerness: 'normal', speculative_turn: false, spelling_patience: 'off', turn_timeout: 7 },
       conversation: {
         client_events: [
           'audio',

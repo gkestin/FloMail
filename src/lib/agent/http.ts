@@ -24,6 +24,18 @@ export function parseMode(value: unknown, fallback: AgentMode = 'text'): AgentMo
   return value === 'voice' || value === 'text' ? value : fallback;
 }
 
+/**
+ * False for turns that carry no words: ASR sometimes delivers "..." or lone
+ * punctuation for a full sentence. Such a turn must not run the loop (it would
+ * act on nothing) nor enter the history.
+ */
+export function isMeaningfulUtterance(text: string): boolean {
+  return /[\p{L}\p{N}]/u.test(text);
+}
+
+/** What the agent says back to a wordless turn. */
+export const DIDNT_CATCH_THAT = "Sorry, I didn't catch that — say it again?";
+
 export function requireText(value: unknown): string {
   if (typeof value !== 'string' || !value.trim()) throw new HttpError(400, 'text is required');
   return value.trim().slice(0, MAX_TEXT_CHARS);

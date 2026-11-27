@@ -21,7 +21,7 @@ let cachedV2Voice: string | null = null;
 let cachedV2Speed: number | null = null;
 let cachedV2Version: number | null = null;
 /** Bump when buildAgentConfigV2 changes so warm instances recreate the agent. */
-const V2_CONFIG_VERSION = 2;
+const V2_CONFIG_VERSION = 3; // 3: turn_eagerness normal
 let v2AgentCreatedAt = 0;
 
 interface V2Env {
