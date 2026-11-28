@@ -262,6 +262,11 @@ export interface PendingCommitResponse {
   spoken?: string;
   /** busy / not_due / retrying: ask again after this long (a busy commit usually ends within seconds). */
   retryAfterMs?: number;
+  /**
+   * busy / not_due / retrying: WHEN to ask again, absolute epoch ms in the server's clock (the item's
+   * commitAt; for busy, now + retryAfterMs) — what the client re-arms its timer to (C0.3).
+   */
+  commitAt?: number;
 }
 
 /** How long a receipt stays in the outcome slot (client). Voice "undo" outlives it (UNDO_STACK_MAX_AGE_MS). */
