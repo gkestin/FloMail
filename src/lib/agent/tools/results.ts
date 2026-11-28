@@ -562,7 +562,10 @@ export function lastListOf(session: AgentSession, now: number): { kind: 'mail' |
 
 async function openRef(ctx: AgentContext, args: Record<string, unknown>): Promise<ToolResult> {
   const ref = (stringArg(args, 'ref') || '').toLowerCase();
-  if (/^w\d+$/.test(ref)) return fail('There is no web result to open.');
+  if (/^w\d+$/.test(ref)) {
+    const { openWebRef } = await import('./web');
+    return openWebRef(ctx, ref);
+  }
   const stored = storedOf(ctx);
   const wanted = stringArg(args, 'results_id');
   if (!stored || (wanted && wanted !== stored.id)) return fail('Those results are gone — search again.');

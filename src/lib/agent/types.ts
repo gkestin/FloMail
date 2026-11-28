@@ -312,6 +312,10 @@ export interface AgentSession {
   pendingUnsubscribe?: import('./tools/unsubscribe').PendingUnsubscribe;
   /** The most recent mail results (docs/VOICE-TOOLS.md §3.3): refs for "the second one", "more", "back". */
   results?: import('./tools/results').StoredResults;
+  /** The most recent web results (docs/VOICE-TOOLS.md §14.15): refs w1… kept in the session, not only the instance cache. */
+  web?: import('./tools/web').StoredWeb;
+  /** The web page on the page card (read_aloud page reads it). */
+  page?: import('./tools/web').StoredPage;
   /** The most recently shown list (§14.4): ordinals and "open" mean it. */
   lastList?: { kind: 'mail' | 'web'; id: string; at: number };
   /** When the previous voice session started (users/{uid}.lastVoiceSessionAt as found on `open`): where "what's new" starts. */

@@ -11,7 +11,7 @@ import { writeFileSync } from 'node:fs';
 const VOLATILE_PLACEHOLDER = { 'undo.id': 'u-volatile', undoId: 'u-volatile', summary: 'volatile', metrics: { path: 'volatile', totalMs: 0 } };
 
 function atPath(obj, parts) {
-  return parts.reduce((o, k) => (o && typeof o === 'object' ? o[k] : undefined), obj);
+  return parts.reduce((o, k) => (o && typeof o === 'object' && Object.prototype.hasOwnProperty.call(o, k) ? o[k] : undefined), obj);
 }
 
 function partial(assert, actual, expected, where) {

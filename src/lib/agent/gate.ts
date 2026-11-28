@@ -50,6 +50,7 @@ export function gateKindOf(call: InternalCall): GateKind | null {
     case 'prepare_draft':
       return call.args.type === 'forward' ? 'forward' : null;
     case 'browse_url':
+    case 'open_page':
       return 'open_url';
     case 'discard_draft':
       return 'discard';

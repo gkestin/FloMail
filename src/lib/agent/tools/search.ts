@@ -5,6 +5,7 @@
  */
 import type { EmailThread } from '@/types';
 import { BrowseError, browseUrl as browsePublicUrl, type BrowseResult } from '@/lib/server/browse';
+import { searchWeb } from '@/lib/server/web-search';
 import { messageBodyText } from '../prompt';
 import type { AgentContext, AgentTool, ToolResult } from '../types';
 import { errorText, fail, ok, stringArg } from './helpers';
@@ -76,32 +77,19 @@ async function searchEmails(ctx: AgentContext, args: Record<string, unknown>): P
 // web_search (Tavily)
 // ---------------------------------------------------------------------------
 
-interface TavilySearchResponse {
-  answer?: string;
-  results?: { title: string; url: string; content: string }[];
-}
-
+/** The v1 tool, on the ONE provider layer (server/web-search.ts searchWeb: Tavily fast, cached; no provider answer). */
 async function webSearch(ctx: AgentContext, args: Record<string, unknown>): Promise<ToolResult> {
   const query = stringArg(args, 'query')?.trim();
   if (!query) return fail('query is required.');
-  const apiKey = process.env.TAVILY_API_KEY;
-  if (!apiKey) return fail('Web search is not configured on this server (TAVILY_API_KEY missing).');
-  let data: TavilySearchResponse;
+  let hits: Awaited<ReturnType<typeof searchWeb>>['hits'];
   try {
-    const res = await fetch('https://api.tavily.com/search', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ api_key: apiKey, query, search_depth: 'basic', include_answer: true, include_raw_content: false, max_results: 5 }),
-      signal: ctx.signal,
-    });
-    if (!res.ok) return fail(`Web search failed (${res.status}).`);
-    data = (await res.json()) as TavilySearchResponse;
+    hits = (await searchWeb(query, { scope: ctx.uid, signal: ctx.signal })).hits;
   } catch (e) {
     return fail(`Web search failed: ${errorText(e)}`);
   }
-  const lines = (data.results || []).map((r, i) => `${i + 1}. ${r.title}\n   URL: ${r.url}\n   ${(r.content || '').slice(0, 500)}`);
+  const lines = hits.map((r, i) => `${i + 1}. ${r.title}\n   URL: ${r.url}\n   ${r.content}`);
   ctx.log({ kind: 'search', label: `Searched the web for "${query}"` });
-  return ok(`Web search results for "${query}":\n\n${data.answer ? `Summary: ${data.answer}\n\n` : ''}${lines.length ? `Sources:\n${lines.join('\n\n')}` : 'No results found.'}`);
+  return ok(`Web search results for "${query}":\n\n${lines.length ? `Sources:\n${lines.join('\n\n')}` : 'No results found.'}`);
 }
 
 // ---------------------------------------------------------------------------

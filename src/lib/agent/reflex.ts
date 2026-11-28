@@ -42,6 +42,10 @@ export interface ReflexState {
   canResume?: boolean;
   /** lastOffer 'action': what "yes" runs (the app recorded it when it made the offer). */
   offerCall?: { tool: string; args: Record<string, unknown> };
+  /** A web page fills the card (focus subject 'page'): "read it" / "keep reading" read the page. */
+  onPage?: boolean;
+  /** Web results were shown in the previous turn: "read it" asks which (§14.4). */
+  webJustShown?: boolean;
   /** "Undo" goes to the undo stack's own ordering first: a newer pending unsubscribe, or a reminder on the pending send (§14.1). */
   undoFirst?: boolean;
   /** The most recently shown list, while fresh (docs/VOICE-TOOLS.md §14.4): ordinals mean it. */
@@ -112,6 +116,7 @@ function answerToOffer(yes: boolean, state: ReflexState): ReflexAction | null {
     return state.hasDraft && !state.sendPending ? tool('send_email', { confirm: 'confirmed' }) : null;
   }
   if (!yes) return { kind: 'say', text: 'Okay.' };
+  if (state.onPage) return tool('read_page');
   return state.hasThread ? tool('read_email_aloud', { which: 'latest' }) : null;
 }
 
@@ -202,6 +207,9 @@ export function matchReflex(text: string, state: ReflexState): ReflexAction | nu
   if (READ_DRAFT.test(utterance)) return state.hasDraft ? tool('read_draft_aloud', { read: true }) : null;
   const ordinal = ordinalAction(utterance, state);
   if (ordinal) return ordinal;
+  // "Read it" means the page on screen; right after web results it could mean either — ask once (§14.4).
+  if (state.onPage && (READ.test(utterance) || KEEP_READING.test(utterance))) return tool('read_page');
+  if (state.webJustShown && READ.test(utterance)) return { kind: 'say', text: 'The email or the web page?' };
   if (BACK.test(utterance)) return tool('go_back');
   return threadAction(utterance, state);
 }

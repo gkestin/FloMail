@@ -913,7 +913,11 @@ globalThis.fetch = async (url, init = {}) => {
   if (/\/drafts\?maxResults/.test(u)) return json({ drafts: gmail.drafts.map((d) => ({ id: d.id, message: { id: d.message.id, threadId: d.message.threadId } })) });
   if (method === 'GET' && /\/labels$/.test(u)) return json({ labels: [{ id: 'Label_snoozed', name: 'FloMail/Snoozed' }, { id: 'Label_unsnoozed', name: 'FloMail/Unsnoozed' }, ...(gmail.labels || [])] });
   if ((m = u.match(/\/drafts\/([^/?]+)\?format=full/))) return json(gmail.drafts.find((d) => d.id === m[1]));
-  // Other hosts (one-click unsubscribe endpoints …): only what a test declared.
+  // Other hosts (web providers, one-click unsubscribe endpoints …): only what a test declared.
+  if (gmail.external) {
+    const r = await gmail.external(u, init);
+    if (r) return r;
+  }
   if (gmail.http.has(`${method} ${u}`)) {
     gmail.posts.push({ url: u, method, body: init.body, headers: init.headers, redirect: init.redirect, credentials: init.credentials });
     const status = gmail.http.get(`${method} ${u}`);
@@ -1616,7 +1620,7 @@ function fixtureRaw(t, T) {
   return { id: t.id, messages: [{ id: `${t.id}-m1`, threadId: t.id, labelIds: [...t.labels], snippet: t.body.slice(0, 60), internalDate: String(T), payload: { mimeType: 'text/plain', headers, body: { data: b64url(t.body) } } }] };
 }
 function atPath(obj, parts) {
-  return parts.reduce((o, k) => (o && typeof o === 'object' ? o[k] : undefined), obj);
+  return parts.reduce((o, k) => (o && typeof o === 'object' && Object.prototype.hasOwnProperty.call(o, k) ? o[k] : undefined), obj);
 }
 function blankPath(obj, parts) {
   const parent = atPath(obj, parts.slice(0, -1));

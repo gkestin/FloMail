@@ -2,7 +2,7 @@
   "$schema": "FloMail voice contract fixture v2 — tools layer (docs/VOICE-TOOLS.md §14). match \"partial\": types and order exact; given fields must match; others unchecked.",
   "name": "tools-web-page",
   "milestone": "S7",
-  "match": "partial",
+  "match": "exact",
   "description": "Brief: \"What's the weather in Boston tomorrow?\" → web (Tavily fast, include_answer off): web_results with the top three sources (aboutThreadId null: the answer sheet), the model's answer as assistant_text with webId = web_results.id. \"Open the second one.\" (the most recent list is the web list) → the page from the Tavily extract parsed into heading / paragraph / list_item blocks (page event, focus subject \"page\"). \"Read it.\" → read_aloud page: a reading plan with source \"page\".",
   "volatile": [
     "undoUntil",
@@ -125,18 +125,44 @@
         {
           "type": "item",
           "header": {
-            "threadId": "fx-parth"
+            "threadId": "fx-parth",
+            "from": {
+              "name": "Parth Nikumbh",
+              "email": "parth@example.edu"
+            },
+            "subject": "Thanks for the class",
+            "date": 1795730400000,
+            "snippet": "Hi Greg,\n\nThanks for a great class today. Could we talk abou",
+            "messageCount": 1,
+            "unread": true,
+            "starred": false,
+            "hasAttachments": false,
+            "latestMessageId": "fx-parth-m1",
+            "inInbox": true,
+            "wordCount": 22,
+            "hasUnsubscribe": false,
+            "hasDraft": false,
+            "imageCount": 0,
+            "position": {
+              "index": 1,
+              "total": 2
+            }
           }
         },
         {
           "type": "speak",
+          "text": "From Parth Nikumbh — Hi Greg, Thanks for a great class today. Could we talk about my final project during office hours on Thursday? Best, Parth",
           "kind": "intro",
           "ref": {
             "threadId": "fx-parth"
           }
         },
         {
-          "type": "turn_metrics"
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
         },
         {
           "type": "turn_done"
@@ -176,6 +202,7 @@
           "type": "tool_started",
           "name": "web",
           "label": "Searching the web…",
+          "threadId": "fx-parth",
           "callId": "toolu_fx_web",
           "readOnly": true,
           "spokenLabel": "One sec — searching the web."
@@ -187,50 +214,62 @@
         },
         {
           "type": "web_results",
+          "id": "web-16ogobv",
           "query": "Boston weather tomorrow",
           "aboutThreadId": null,
           "results": [
             {
               "ref": "w1",
+              "title": "Boston, MA Forecast",
               "host": "forecast.weather.gov",
               "url": "https://forecast.weather.gov/boston",
-              "title": "Boston, MA Forecast",
               "date": "2026-11-27"
             },
             {
               "ref": "w2",
+              "title": "Boston, MA 10-Day Weather Forecast",
               "host": "weather.com",
               "url": "https://weather.com/weather/tenday/boston",
-              "title": "Boston, MA 10-Day Weather Forecast",
               "date": "2026-11-27"
             },
             {
               "ref": "w3",
+              "title": "Boston Weather - AccuWeather",
               "host": "accuweather.com",
-              "url": "https://www.accuweather.com/en/us/boston/02108/weather-forecast",
-              "title": "Boston Weather - AccuWeather"
+              "url": "https://www.accuweather.com/en/us/boston/02108/weather-forecast"
             }
           ]
         },
         {
           "type": "tool_finished",
           "name": "web",
+          "label": "Searching the web for “Boston weather tomorrow”…",
           "ok": true,
+          "summary": "volatile",
+          "threadId": "fx-parth",
           "callId": "toolu_fx_web",
           "trace": "Searched the web: “Boston weather tomorrow” → 5 results"
         },
         {
           "type": "assistant_text",
+          "text": "Tomorrow in Boston: rain until mid-afternoon and a high near 41.",
           "final": false,
-          "text": "Tomorrow in Boston: rain until mid-afternoon and a high near 41."
+          "threadId": "fx-parth",
+          "webId": "web-16ogobv"
         },
         {
           "type": "assistant_text",
+          "text": "Tomorrow in Boston: rain until mid-afternoon and a high near 41.",
           "final": true,
-          "text": "Tomorrow in Boston: rain until mid-afternoon and a high near 41."
+          "threadId": "fx-parth",
+          "webId": "web-16ogobv"
         },
         {
-          "type": "turn_metrics"
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
         },
         {
           "type": "turn_done"
@@ -253,6 +292,9 @@
         {
           "type": "tool_started",
           "name": "navigate",
+          "label": "Opening it…",
+          "threadId": "fx-parth",
+          "callId": "toolu_reflex_volatile",
           "action": "open"
         },
         {
@@ -262,17 +304,76 @@
             "url": "https://weather.com/weather/tenday/boston",
             "host": "weather.com",
             "title": "Boston, MA 10-Day Weather Forecast",
+            "date": "2026-11-27",
             "minutes": 1,
             "plan": {
-              "source": "page",
+              "version": 1,
               "threadId": "page:w2",
-              "which": "all"
+              "source": "page",
+              "which": "all",
+              "messages": [
+                {
+                  "messageId": "page:w2",
+                  "from": "weather.com",
+                  "blocks": [
+                    {
+                      "kind": "heading",
+                      "sentences": [
+                        "Boston, MA 10-Day Weather Forecast"
+                      ]
+                    },
+                    {
+                      "kind": "paragraph",
+                      "sentences": [
+                        "Tomorrow brings rain through the afternoon, with a high of 41 degrees."
+                      ]
+                    },
+                    {
+                      "kind": "heading",
+                      "sentences": [
+                        "Next days"
+                      ]
+                    },
+                    {
+                      "kind": "list_item",
+                      "sentences": [
+                        "Thursday: partly cloudy, 45 degrees."
+                      ]
+                    },
+                    {
+                      "kind": "list_item",
+                      "sentences": [
+                        "Friday: sunny, 47 degrees."
+                      ]
+                    },
+                    {
+                      "kind": "paragraph",
+                      "sentences": [
+                        "Forecast updated this morning."
+                      ]
+                    }
+                  ],
+                  "words": 32,
+                  "images": 0
+                }
+              ],
+              "words": 32,
+              "hash": "282:1x9tylq"
             }
           }
         },
         {
           "type": "focus",
           "focus": {
+            "folder": "inbox",
+            "threadId": "fx-parth",
+            "queue": [
+              "fx-parth",
+              "fx-dana"
+            ],
+            "index": 0,
+            "queueSource": "voice",
+            "handled": [],
             "subject": "page",
             "stack": [
               {
@@ -292,16 +393,25 @@
         {
           "type": "tool_finished",
           "name": "navigate",
+          "label": "Opening it…",
+          "ok": true,
+          "summary": "volatile",
+          "threadId": "fx-parth",
+          "callId": "toolu_reflex_volatile",
           "action": "open",
-          "ok": true
+          "trace": "Opened weather.com"
         },
         {
           "type": "speak",
-          "kind": "canned",
-          "text": "Opened weather.com."
+          "text": "Opened weather.com.",
+          "kind": "canned"
         },
         {
-          "type": "turn_metrics"
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
         },
         {
           "type": "turn_done"
@@ -323,14 +433,17 @@
         {
           "type": "tool_started",
           "name": "read_aloud",
+          "label": "Reading the page…",
+          "threadId": "fx-parth",
+          "callId": "toolu_reflex_volatile",
           "action": "page"
         },
         {
           "type": "reading",
-          "reason": "tool",
           "plan": {
-            "source": "page",
+            "version": 1,
             "threadId": "page:w2",
+            "source": "page",
             "which": "all",
             "messages": [
               {
@@ -373,23 +486,38 @@
                       "Forecast updated this morning."
                     ]
                   }
-                ]
+                ],
+                "words": 32,
+                "images": 0
               }
-            ]
+            ],
+            "words": 32,
+            "hash": "282:1x9tylq"
           },
           "startAt": {
             "message": 0,
             "block": 0,
             "sentence": 0
-          }
+          },
+          "reason": "tool"
         },
         {
           "type": "tool_finished",
           "name": "read_aloud",
-          "ok": true
+          "label": "Reading the page…",
+          "ok": true,
+          "summary": "volatile",
+          "threadId": "fx-parth",
+          "callId": "toolu_reflex_volatile",
+          "action": "page",
+          "trace": "Read weather.com aloud"
         },
         {
-          "type": "turn_metrics"
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
         },
         {
           "type": "turn_done"

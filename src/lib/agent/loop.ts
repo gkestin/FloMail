@@ -121,7 +121,7 @@ const NOT_RUN_INTERRUPTED = 'Not run: interrupted by the user before it started.
 const CANCELLED = 'Cancelled: the user moved on before it finished. Nothing was changed by it and nothing was shown.';
 const DEFAULT_START_LABEL = 'Working…';
 /** Tools whose result carries mail, search hits or web pages: wrapped as untrusted data for the model. */
-const UNTRUSTED_RESULT_TOOLS = new Set(['get_email_content', 'search_emails', 'web_search', 'browse_url', 'get_inbox_brief', 'start_triage', 'list_waiting_on', 'batch_action', 'recall_session', 'recall_contact', 'get_contact_history', 'get_draft_content']);
+const UNTRUSTED_RESULT_TOOLS = new Set(['get_email_content', 'search_emails', 'web_search', 'browse_url', 'get_inbox_brief', 'start_triage', 'list_waiting_on', 'batch_action', 'recall_session', 'recall_contact', 'get_contact_history', 'get_draft_content', 'search_mail_run', 'catch_up', 'results_more', 'web_run', 'open_ref', 'open_page', 'read_page']);
 export const READY_LINE = 'Ready when you are.';
 const SORRY_LINE = 'Sorry, something went wrong on my side.';
 const CARRIED_NOTE = '[This email came on screen after the previous action.]';
@@ -308,7 +308,7 @@ function buildContext(params: ContextParams, session: AgentSession, accessToken:
 }
 
 /** Fields another request may have changed meanwhile: the document wins unless this request set them. */
-const DOC_WINS_UNLESS_DIRTY = ['draft', 'focus', 'segment', 'receipts', 'lastOffer', 'readCursor', 'pendingBatch', 'results', 'lastList', 'previousVoiceSessionAt'] as const;
+const DOC_WINS_UNLESS_DIRTY = ['draft', 'focus', 'segment', 'receipts', 'lastOffer', 'readCursor', 'pendingBatch', 'results', 'lastList', 'previousVoiceSessionAt', 'web', 'page'] as const;
 
 /**
  * What to store, given this request's session (`mine`) and the document as it
@@ -888,7 +888,7 @@ function isReadOnlyCall(ctx: AgentContext, call: HistoryToolCall): boolean {
 }
 
 /** Internal tools whose results bring web content into the conversation (§14.13). */
-const WEB_TOOLS = new Set(['web_search', 'browse_url', 'web_run', 'read_page']);
+const WEB_TOOLS = new Set(['web_search', 'browse_url', 'web_run', 'read_page', 'open_page']);
 
 /** URLs a web result of this conversation offered (the model may open those, §13.5). */
 function knownUrls(session: AgentSession): string[] {
@@ -1050,6 +1050,9 @@ async function runModelSteps(state: TurnState, system: string): Promise<void> {
     // Attribution: the model's words of this step are about the email in focus when the step started.
     const about = ctx.session.focus.threadId ?? null;
     const early = new Map<string, EarlyStart>();
+    // The answer after a web search this turn is about that search (assistant_text.webId → the answer sheet, §4.3).
+    const web = ctx.session.web;
+    const webId = web && web.at >= ctx.now.getTime() ? web.id : undefined;
     let step: ModelStep;
     try {
       step = await provider.step({
@@ -1063,7 +1066,7 @@ async function runModelSteps(state: TurnState, system: string): Promise<void> {
         maxTokens: MAX_TOKENS,
         signal: params.signal,
         onText: (delta) => {
-          ctx.emit({ type: 'assistant_text', text: delta, final: false, threadId: about });
+          ctx.emit({ type: 'assistant_text', text: delta, final: false, threadId: about, ...(webId ? { webId } : {}) });
           params.onSpokenDelta?.(!partial && state.spoken.length ? ` ${delta}` : delta);
           partial += delta;
         },
@@ -1085,7 +1088,7 @@ async function runModelSteps(state: TurnState, system: string): Promise<void> {
     }
     timer.modelCall(resolved.modelId, step, callStartedAt);
     if (step.text) {
-      ctx.emit({ type: 'assistant_text', text: step.text, final: true, threadId: about });
+      ctx.emit({ type: 'assistant_text', text: step.text, final: true, threadId: about, ...(webId ? { webId } : {}) });
       state.spoken.push(step.text);
     }
     const index = appendAssistant(seg, step.text, step.toolCalls);
@@ -1152,8 +1155,17 @@ function reflexFor(state: TurnState, text: string): ReflexAction | null {
     lastOffer: state.offer?.kind,
     canResume: !!session.focus.threadId && !!knownPlace(ctx, session.focus.threadId),
     offerCall: offerRun(state.offer) ?? undefined,
-    list: lastListOf(session, Date.now()) ? { kind: lastListOf(session, Date.now())!.kind, size: session.results?.refs.length ?? 0 } : undefined,
+    list: listState(session),
+    onPage: session.focus.subject === 'page',
+    webJustShown: session.focus.subject !== 'page' && lastListOf(session, Date.now())?.kind === 'web' && Date.now() - (session.lastList?.at ?? 0) < 2 * 60_000,
   });
+}
+
+/** The most recent list for ordinals: its kind and size (mail results or web sources). */
+function listState(session: AgentSession): { kind: 'mail' | 'web'; size: number } | undefined {
+  const list = lastListOf(session, Date.now());
+  if (!list) return undefined;
+  return { kind: list.kind, size: list.kind === 'web' ? session.web?.refs.length ?? 0 : session.results?.refs.length ?? 0 };
 }
 
 /** A pending unsubscribe is the newest pending item ("undo" cancels it first, §14.1). */

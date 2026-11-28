@@ -52,7 +52,7 @@ export async function run({ test, testAsync, assert, jiti, root, turn, doc, addT
       remember_contact: { email: 'dana@corp.com', note: 'Accountant.' }, recall_contact: { email: 'dana@corp.com' }, get_contact_history: { email: 'dana@corp.com', max: 3 },
     };
     // undo_send → undo (the session decides); search_emails → the structured search with the query as raw_query (S4)
-    const routedElsewhere = { undo_send: 'undo_last_action', search_emails: 'search_mail_run' };
+    const routedElsewhere = { undo_send: 'undo_last_action', search_emails: 'search_mail_run', web_search: 'web_run', browse_url: 'open_page' };
     Object.assign(samples, { search_emails: { query: 'from:(maya) lab' }, web_search: { query: 'boston weather' } });
     for (const name of V1_NAMES) {
       const alias = v2.aliasToV2({ name, args: samples[name] || {} });
@@ -66,6 +66,8 @@ export async function run({ test, testAsync, assert, jiti, root, turn, doc, addT
       assert.equal(back.name, routedElsewhere[name] || name, `${name} → ${alias.name}${alias.args.action ? `:${alias.args.action}` : ''} → ${back.name}`);
       if (samples[name] && !routedElsewhere[name]) for (const [k, v] of Object.entries(samples[name])) assert.deepEqual(back.args[k], v, `${name}.${k} survives the round trip`);
       if (name === 'search_emails') assert.equal(back.args.raw_query, 'from:(maya) lab');
+      if (name === 'web_search') assert.equal(back.args.query, 'boston weather');
+      if (name === 'browse_url') assert.equal(back.args.url, 'https://example.com/a');
     }
     // the session decides what "undo" means: a pending send first
     assert.equal(tools.resolveCall('undo', {}, { pendingSend: { draftId: 'd', to: [], subject: '', commitAt: 1, createdAt: 1 } }).name, 'undo_send');

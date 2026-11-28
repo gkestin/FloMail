@@ -141,7 +141,7 @@ export const navigateTool: AgentTool = {
     if (action === 'open') {
       const target = str(args, 'target') || '';
       if (target === 'more') return { name: 'results_more', args: {} };
-      if (/^https?:\/\//i.test(target)) return { name: 'browse_url', args: { url: target } };
+      if (/^https?:\/\//i.test(target)) return { name: 'open_page', args: { url: target } };
       if (/^[rw]\d+$/i.test(target)) return { name: 'open_ref', args: { ref: target.toLowerCase() } };
       return { name: 'open_thread', args: { thread_id: target } };
     }
@@ -350,8 +350,7 @@ export const webTool: AgentTool = {
   statusLabel: 'Searching the web…',
   spokenLabel: 'One sec — searching the web.',
   readOnly: true,
-  // Until the provider layer lands (S7): the v1 web search.
-  route: (args) => ({ name: 'web_search', args: pick(args, ['query']) }),
+  route: (args) => ({ name: 'web_run', args: pick(args, ['query', 'about_email']) }),
   execute: routedOnly,
 };
 
@@ -414,6 +413,7 @@ export const V1_TO_V2: Readonly<Record<string, Alias>> = {
   open_thread: (a) => ({ name: 'navigate', args: { action: 'open', target: str(a, 'thread_id') || '' } }),
   open_ref: (a) => ({ name: 'navigate', args: { action: 'open', target: str(a, 'ref') || '' } }),
   browse_url: (a) => ({ name: 'navigate', args: { action: 'open', target: str(a, 'url') || '' } }),
+  open_page: (a) => ({ name: 'navigate', args: { action: 'open', target: str(a, 'url') || '' } }),
   start_triage: (a) => ({ name: 'navigate', args: { action: 'start_triage', ...pick(a, ['include_fyi']) } }),
   read_email_aloud: (a) => ({ name: 'read_aloud', args: a.resume === true ? { what: 'resume' } : { what: 'email', which: str(a, 'which') === 'all' || str(a, 'which') === 'message' ? str(a, 'which') : 'latest', ...pick(a, ['message_id', 'thread_id']) } }),
   read_draft_aloud: (a) => ({ name: 'read_aloud', args: { what: 'draft', ...(a.read === true ? { full: true } : {}) } }),
