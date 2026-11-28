@@ -159,7 +159,7 @@ function installSampler() {
 // ── one run ────────────────────────────────────────────────────────────────────
 async function openPage(base, sc, viewport) {
   const fx = fixture(sc.fixture);
-  const timeline = buildTimeline([{ silence: 120_000 }], path.join(work, `${sc.id}.wav`));
+  const timeline = buildTimeline(sc.audio ?? [{ silence: 120_000 }], path.join(work, `${sc.id}.wav`));
   const browser = await chromium.launch({ args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${timeline.file}`, '--autoplay-policy=no-user-gesture-required'] });
   const context = await browser.newContext({ permissions: ['microphone'], viewport, reducedMotion: sc.reduced ? 'reduce' : 'no-preference', deviceScaleFactor: 2 });
   const page = await context.newPage();
@@ -617,6 +617,62 @@ const scenarios = [
       await sleep(700);
       const gone = !(await page.$('[data-testid="vf-back-to-reading"]'));
       results.push({ name: '"Back to reading" scrolls back and follows again', pass: gone });
+      return results;
+    },
+  },
+  {
+    id: 'false-barge',
+    fixture: 'read-start-resume',
+    plan: longPlan(),
+    phoneOnly: true,
+    // Quiet nearby speech the recogniser hears as backchannel, then street noise it hears as nothing.
+    audio: [{ silence: 12_000 }, { say: 'cmd', gain: 0.18, text: 'yeah okay' }, { silence: 3500 }, { noise: 1600, level: 0.04, text: '' }, { silence: 90_000 }],
+    title: 'False barge-in (nearby speech, street noise) during a read: the voice ducks and comes back; no pause, no caption',
+    async run({ page, flux, desktop }) {
+      const results = [];
+      await waitTrace(page, turnsDone(1), 30_000);
+      flux.say('Read it.', 700);
+      await page.waitForSelector('[data-testid="vf-reading"][data-state="reading"]', { timeout: 15_000 }).catch(() => undefined);
+      const restored = await waitTrace(page, `(t) => t.filter((e) => e.type === 'duck_restore').length >= 2`, 40_000);
+      await sleep(600);
+      const tr = await trace(page);
+      const readAt = tr.find((e) => e.type === 'read')?.t ?? 0;
+      const ducks = tr.filter((e) => e.type === 'duck' && e.t > readAt);
+      const restores = tr.filter((e) => e.type === 'duck_restore' && e.t > readAt);
+      results.push({ name: 'voice onset ducked the read (twice: speech, noise)', pass: ducks.length >= 2, detail: `${ducks.length} ducks` });
+      results.push({ name: 'nothing admitted: the volume came back (≈ 1.5 s, longer while words kept arriving)', pass: restored && restores.every((r) => r.why === 'nothing admitted'), detail: restores.map((r) => r.why).join(', ') });
+      results.push({ name: 'no barge-in, no pause: the read went on', pass: !tr.some((e) => e.type === 'barge_in' && e.t > readAt) && (await page.evaluate(() => document.querySelector('[data-testid="vf-reading"]')?.getAttribute('data-state'))) === 'reading' });
+      const dom = await page.evaluate(() => window.__dom);
+      results.push({ name: 'no caption of the user appeared', pass: !dom.some((d) => d.t > readAt && d.caption && /yeah|okay/i.test(d.caption)) });
+      const heard = tr.filter((e) => e.type === 'ignored' && e.t > readAt).map((e) => e.text);
+      results.push({ name: 'what the recogniser heard was ignored as backchannel', pass: heard.length === 0 || heard.every((t) => /yeah|okay/i.test(t) || !t), detail: heard.join(' | ') || 'nothing transcribed' });
+      return results;
+    },
+  },
+  {
+    id: 'barge-duck',
+    fixture: 'read-start-resume',
+    plan: longPlan(),
+    phoneOnly: true,
+    delays: { 2: 300 },
+    audio: [{ silence: 12_000 }, { say: 'short', text: 'Who is Maya?' }, { silence: 90_000 }],
+    title: 'A real question during a read: duck at onset, stop on the first admitted words',
+    async run({ page, flux }) {
+      const results = [];
+      await waitTrace(page, turnsDone(1), 30_000);
+      flux.say('Read it.', 700);
+      await page.waitForSelector('[data-testid="vf-reading"][data-state="reading"]', { timeout: 15_000 }).catch(() => undefined);
+      const cut = await waitTrace(page, `(t) => t.some((e) => e.type === 'barge_in')`, 40_000);
+      await sleep(500);
+      const tr = await trace(page);
+      const readAt = tr.find((e) => e.type === 'read')?.t ?? 0;
+      const barge = tr.find((e) => e.type === 'barge_in' && e.t > readAt);
+      const duck = tr.find((e) => e.type === 'duck' && barge && e.t > readAt && e.t < barge.t);
+      const firstInterim = tr.find((e) => e.type === 'stt_interim' && barge && e.t > readAt && e.t <= barge.t + 1 && e.text);
+      const admittedInterim = tr.filter((e) => e.type === 'stt_interim' && barge && e.t > readAt && e.t <= barge.t + 1).at(-1);
+      results.push({ name: 'the question stopped the read', pass: cut });
+      results.push({ name: 'it ducked first, on voice energy, before any words were recognised', pass: !!duck && !!firstInterim && duck.t < firstInterim.t, detail: duck && firstInterim ? `duck ${Math.round(firstInterim.t - duck.t)} ms before the first words` : 'n/a' });
+      results.push({ name: 'it stopped within 200 ms of the first admitted words', pass: !!barge && !!admittedInterim && barge.t - admittedInterim.t <= 200, detail: barge && admittedInterim ? `${Math.round(barge.t - admittedInterim.t)} ms` : 'n/a' });
       return results;
     },
   },

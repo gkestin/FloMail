@@ -20,8 +20,29 @@ export function loadFixture(name) {
 
 const silence = (ms) => Buffer.alloc(Math.round(ms) * BYTES_PER_MS);
 
+/** Deterministic noise (street-like hiss) at `level` RMS. */
+function noisePcm(ms, level, seed = 11) {
+  const n = Math.round((ms / 1000) * RATE);
+  const out = Buffer.alloc(n * 2);
+  let x = seed;
+  for (let i = 0; i < n; i++) {
+    x = (x * 1103515245 + 12345) & 0x7fffffff;
+    const v = ((x / 0x7fffffff) * 2 - 1) * level * Math.sqrt(3);
+    out.writeInt16LE(Math.max(-32768, Math.min(32767, Math.round(v * 32767))), i * 2);
+  }
+  return out;
+}
+
+function scaled(pcm, gain) {
+  if (gain === undefined || gain === 1) return pcm;
+  const out = Buffer.alloc(pcm.length);
+  for (let i = 0; i < pcm.length; i += 2) out.writeInt16LE(Math.max(-32768, Math.min(32767, Math.round(pcm.readInt16LE(i) * gain))), i);
+  return out;
+}
+
 /**
- * parts: [{ silence: ms } | { say: 'short' | 'stop' | 'cmd' }]
+ * parts: [{ silence: ms } | { say: 'short' | 'stop' | 'cmd', gain?, text? } | { noise: ms, level, text? }]
+ * `text` overrides what the mocked recogniser "hears" for that part ('' = nothing intelligible).
  * Returns the WAV path and where each utterance starts (ms into the loop).
  */
 export function buildTimeline(parts, outFile) {
@@ -32,10 +53,14 @@ export function buildTimeline(parts, outFile) {
     if (part.silence) {
       buffers.push(silence(part.silence));
       at += part.silence;
+    } else if (part.noise) {
+      buffers.push(noisePcm(part.noise, part.level ?? 0.03));
+      utterances.push({ name: 'noise', text: part.text ?? '', startMs: at, ms: part.noise });
+      at += part.noise;
     } else {
       const f = loadFixture(part.say);
-      buffers.push(f.pcm);
-      utterances.push({ name: f.name, text: f.text, startMs: at, ms: f.ms });
+      buffers.push(scaled(f.pcm, part.gain));
+      utterances.push({ name: f.name, text: part.text ?? f.text, startMs: at, ms: f.ms });
       at += f.ms;
     }
   }

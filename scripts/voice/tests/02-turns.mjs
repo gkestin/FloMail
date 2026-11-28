@@ -172,10 +172,15 @@ export async function run({ test, load, assert }) {
     assert.deepEqual(barge.admit('Hmm', busy), { admit: false, reason: 'too_short' });
     assert.deepEqual(barge.admit('Tomorrow', busy), { admit: false, reason: 'too_short' });
     assert.deepEqual(barge.admit('Not now', busy), { admit: true, stop: false, bargeIn: true });
-    for (const w of ['Skip', 'Archive', 'Yeah', 'Yes', 'Yep', 'Sure', 'Okay', 'OK', 'Correct', 'Right', 'Thanks', 'No', 'Nope']) {
+    for (const w of ['Skip', 'Archive', 'Yes', 'Sure', 'Correct', 'Thanks', 'No', 'Nope']) {
       assert.deepEqual(barge.admit(w, busy), { admit: true, stop: false, bargeIn: true }, w);
       assert.equal(barge.isCommandWord(w.toLowerCase()), true, w);
     }
+    // VOICE-UX L17: while the voice is audible, backchannel does not stop it ("ok", "yeah", "mm", "alright")…
+    for (const w of ['Yeah', 'Okay', 'OK', 'Yep', 'Alright', 'Mm', 'Yeah okay', 'Mm-hm right']) assert.deepEqual(barge.admit(w, busy), { admit: false, reason: 'too_short' }, w);
+    assert.equal(barge.admit('Yeah but who is Dana', busy).admit, true, 'two real words');
+    // …while it thinks (nothing audible) a short answer still counts (reviewer finding 9).
+    for (const w of ['Yeah', 'Okay', 'Right']) assert.deepEqual(barge.admit(w, { ...busy, agentAudible: false }), { admit: true, stop: false, bargeIn: true }, w);
     // idle agent: any word starts an utterance, and it is not a barge-in
     assert.deepEqual(barge.admit('Tomorrow', quiet), { admit: true, stop: false, bargeIn: false });
   });
@@ -474,10 +479,17 @@ export async function run({ test, load, assert }) {
       { type: 'state', state: 'hearing' },
     ]);
 
-    // "Yeah." / "No." are command words now: they interrupt at once
+    // "No." is a command word: it interrupts at once. "Yeah." over the audible voice is backchannel (L17):
+    // it does not stop the voice, and still answers if the agent stops within the window.
     const d = manager();
     speaking(d);
-    assert.deepEqual(types(d.m.handle({ type: 'sttFinal', text: 'Yeah.' })), ['interrupt', 'userFinal', 'state']);
+    assert.deepEqual(types(d.m.handle({ type: 'sttFinal', text: 'No.' })), ['interrupt', 'userFinal', 'state']);
+    const e = manager();
+    speaking(e);
+    assert.deepEqual(e.m.handle({ type: 'sttFinal', text: 'Yeah.' }), []);
+    e.clock.t = 700;
+    e.m.handle({ type: 'turnEnded' });
+    assert.deepEqual(types(e.m.handle({ type: 'speech', pending: false, audible: false })), ['userFinal', 'state']);
   });
 
   await test('turn manager: with voice interrupt off nothing interrupts while audible; tap does', () => {

@@ -34,6 +34,17 @@ export function isCommandWord(word: string): boolean {
   return COMMAND_WORDS.has(word);
 }
 
+/**
+ * Backchannel while the agent is audibly talking (VOICE-UX L17): "ok", "yeah",
+ * "mm", "alright" do not stop it. (A talked-over "Yeah." still answers a
+ * question if the agent stops within DEFERRED_FINAL_MS — turn-manager.)
+ */
+const BACKCHANNEL = new Set(['ok', 'okay', 'yeah', 'yep', 'yup', 'mm', 'mmm', 'mhm', 'mmhm', 'hmm', 'hm', 'uh', 'um', 'huh', 'alright', 'all', 'right', 'uhhuh', 'uh-huh']);
+
+export function isBackchannel(word: string): boolean {
+  return BACKCHANNEL.has(word);
+}
+
 /** Same word, or a form of it: "archive" ~ "archived", "read" ~ "reading". */
 export function wordsAlike(a: string, b: string): boolean {
   if (a === b) return true;
@@ -270,6 +281,8 @@ export function admit(text: string, ctx: AdmissionContext): Admission {
   const stop = leadingStopWords(heard) > 0;
   if (!ctx.agentBusy) return { admit: true, stop: false, bargeIn: false };
   if (ctx.agentAudible && !ctx.voiceInterrupt) return { admit: false, reason: 'voice_interrupt_off' };
-  if (stop || heard.length >= 2 || heard.some(isCommandWord)) return { admit: true, stop, bargeIn: true };
+  // While the voice is audible, backchannel words do not count (L17: ≥ 2 words that are not fillers, or a control word).
+  const counted = ctx.agentAudible ? heard.filter((w) => !BACKCHANNEL.has(w)) : heard;
+  if (stop || counted.length >= 2 || counted.some(isCommandWord)) return { admit: true, stop, bargeIn: true };
   return { admit: false, reason: 'too_short' };
 }

@@ -29,6 +29,8 @@ interface CaptureEvents {
   error: { kind: CaptureErrorKind; message: string };
   /** The AudioContext stopped running (iOS re-suspends on interruptions) or came back. */
   running: boolean;
+  /** Voice energy rose above the floor while the agent plays (duck-then-commit, VOICE-UX L17). */
+  onset: { rms: number; floor: number };
 }
 
 function classify(e: unknown): CaptureErrorKind {
@@ -68,6 +70,7 @@ export class MicCapture {
   private sink: GainNode | null = null;
   private started = false;
   private muted = false;
+  private playback = false;
   private rebuildTimer: ReturnType<typeof setTimeout> | null = null;
   private rebuilding = false;
   /** Bumped by every stop(): a getUserMedia that resolves afterwards belongs to nobody. */
@@ -96,6 +99,16 @@ export class MicCapture {
 
   onRunning(fn: (running: boolean) => void): () => void {
     return this.events.on('running', fn);
+  }
+
+  onOnset(fn: (onset: { rms: number; floor: number }) => void): () => void {
+    return this.events.on('onset', fn);
+  }
+
+  /** The agent's audio is playing: the worklet learns the floor and may report an onset. */
+  setPlayback(on: boolean): void {
+    this.playback = on;
+    this.node?.port.postMessage({ type: 'playback', value: on });
   }
 
   /** Call from a user gesture when possible: resumes the context and opens the mic. */
@@ -152,13 +165,18 @@ export class MicCapture {
       return false;
     }
     const node = new AudioWorkletNode(this.ctx, PROCESSOR_NAME, { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 1, channelCountMode: 'explicit' });
-    node.port.onmessage = (event: MessageEvent<{ type: string; pcm: ArrayBuffer; rms: number }>) => {
+    node.port.onmessage = (event: MessageEvent<{ type: string; pcm: ArrayBuffer; rms: number; floor?: number }>) => {
+      if (event.data?.type === 'onset') {
+        this.events.emit('onset', { rms: event.data.rms, floor: event.data.floor ?? 0 });
+        return;
+      }
       if (event.data?.type !== 'frame') return;
       const frame: CaptureFrame = { pcm: new Int16Array(event.data.pcm), rms: event.data.rms };
       this.events.emit('frame', frame);
       this.events.emit('level', frame.rms);
     };
     node.port.postMessage({ type: 'mute', value: this.muted });
+    node.port.postMessage({ type: 'playback', value: this.playback });
     const source = this.ctx.createMediaStreamSource(stream);
     // A silent path to the destination keeps the worklet pulled on every browser.
     const sink = this.ctx.createGain();

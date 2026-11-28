@@ -12,6 +12,20 @@ const OUT_RATE = 16000;
 const FRAME_SAMPLES = 1280;
 const FIR_TAPS = 63;
 
+/*
+ * Voice onset for duck-then-commit (docs/VOICE-UX.md L17): RMS of 20 ms windows;
+ * while the agent's audio plays, a running floor (what the echo canceller lets
+ * through, the room) is learned; two consecutive windows above
+ * max(ONSET_ABS_FLOOR, ONSET_K × floor) post {type:'onset'}. Then a refractory
+ * stretch of quiet windows before the next one.
+ */
+const WINDOW_SAMPLES = 320;
+const ONSET_ABS_FLOOR = 0.012;
+const ONSET_K = 3;
+const ONSET_WINDOWS = 2;
+const REFRACTORY_WINDOWS = 15;
+const FLOOR_INIT = 0.003;
+
 /** Windowed-sinc (Blackman) low-pass at 0.45 x the output rate, unity DC gain. */
 function designLowpass(inRate, outRate, taps) {
   const fc = Math.min(0.5, (0.45 * outRate) / inRate);
@@ -80,9 +94,39 @@ class CaptureProcessor extends AudioWorkletProcessor {
     this.fill = 0;
     this.sumSquares = 0;
     this.muted = false;
+    this.playback = false;
+    this.winSum = 0;
+    this.winFill = 0;
+    this.floor = FLOOR_INIT;
+    this.above = 0;
+    this.quiet = REFRACTORY_WINDOWS;
     this.port.onmessage = (event) => {
       if (event.data && event.data.type === 'mute') this.muted = !!event.data.value;
+      if (event.data && event.data.type === 'playback') {
+        this.playback = !!event.data.value;
+        this.above = 0;
+      }
     };
+  }
+
+  /** One 20 ms window of (post-mute) audio. */
+  onWindow(rms) {
+    const threshold = Math.max(ONSET_ABS_FLOOR, ONSET_K * this.floor);
+    if (rms > threshold) {
+      this.above += 1;
+      if (this.above === ONSET_WINDOWS && this.playback && this.quiet >= REFRACTORY_WINDOWS) {
+        this.port.postMessage({ type: 'onset', rms, floor: this.floor, threshold });
+        this.quiet = 0;
+      }
+      // Steady loud noise must not hold the detector above its threshold for good: creep up.
+      this.floor = this.floor * 0.995 + rms * 0.005;
+      return;
+    }
+    this.above = 0;
+    this.quiet += 1;
+    // The floor: down quickly; up faster while the agent plays (its echo residue is what must not count).
+    const up = this.playback ? 0.03 : 0.01;
+    this.floor = rms < this.floor ? this.floor * 0.8 + rms * 0.2 : this.floor * (1 - up) + rms * up;
   }
 
   process(inputs) {
@@ -98,6 +142,12 @@ class CaptureProcessor extends AudioWorkletProcessor {
       const v = this.muted ? 0 : Math.max(-1, Math.min(1, samples[i]));
       this.frame[this.fill++] = v < 0 ? v * 32768 : v * 32767;
       this.sumSquares += v * v;
+      this.winSum += v * v;
+      if (++this.winFill === WINDOW_SAMPLES) {
+        this.onWindow(Math.sqrt(this.winSum / WINDOW_SAMPLES));
+        this.winSum = 0;
+        this.winFill = 0;
+      }
       if (this.fill === FRAME_SAMPLES) {
         const pcm = this.frame;
         const rms = Math.sqrt(this.sumSquares / FRAME_SAMPLES);

@@ -16,6 +16,7 @@ import { profileFor } from './assembler';
 import { getVoiceAudioContext, resumeAudio } from './audio-context';
 import { MicCapture, liveMicTracks, stopAllMicTracks } from './capture';
 import type { CardAction, ClientTurnMetrics, ReadingReport, ServerTurnMetrics, SttProviderId, TtsProviderId, VoiceGrants, VoiceTokenRequest, VoiceTurnEvent } from './contract';
+import { DuckController } from './duck';
 import { EARCON_REPEAT_MS, type EarconName } from './earcons';
 import { IdleWatch, autoPauseNotice, type AutoPauseReason } from './idle';
 import { ProviderLinks } from './links';
@@ -196,6 +197,8 @@ export class VoiceEngine {
   private readCutListeners = new Set<(why: InterruptReason) => void>();
   /** A speed chosen in the session (reading transport / "faster"), over the setting. */
   private speedOverride: number | null = null;
+  /** Duck then commit (L17): voice onset ducks the agent; admitted words stop it; else it comes back. */
+  private readonly duck = new DuckController();
 
   constructor(private readonly opts: VoiceEngineOptions) {
     this.trace = opts.trace ?? noTrace;
@@ -335,6 +338,7 @@ export class VoiceEngine {
           if (stt?.needsAudio) stt.sendAudio(frame.pcm);
         }),
         capture.onLevel((level) => this.levelListeners.forEach((fn) => fn(level))),
+        capture.onOnset((onset) => this.onVoiceOnset(onset)),
         capture.onError((e) => this.fail(e.kind === 'denied' ? 'Microphone access was blocked.' : `The microphone stopped working (${e.message}).`)),
         capture.onRunning((isRunning) => this.view.set({ needsGesture: !isRunning })),
       );
@@ -617,6 +621,8 @@ export class VoiceEngine {
   private onSttInterim(text: string): void {
     const now = performance.now();
     this.trace('stt_interim', { text });
+    // Someone is still talking while the voice is ducked: wait longer before bringing it back.
+    this.duck.interim(now);
     if (this.turns.liveText === '') this.speechStartAt = now;
     this.lastSpeechAt = now;
     this.input({ type: 'sttInterim', text });
@@ -967,6 +973,7 @@ export class VoiceEngine {
   // ── clock ──────────────────────────────────────────────────────────────────
 
   private tick(): void {
+    if (this.duck.tick(performance.now()) === 'restore') this.restoreFromDuck('nothing admitted');
     this.queue.tick();
     const changes = this.queue.collectReveals();
     this.reveals.apply(changes);
@@ -1021,6 +1028,9 @@ export class VoiceEngine {
     const audible = !!this.playback?.isPlaying() || !!this.links.tts?.clock?.isPlaying();
     if (audible !== this.wasAudible) {
       this.wasAudible = audible;
+      this.capture?.setPlayback(audible);
+      // The voice stopped (admitted barge-in, or it ended): the next one starts at full volume.
+      if (!audible && this.duck.settled() === 'restore') this.restoreFromDuck(this.view.get().state === 'hearing' ? 'admitted' : 'audio ended');
       if (audible) {
         this.metrics.firstAudio(performance.now());
         this.publishTimings();
@@ -1029,6 +1039,23 @@ export class VoiceEngine {
       this.applyMute();
     }
     this.input({ type: 'speech', pending: this.queue.pending, audible });
+  }
+
+  /**
+   * Voice energy while the agent is audible (L17): the voice ducks to 25 % within
+   * 150 ms, with no visual change; admitted words then stop it (turn manager), or
+   * it comes back after DUCK_RESTORE_MS with nothing admitted.
+   */
+  private onVoiceOnset(onset: { rms: number; floor: number }): void {
+    const enabled = this.opts.prefs().voiceInterrupt && !this.view.get().muted;
+    if (this.duck.onset(performance.now(), { audible: this.wasAudible, enabled }) !== 'duck') return;
+    this.playback?.duck();
+    this.trace('duck', { rms: Math.round(onset.rms * 1000) / 1000, floor: Math.round(onset.floor * 1000) / 1000 });
+  }
+
+  private restoreFromDuck(why: string): void {
+    this.playback?.restore();
+    this.trace('duck_restore', { why });
   }
 
   /** The settings, with the session's speed over them. */
