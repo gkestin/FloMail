@@ -27,6 +27,7 @@ import {
   DOCK_ALERT_MS,
   INBOX_CARD,
   isEmailRef,
+  newerPending,
   offerPrimary,
   outcomeSlot,
   PAGE_REF,
@@ -49,7 +50,7 @@ import { ReadingView } from './ReadingView';
 import { browserHintStorage, HINT_MS, HINT_TEXT, HintBook, type HintId } from './hints';
 import { useReading } from './useReading';
 import { actionsFor, batchLabels, cardModel, draftForThread, nameForAddress, pageCardModel, TOOL_ACTION, type ActionId } from './model';
-import { AnswerSheet, PageCardContent, ResultsCardContent, ToolsContext, type ToolsApi } from './Tools';
+import { AnswerSheet, needsYouCount, PageCardContent, ResultsCardContent, ToolsContext, useSpeakingRow, type ToolsApi } from './Tools';
 import { firstPlace } from '@/lib/agent/read-plan';
 import s from './focus.module.css';
 
@@ -716,9 +717,9 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
       const st = stateRef.current;
       // One undo rule (VOICE-TOOLS §13.3, §14.1): the newest PENDING item first (a send or an unsubscribe) —
       // cancelling is the safe direction — then the undo stack.
-      const pending = st.voice.pending[st.voice.pending.length - 1];
+      const pending = newerPending(st);
       const send = st.pendingSend;
-      if (pending && (!send || pending.at >= send.createdAt) && !undoId) {
+      if (pending && !undoId) {
         card_({ kind: 'undo', undoId: pending.id });
         return;
       }
@@ -731,7 +732,7 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
         completeTransition();
         propsRef.current.onUndoSend();
         // Not the newest action: say which one it was and what the next undo does (§14.1).
-        const newer = st.voice.receipt && st.voice.receipt.kind === 'action' && st.voice.receipt.undo && st.voice.receipt.at > send.createdAt ? st.voice.receipt : null;
+        const newer = st.voice.receipt && st.voice.receipt.kind === 'action' && st.voice.receipt.undo && st.voice.sendAt !== null && st.voice.receipt.at > st.voice.sendAt ? st.voice.receipt : null;
         if (newer) agent.dispatch({ type: 'notice', text: `Stopped the send — undo again for ${newer.who ? `${newer.who.split(' ')[0]}’s` : 'the last one'}.` });
         return;
       }
@@ -829,6 +830,12 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
         : null;
   const canPrevious = resultsShown || pageShown ? true : inResults ? true : atIndex > 0;
   const canSkip = resultsShown ? resultsShown.rows.length > 0 : pageShown ? false : inResults ? true : togo !== null && togo > 0;
+  // The row being heard on the results card carries the T1 bar (speak.ref {resultsId, row}).
+  const rowLines = useMemo(
+    () => (resultsShown ? Object.entries(view.voice.rowLines).filter(([, l]) => l.resultsId === resultsShown.id).map(([key, l]) => ({ key, row: l.row })) : []),
+    [view.voice.rowLines, resultsShown],
+  );
+  const speakingRow = useSpeakingRow(session.reveals, rowLines);
   // The answer sheet sits over the card body, above the outcome slot (never over a pending item or a failure).
   const sheet = view.voice.sheet && !readerSnap && !batch ? view.voice.sheet : null;
 
@@ -883,10 +890,12 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
                   <div className={s.scroll} data-scroll="1">
                     <ResultsCardContent
                       results={resultsShown}
+                      speakingRef={speakingRow}
                       onOpen={(ref) => openRef(ref, resultsShown.id)}
                       onClose={() => card_({ kind: 'close_results', resultsId: resultsShown.id })}
                       onMore={() => card_({ kind: 'results_more', resultsId: resultsShown.id })}
-                      onArchiveFyi={() => session.sendText('Archive the FYI ones.')}
+                      // C0.1: "Archive all" on the FYI row is one batch (archive_rows): one receipt, one undo.
+                      onArchiveFyi={() => card_({ kind: 'archive_rows', resultsId: resultsShown.id, refs: resultsShown.rows.slice(needsYouCount(resultsShown)).map((r) => r.ref) })}
                     />
                   </div>
                 ) : pageShown ? (

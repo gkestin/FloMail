@@ -6,6 +6,7 @@
 export async function run({ test, load, assert, root }) {
   await runC1({ test, load, assert });
   await runFixtures({ test, load, assert, root });
+  await runReview({ test, load, assert, root });
 }
 
 async function runC1({ test, load, assert }) {
@@ -447,5 +448,145 @@ export async function runFixtures({ test, load, assert, root }) {
         assert.equal(s.voice.traces.length, 0);
       },
     });
+  });
+}
+
+// ── review round: pending commits by id, newest pending first, no inferred failures, rows in the speech ──
+export async function runReview({ test, load, assert, root }) {
+  const vm = await load('src/lib/agent/view-model.ts');
+  const { PendingCommitter, COMMIT_RETRY_MS, COMMIT_BUSY_MS } = await load('src/lib/voice/pending-commits.ts');
+  const { completeToolsFixture, loadToolsFixture } = await import(`${root}/scripts/voice/e2e-tools.mjs`);
+
+  function committer(answers) {
+    const clock = { t: 0 };
+    const timers = [];
+    const calls = [];
+    const answered = [];
+    const c = new PendingCommitter({
+      now: () => clock.t,
+      setTimer: (fn, ms) => {
+        const timer = { at: clock.t + ms, fn, live: true };
+        timers.push(timer);
+        return () => (timer.live = false);
+      },
+      commit: async (kind, id) => {
+        calls.push([clock.t, id]);
+        const a = answers[id]?.shift();
+        if (a instanceof Error) throw a;
+        return a ?? { status: 'done', events: [{ type: 'pending_committed', id, kind }] };
+      },
+      answer: (id, r) => answered.push([id, r.status]),
+    });
+    const advance = async (to) => {
+      for (;;) {
+        const next = timers.filter((x) => x.live && x.at <= to).sort((a, b) => a.at - b.at)[0];
+        if (!next) break;
+        clock.t = next.at;
+        next.live = false;
+        next.fn();
+        await new Promise((r) => setImmediate(r));
+      }
+      clock.t = to;
+    };
+    return { c, clock, calls, answered, advance };
+  }
+
+  await test('M1: each pending item has its own timer and commits with its id at its own time; a row that goes takes its timer with it', async () => {
+    const x = committer({});
+    x.c.sync([{ id: 'a', kind: 'unsubscribe', commitAt: 10_000 }, { id: 'b', kind: 'unsubscribe', commitAt: 14_000 }]);
+    await x.advance(10_000);
+    assert.deepEqual(x.calls, [[10_000, 'a']]);
+    x.c.sync([{ id: 'b', kind: 'unsubscribe', commitAt: 14_000 }]);
+    await x.advance(13_999);
+    assert.equal(x.calls.length, 1, 'b waits for its own commitAt (its undo window is whole)');
+    await x.advance(14_000);
+    assert.deepEqual(x.calls.map((c) => c[1]), ['a', 'b']);
+    // undone before its time: no commit ever
+    const y = committer({});
+    y.c.sync([{ id: 'c', kind: 'unsubscribe', commitAt: 10_000 }]);
+    y.c.sync([]);
+    await y.advance(60_000);
+    assert.deepEqual(y.calls, []);
+  });
+
+  await test('M1: a retry (network error, retrying, busy) re-arms THAT item only — it never commits the next one early', async () => {
+    const x = committer({ a: [new Error('offline'), { status: 'retrying', events: [], commitAt: 40_000 }, { status: 'busy', events: [] }] });
+    x.c.sync([{ id: 'a', kind: 'unsubscribe', commitAt: 10_000 }]);
+    await x.advance(10_000);
+    // the first try failed on the network; the row for a is undone, b arrives with its own window
+    x.c.sync([{ id: 'b', kind: 'unsubscribe', commitAt: 30_000 }]);
+    await x.advance(29_999);
+    assert.deepEqual(x.calls, [[10_000, 'a']], 'a\'s retry died with its row; b is not committed early');
+    await x.advance(30_000);
+    assert.deepEqual(x.calls.map((c) => c[1]), ['a', 'b']);
+    // retrying with the server's new time; then busy → look again a little later
+    const y = committer({ a: [{ status: 'retrying', events: [], commitAt: 40_000 }, { status: 'busy', events: [] }] });
+    y.c.sync([{ id: 'a', kind: 'unsubscribe', commitAt: 10_000 }]);
+    await y.advance(10_000);
+    await y.advance(39_999);
+    assert.equal(y.calls.length, 1, 'waits for the server\'s new commitAt');
+    await y.advance(40_000);
+    assert.equal(y.calls.length, 2);
+    await y.advance(40_000 + COMMIT_BUSY_MS);
+    assert.deepEqual(y.calls.map((c) => c[0]), [10_000, 40_000, 40_000 + COMMIT_BUSY_MS]);
+    assert.ok(COMMIT_RETRY_MS > COMMIT_BUSY_MS);
+  });
+
+  await test('M1: settlePending — "gone" drops the row and its Done-list Undo; a new commitAt moves both', () => {
+    let s = vm.initialAgentView('voice');
+    s = vm.applyUIEvent(s, { type: 'pending_action', pending: { id: 'p1', kind: 'unsubscribe', threadId: 't1', label: 'Unsubscribing from Klarna', commitAt: 10_000 } });
+    s = vm.applyUIEvent(s, { type: 'pending_action', pending: { id: 'p2', kind: 'unsubscribe', threadId: 't2', label: 'Unsubscribing from Shop', commitAt: 12_000 } });
+    assert.equal(vm.outcomeSlot(s, Date.now()).pending.id, 'p2', 'the slot shows the newest; the Done list has both');
+    assert.equal(s.voice.done.filter((d) => d.undo).length, 2);
+    let t = vm.settlePending(s, 'p2', { commitAt: 50_000 });
+    assert.equal(t.voice.pending.find((p) => p.id === 'p2').commitAt, 50_000);
+    assert.equal(t.voice.done.find((d) => d.undo?.id === 'p2').undo.expiresAt, 50_000);
+    t = vm.settlePending(t, 'p2', { gone: true });
+    assert.deepEqual(t.voice.pending.map((p) => p.id), ['p1']);
+    assert.equal(t.voice.done.find((d) => d.threadId === 't2').undo, undefined);
+    assert.equal(vm.outcomeSlot(t, Date.now()).pending.id, 'p1');
+  });
+
+  await test('M2: the newest pending item comes first — a newer unsubscribe makes the send guard stand down; an older one does not', () => {
+    const send = { type: 'send_pending', pending: { draftId: 'd1', to: ['p@x.edu'], subject: 'Re', commitAt: Date.now() + 30_000, createdAt: Date.now() } };
+    const unsub = { type: 'pending_action', pending: { id: 'p1', kind: 'unsubscribe', threadId: 't1', label: 'Unsubscribing from Klarna', commitAt: Date.now() + 10_000 } };
+    const sendThenUnsub = [send, unsub].reduce((st, e) => vm.applyUIEvent(st, e), vm.initialAgentView('voice'));
+    assert.equal(vm.newerPending(sendThenUnsub)?.id, 'p1', 'the unsubscribe is newer: "undo" is the server\'s (it stops the unsubscribe and names it)');
+    assert.equal(vm.outcomeSlot(sendThenUnsub, Date.now()).type, 'pending');
+    let unsubThenSend = [unsub].reduce((st, e) => vm.applyUIEvent(st, e), vm.initialAgentView('voice'));
+    unsubThenSend = { ...unsubThenSend, voice: { ...unsubThenSend.voice, pending: unsubThenSend.voice.pending.map((p) => ({ ...p, at: p.at - 1000 })) } };
+    unsubThenSend = vm.applyUIEvent(unsubThenSend, send);
+    assert.equal(vm.newerPending(unsubThenSend), null, 'the send is newer: the guard keeps it');
+    assert.equal(vm.outcomeSlot(unsubThenSend, Date.now()).type, 'sending');
+    // a reminder added to the same send keeps its time
+    const again = vm.applyUIEvent(unsubThenSend, { ...send, pending: { ...send.pending, followUp: { dueAt: 1, label: 'Reminder Mon' } } });
+    assert.equal(again.voice.sendAt, unsubThenSend.voice.sendAt);
+  });
+
+  await test('gate refusal: a held run (ok false, no what, no retry) is not a failure — nothing inferred from the tool or its words', () => {
+    let s = vm.initialAgentView('voice');
+    s = vm.applyUIEvent(s, { type: 'tool_started', name: 'archive_email', label: 'Archiving…', callId: 'g1', threadId: 't1' });
+    s = vm.applyUIEvent(s, { type: 'tool_finished', name: 'archive_email', label: 'Archiving…', ok: false, callId: 'g1', threadId: 't1', summary: "Couldn't archive: the user did not ask for it" });
+    assert.equal(s.voice.failures.length, 0);
+    s = vm.applyUIEvent(s, { type: 'tool_started', name: 'mail_act', action: 'archive', label: 'Archiving…', callId: 'g2', threadId: 't1' });
+    s = vm.applyUIEvent(s, { type: 'tool_finished', name: 'mail_act', action: 'archive', label: 'Archiving…', ok: false, callId: 'g2', threadId: 't1' });
+    assert.equal(s.voice.failures.length, 0);
+  });
+
+  await test('C0.1: archive_rows — one batch receipt ("Archived 2"), undone as one; lines tied to rows carry {resultsId, row} for the T1 bar', () => {
+    const fx = loadToolsFixture(`${root}/scripts/voice/fixtures/contract`, 'tools-catch-up-archive-fyi');
+    const { turns } = completeToolsFixture(fx);
+    let s = vm.initialAgentView('voice');
+    const states = [];
+    for (const t of turns) {
+      if (t.request.text) s = vm.commitLiveUser(s, t.request.text);
+      for (const e of t.events) s = vm.applyUIEvent(s, e);
+      states.push(s);
+    }
+    assert.deepEqual(Object.values(states[1].voice.rowLines), [{ resultsId: 'res-zig1rl', row: 'r1' }], 'the intro of r1 names its row');
+    assert.deepEqual([states[2].voice.receipt.what, states[2].voice.receipt.threadIds], ['Archived 2', ['fx-promo', 'fx-news']]);
+    assert.ok(states[2].voice.receipt.undo, 'one undo');
+    assert.equal(states[3].voice.receipt.kind, 'undone');
+    assert.deepEqual(states[3].focus.handled, []);
   });
 }

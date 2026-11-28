@@ -218,6 +218,42 @@ export function toolsScenarios({ sleep, trace, waitTrace, turnsDone, shot, frame
       },
     },
     {
+      id: 'tools-undo-newest-pending',
+      fixture: 'archive-intro-cached',
+      phoneOnly: true,
+      attention: 'full',
+      extraTurns: [
+        { request: { text: 'Reply saying office hours are Tuesday.' }, events: [{ type: 'draft', draft: { threadId: 'fx-parth', to: ['parth@example.edu'], subject: 'Re: Thanks for the class', type: 'reply', body: 'Hi Parth — office hours are Tuesday.\n\nGreg' } }, { type: 'speak', kind: 'canned', text: 'Send it to Parth?' }, { type: 'turn_done' }] },
+        { request: { text: 'Send it.' }, events: [{ type: 'send_pending', pending: { draftId: 'd1', threadId: 'fx-parth', to: ['parth@example.edu'], subject: 'Re: Thanks for the class', commitAt: 0, createdAt: 0 } }, { type: 'speak', kind: 'ack', text: 'Sending.', earcon: 'sent', ref: { threadId: 'fx-parth' } }, { type: 'turn_done' }] },
+        { request: { text: 'Unsubscribe me from Klarna.' }, events: [{ type: 'pending_action', pending: { id: 'unsub-k', kind: 'unsubscribe', threadId: 'fx-klarna', label: 'Unsubscribing from Klarna', commitAt: 0 } }, { type: 'speak', kind: 'ack', text: 'Unsubscribing from Klarna.', earcon: 'done', ref: { threadId: 'fx-klarna' } }, { type: 'turn_done' }] },
+        { request: { text: 'Undo.' }, events: [{ type: 'pending_cancelled', id: 'unsub-k', kind: 'unsubscribe' }, { type: 'undone', kind: 'unsubscribe', label: 'Unsubscribing from Klarna', threadIds: ['fx-klarna'], refocused: false }, { type: 'speak', kind: 'ack', text: 'Stopped the Klarna unsubscribe — say undo again to stop the send.', earcon: 'undo', ref: { threadId: 'fx-klarna' } }, { type: 'turn_done' }] },
+      ],
+      actions: { undo_send: [{ type: 'send_cancelled', draftId: 'd1' }] },
+      commitMs: 60_000,
+      title: 'M2 · "Undo" with a send AND a newer pending unsubscribe: the unsubscribe stops first (the server names it); the send is not cancelled by the client guard',
+      async run({ page, flux }) {
+        const results = [];
+        await waitTrace(page, turnsDone(1), 30_000);
+        await sleep(300);
+        await type(page, 'Reply saying office hours are Tuesday.');
+        await waitTrace(page, turnsDone(2), 10_000);
+        await type(page, 'Send it.');
+        await waitTrace(page, turnsDone(3), 10_000);
+        await type(page, 'Unsubscribe me from Klarna.');
+        await waitTrace(page, turnsDone(4), 10_000);
+        await sleep(300);
+        results.push({ name: 'the newest pending item (the unsubscribe) is the pinned row', pass: (await attr(page, '[data-testid="vf-outcome"]', 'data-kind')) === 'pending' });
+        flux.say('Undo.', 500);
+        await waitTrace(page, turnsDone(5), 10_000);
+        await sleep(500);
+        const undoSends = await page.evaluate(() => window.__actions.filter((a) => a.kind === 'undo_send').length);
+        results.push({ name: 'the client guard did not fire undo_send (interim "undo" left to the server)', pass: undoSends === 0, detail: `${undoSends}` });
+        results.push({ name: '"Undo." went to the server as a turn', pass: (await requests(page)).some((r) => r.text && /undo/i.test(r.text)) });
+        results.push({ name: 'the send is still pending ("Sending · Undo" is back in the slot)', pass: (await attr(page, '[data-testid="vf-outcome"]', 'data-kind')) === 'sending' });
+        return results;
+      },
+    },
+    {
       id: 'tools-offer-primary',
       fixture: 'archive-intro-cached',
       phoneOnly: true,
@@ -392,6 +428,98 @@ export function toolsScenarios({ sleep, trace, waitTrace, turnsDone, shot, frame
         const title = await text(page, '[data-testid="vf-results-title"]');
         results.push({ name: 'the catch-up card: "Since 9:00"-style title, needs-you rows, FYI as one batch row with "Archive all"', pass: !!title && /^Since /.test(title) && (await page.$$('[data-testid="vf-result-row"]')).length === 1 && !!(await page.$('[data-testid="vf-fyi-archive"]')), detail: title });
         results.push({ name: 'primary Start', pass: (await primaries(page))[0] === 'Start' });
+        return results;
+      },
+    },
+    {
+      id: 'tools-archive-fyi',
+      tools: 'tools-catch-up-archive-fyi',
+      attention: 'full',
+      title: 'C0.1 · Catch-up: the FYI row\'s "Archive all" is one card action archive_rows {refs} → one receipt "Archived 2 · Undo"; "Undo." brings both back',
+      turns: (fx, base) => [
+        base[0],
+        base[1],
+        // ‹ at the first result: back to the catch-up card (where the FYI row is)
+        { request: { event: 'card_action', voice: { cardAction: { kind: 'back' } } }, events: [
+          { type: 'focus', focus: { ...base[1].events.find((e) => e.type === 'focus').focus.stack[1], stack: [base[1].events.find((e) => e.type === 'focus').focus.stack[0]] } },
+          { type: 'speak', kind: 'canned', text: 'Back to the three new ones.', ref: { resultsId: 'res-zig1rl' } },
+          { type: 'turn_done' },
+        ] },
+        base[2],
+        base[3],
+      ],
+      async run({ page, flux, desktop }) {
+        const results = [];
+        await waitTrace(page, turnsDone(1), 30_000);
+        await sleep(300);
+        flux.say("What's new since this morning?", 1300);
+        await waitTrace(page, turnsDone(2), 15_000);
+        await page.click('[data-testid="vf-prev"]');
+        await waitTrace(page, turnsDone(3), 10_000);
+        await page.waitForSelector('[data-testid="vf-fyi-archive"]', { timeout: 8000 });
+        await page.click('[data-testid="vf-fyi-archive"]');
+        await waitTrace(page, turnsDone(4), 10_000);
+        const req = (await requests(page)).find((r) => r.voice?.cardAction?.kind === 'archive_rows');
+        results.push({ name: '"Archive all" is card_action archive_rows with the FYI rows\' refs', pass: JSON.stringify(req?.voice.cardAction.refs) === JSON.stringify(['r2', 'r3']), detail: JSON.stringify(req?.voice?.cardAction ?? null) });
+        await sleep(400);
+        const slot = await text(page, '[data-testid="vf-outcome"]');
+        results.push({ name: 'one receipt "Archived 2 · Undo"', pass: !!slot && /Archived 2/.test(slot) && /Undo/.test(slot), detail: slot });
+        await shot(page, 'tools-archive-fyi', desktop);
+        flux.say('Undo.', 500);
+        await waitTrace(page, turnsDone(5), 10_000);
+        await sleep(300);
+        const after = await text(page, '[data-testid="vf-outcome"]');
+        results.push({ name: '"Undo." brings both back as one', pass: !!after && /Back in inbox/.test(after), detail: after });
+        return results;
+      },
+    },
+    {
+      id: 'tools-row-t1',
+      tools: 'tools-search-card',
+      attention: 'full',
+      phoneOnly: true,
+      turns: (fx, base) => {
+        const results = base[1].events.find((e) => e.type === 'results').results;
+        const id = results.id;
+        return [
+          base[0],
+          { ...base[1], events: base[1].events.filter((e) => !(e.type === 'speak' || e.type === 'turn_metrics' || e.type === 'turn_done')).concat([
+            { type: 'speak', kind: 'canned', text: 'Three from Maya about the lab:', ref: { resultsId: id } },
+            { type: 'speak', kind: 'canned', text: 'Tuesday, the December lab schedule;', ref: { resultsId: id, row: 'r1', threadId: 'fx-maya-lab' } },
+            { type: 'speak', kind: 'canned', text: 'November 3rd, the lab report rubric;', ref: { resultsId: id, row: 'r2', threadId: 'fx-maya-rubric' } },
+            { type: 'speak', kind: 'canned', text: 'and September, the safety training.', ref: { resultsId: id, row: 'r3', threadId: 'fx-maya-safety' } },
+            { type: 'turn_done' },
+          ]) },
+        ];
+      },
+      title: 'C0.1 · Full labels on the results card: the T1 bar moves r1 → r2 → r3 with the audio (speak.ref.row), one at a time',
+      async run({ page, flux, desktop }) {
+        const results = [];
+        await waitTrace(page, turnsDone(1), 30_000);
+        await sleep(300);
+        flux.say('Find the email from Maya about the lab.', 1500);
+        await page.waitForSelector('[data-testid="vf-results"]', { timeout: 10_000 }).catch(() => undefined);
+        const seen = [];
+        let shotTaken = false;
+        const until = Date.now() + 12_000;
+        while (Date.now() < until) {
+          const row = await page.evaluate(() => document.querySelector('[data-testid="vf-result-row"][data-t1="1"]')?.getAttribute('data-ref') ?? null);
+          if (row && seen.at(-1) !== row) seen.push(row);
+          if (row === 'r2' && !shotTaken) {
+            await shot(page, 'tools-row-t1', desktop);
+            shotTaken = true;
+          }
+          if (await page.evaluate(() => (window.__voiceTrace || []).filter((e) => e.type === 'turn_end').length >= 2 && document.querySelector('[data-testid="vf-status"]')?.getAttribute('data-state') === 'listening')) break;
+          await sleep(40);
+        }
+        const order = seen;
+        results.push({ name: 'the bar follows the lines in order: r1, r2, r3', pass: JSON.stringify(order) === JSON.stringify(['r1', 'r2', 'r3']), detail: order.join(' → ') });
+        const tr = await trace(page);
+        const firstLabel = tr.find((e) => e.type === 'boundary' && e.boundary === 'start' && e.kind === 'canned' && /Tuesday/.test(e.key || ''));
+        results.push({ name: 'never more than one T1 element', ...framesOk(await page.evaluate(() => window.__dom)) });
+        void firstLabel;
+        await sleep(300);
+        results.push({ name: 'when the lines are over, no row keeps the bar', pass: !(await page.$('[data-testid="vf-result-row"][data-t1="1"]')) });
         return results;
       },
     },

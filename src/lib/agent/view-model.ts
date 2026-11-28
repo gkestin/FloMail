@@ -640,6 +640,10 @@ export interface VoiceItems {
   lastPageRef: string | null;
   /** The answer sheet, while open. */
   sheet: VoiceSheet | null;
+  /** When (client clock) the pending send in force was armed: "newest pending first" compares it with pending items' `at` (§14.1). */
+  sendAt: number | null;
+  /** Caption keys of lines about one results row ({resultsId, row}): the T1 bar follows them as they are heard (C0.1). */
+  rowLines: Record<string, { resultsId: string; row: string }>;
   /** The style saved last (preference_saved). */
   style: VoiceStyle | null;
   readingSeq: number;
@@ -647,7 +651,7 @@ export interface VoiceItems {
 }
 
 export function initialVoiceItems(): VoiceItems {
-  return { cards: {}, focusThreadId: null, failures: [], receipt: null, done: [], ephemeral: null, request: null, routes: {}, turn: { acted: [], failed: false, refocused: false }, alert: null, notice: null, traces: [], focusCard: null, offer: null, pending: [], results: {}, web: {}, lastList: null, pages: {}, lastPageRef: null, sheet: null, style: null, readingSeq: 0, seq: 0 };
+  return { cards: {}, focusThreadId: null, failures: [], receipt: null, done: [], ephemeral: null, request: null, routes: {}, turn: { acted: [], failed: false, refocused: false }, alert: null, notice: null, traces: [], focusCard: null, offer: null, pending: [], results: {}, web: {}, lastList: null, pages: {}, lastPageRef: null, sheet: null, sendAt: null, rowLines: {}, style: null, readingSeq: 0, seq: 0 };
 }
 
 /** "Parth Nikumbh" (or the address). */
@@ -871,6 +875,13 @@ function applyVoiceItems(prev: AgentViewState, next: AgentViewState, event: UIEv
     case 'offer':
       v = attachOffer({ ...v, offer: event.offer ? { ...event.offer, at: now } : null });
       break;
+    case 'send_pending':
+      // A new send is armed now; the same send re-sent (a reminder added or removed) keeps its time.
+      if (!prev.pendingSend || prev.pendingSend.draftId !== event.pending.draftId || v.sendAt === null) v = { ...v, sendAt: now };
+      break;
+    case 'send_cancelled':
+      v = { ...v, sendAt: null };
+      break;
     case 'pending_action': {
       const p = event.pending;
       const known = v.pending.find((x) => x.id === p.id);
@@ -914,6 +925,13 @@ function applyVoiceItems(prev: AgentViewState, next: AgentViewState, event: UIEv
       const key = caption?.key;
       if (!key) break;
       const threadId = event.ref?.threadId;
+      if (event.ref?.row && event.ref.resultsId) {
+        // A line about one row: its caption key moves the row's T1 bar while it is heard.
+        const lines = { ...v.rowLines, [key]: { resultsId: event.ref.resultsId, row: event.ref.row } };
+        const keys = Object.keys(lines);
+        for (const old of keys.slice(0, Math.max(0, keys.length - MAX_ROW_LINES))) delete lines[old];
+        v = { ...v, rowLines: lines };
+      }
       if (event.kind === 'intro' && threadId) {
         const prefix = introPrefixLength(event.text);
         v = updateCard(v, threadId, (c) => {
@@ -1037,8 +1055,9 @@ function applyVoiceItems(prev: AgentViewState, next: AgentViewState, event: UIEv
         if (v.failures.some(over)) v = { ...v, failures: v.failures.filter((f) => !over(f)) };
         break;
       }
-      // `what` (the server's words for what was not done, §13.16) wins; old servers: the tool's verb.
-      const what = event.what ? `Couldn't ${event.what}` : failureWhat(event.name, event.retry);
+      // Only a failure the server names (`what`, §13.16) or offers to retry is shown; a refusal (the T5 gate
+      // holding a run) is neither, and nothing is inferred from the tool's name or its words.
+      const what = event.what ? `Couldn't ${event.what}` : event.retry ? failureWhat(event.name, event.retry) : null;
       v = { ...v, turn: { ...v.turn, failed: true } };
       if (!what) break;
       const threadId = event.retry?.threadId ?? event.threadId ?? undefined;
@@ -1062,6 +1081,7 @@ function applyVoiceItems(prev: AgentViewState, next: AgentViewState, event: UIEv
       break;
     }
     case 'send_committed': {
+      v = { ...v, sendAt: null };
       const who = recipients(v, event.to);
       const [id, w] = nextVoiceId(v, 'receipt');
       v = { ...w, receipt: { id, kind: 'sent', what: 'Sent', who: `to ${who}`, threadIds: [], at: now } };
@@ -1108,6 +1128,40 @@ function applyVoiceItems(prev: AgentViewState, next: AgentViewState, event: UIEv
 }
 
 const MAX_RESULTS = 6;
+const MAX_ROW_LINES = 40;
+
+/**
+ * The newest pending item, if it is newer than the pending send (§14.1: "undo" takes the newest
+ * pending item first). The send guard stands down then, and the screen's undo names the item.
+ */
+export function newerPending(state: Pick<AgentViewState, 'voice' | 'pendingSend'>): VoicePending | null {
+  const p = state.voice.pending[state.voice.pending.length - 1];
+  if (!p) return null;
+  if (!state.pendingSend) return p;
+  return state.voice.sendAt === null || p.at >= state.voice.sendAt ? p : null;
+}
+
+/**
+ * The client's commit of a pending item came back without events for it: 'gone' (nothing pending on
+ * the server any more — committed by the cron job or stopped elsewhere) drops the row and its Undo;
+ * a new `commitAt` ('retrying') moves it.
+ */
+export function settlePending(state: AgentViewState, id: string, outcome: { gone: true } | { commitAt: number }): AgentViewState {
+  const v = state.voice;
+  if (!v.pending.some((p) => p.id === id)) return state;
+  if ('gone' in outcome) {
+    const done = v.done.map((d) => (d.undo?.id === id ? { ...d, undo: undefined } : d));
+    return { ...state, voice: { ...v, pending: v.pending.filter((p) => p.id !== id), done } };
+  }
+  return {
+    ...state,
+    voice: {
+      ...v,
+      pending: v.pending.map((p) => (p.id === id ? { ...p, commitAt: outcome.commitAt } : p)),
+      done: v.done.map((d) => (d.undo?.id === id ? { ...d, undo: { id, expiresAt: outcome.commitAt } } : d)),
+    },
+  };
+}
 
 /** The card a focus shows: the results card, the page card, an email, or the inbox (null). */
 function focusCardOf(v: VoiceItems, focus: SessionFocus): string | null {
@@ -1195,8 +1249,8 @@ export function outcomeSlot(state: Pick<AgentViewState, 'voice' | 'pendingSend'>
   const failure = state.voice.failures[state.voice.failures.length - 1];
   if (failure) return { type: 'failure', failure };
   // Pending items are pinned like a send (§13.2); the newest one shows.
-  const pending = state.voice.pending[state.voice.pending.length - 1];
-  if (pending && (!state.pendingSend || pending.at >= state.pendingSend.createdAt)) {
+  const pending = newerPending(state);
+  if (pending) {
     const offer = state.voice.offer && state.voice.offer.id === pending.offerId ? state.voice.offer : null;
     return { type: 'pending', pending, offer };
   }

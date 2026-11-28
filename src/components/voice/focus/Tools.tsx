@@ -7,7 +7,7 @@
  * in exactly one known place; nothing here talks to the network — taps go back
  * to the screen as card actions.
  */
-import { createContext, useContext, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { MailResults, PageView, ResultBadge, ResultRow, WebSource } from '@/lib/agent/types';
 import type { VoiceNote, VoiceSheet } from '@/lib/agent/view-model';
 import type { RevealStore } from '@/lib/voice/store';
@@ -109,10 +109,22 @@ function Badges({ badges }: { badges: ResultBadge[] }) {
   );
 }
 
+/**
+ * The row whose line is being heard (C0.1: a speak event's ref {resultsId, row}): the T1 bar
+ * follows the audio — the reveal store says which caption is speaking, from the audio clock.
+ */
+export function useSpeakingRow(reveals: RevealStore, lines: ReadonlyArray<{ key: string; row: string }>): string | null {
+  const read = useCallback(() => {
+    for (const line of lines) if (reveals.get(line.key)?.status === 'speaking') return line.row;
+    return null;
+  }, [reveals, lines]);
+  return useSyncExternalStore(reveals.subscribe, read, () => null);
+}
+
 function ResultRowView({ row, speaking, onOpen }: { row: ResultRow; speaking: boolean; onOpen: () => void }) {
   const name = row.from.name?.trim() || row.from.email;
   return (
-    <button className={[s.rrow, speaking ? s.t1 : ''].join(' ')} onClick={onOpen} data-testid="vf-result-row" data-ref={row.ref} data-thread-id={row.threadId}>
+    <button className={[s.rrow, speaking ? s.t1 : ''].join(' ')} onClick={onOpen} data-testid="vf-result-row" data-ref={row.ref} data-thread-id={row.threadId} data-t1={speaking ? '1' : '0'}>
       <div className={s.av} style={{ background: avatarColor(row.from.email || name) }} aria-hidden="true">
         {initialOf(name)}
       </div>

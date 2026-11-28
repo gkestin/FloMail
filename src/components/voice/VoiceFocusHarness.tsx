@@ -20,7 +20,7 @@ import { useVoiceSession } from '@/lib/voice/session';
 import { arrayTrace, type TraceEntry } from '@/lib/voice/trace';
 import { createGrantSource, mockAction, mockCommitPending, mockStreamTurn } from './harness-mock';
 import { usePendingCommits } from './focus/usePendingCommits';
-import { dismissSheet, isEmailRef } from '@/lib/agent/view-model';
+import { dismissSheet, isEmailRef, settlePending } from '@/lib/agent/view-model';
 import { EventFeed, VoiceFocusScreen } from './focus/VoiceFocusScreen';
 import { useVoiceNavigation } from './useVoiceNavigation';
 
@@ -101,11 +101,12 @@ function FocusHarness() {
   });
 
   usePendingCommits(agent.state.voice.pending, {
-    commit: (kind) => {
-      trace('commit_pending', { kind });
-      return mockCommitPending(kind);
+    commit: (kind, id) => {
+      trace('commit_pending', { kind, id });
+      return mockCommitPending(kind, id);
     },
     dispatch: (event) => agent.dispatch(event),
+    settle: (id, outcome) => agent.update((st) => settlePending(st, id, outcome)),
     speak: (events, line) => session.engine?.applyExternal([...events, { type: 'speak', kind: 'canned', text: line }]),
   });
 

@@ -130,6 +130,7 @@ export function completeToolsFixture(fx) {
           resultsId = id('res');
           const r = e.results;
           e.results = { id: resultsId, query: {}, hasMore: false, confident: false, at: now, ...r, rows: (r.rows || []).map(rowOf), total: r.total ?? (r.rows || []).length };
+          resultsId = e.results.id; // the fixture's own id when it gives one
           break;
         }
         case 'results_closed':
@@ -139,6 +140,8 @@ export function completeToolsFixture(fx) {
           webId = id('web');
           turnWeb = webId;
           e.id = e.id || webId;
+          webId = e.id;
+          turnWeb = e.id;
           break;
         case 'page': {
           const plan = fullPlan(readingPlans.get(e.page.plan?.threadId) || { ...e.page.plan, messages: [] }, `page:${e.page.ref}`);
@@ -175,6 +178,7 @@ export function completeToolsFixture(fx) {
         case 'pending_action':
           pendingId = id('pu');
           e.pending = { id: pendingId, commitAt: now + 10_000, ...e.pending };
+          pendingId = e.pending.id;
           break;
         case 'pending_committed':
         case 'pending_cancelled':

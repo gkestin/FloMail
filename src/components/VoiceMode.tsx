@@ -22,7 +22,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useAgentTurn } from '@/hooks/useAgentTurn';
 import { useAttention } from '@/hooks/useAttention';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
-import { commitPending, dismissSheet, fetchSession, fetchVoiceGrants, isEmailRef, prefetchVoiceIntros, streamTurn, userTz, voiceSessionId, type TranscriptItem } from '@/lib/agent-client';
+import { commitPending, dismissSheet, fetchSession, fetchVoiceGrants, isEmailRef, prefetchVoiceIntros, settlePending, streamTurn, userTz, voiceSessionId, type TranscriptItem } from '@/lib/agent-client';
 import { usePendingCommits } from './voice/focus/usePendingCommits';
 import type { AgentSession, UIEvent } from '@/lib/agent/types';
 import { voicePrefsFrom, type VoiceSettings } from '@/lib/voice-settings';
@@ -105,7 +105,12 @@ export function VoiceMode({ thread, folder = 'inbox', navQueue, onPreviousEmail,
     enabled: true,
     sessionId,
     mode: 'voice',
-    getFocus: focusOf,
+    // On a results card, a result or a page the focus (stack, subject, resultsId) is the server's (§14.16):
+    // the fast-path actions (undo_send, batches) send no focus patch then.
+    getFocus: () => {
+      const f = agentRef.current?.state.focus;
+      return f && (f.subject === 'results' || f.subject === 'page' || f.queueSource === 'results') ? undefined : focusOf();
+    },
     getDraft: () => draftRef.current,
     onNavigate: nav.onNavigate,
     onEvent: (event: UIEvent, state) => {
@@ -182,18 +187,19 @@ export function VoiceMode({ thread, folder = 'inbox', navQueue, onPreviousEmail,
 
   // A pending unsubscribe commits at its time (silently); leaving voice mode commits it now (the cron job is the backstop).
   usePendingCommits(agent.state.voice.pending, {
-    commit: (kind) => commitPending(sessionId, kind),
+    commit: (kind, id) => commitPending(sessionId, kind, id),
     dispatch: (event) => agentRef.current.dispatch(event),
     speak: (events, line) => sessionRef.current.engine?.applyExternal([...events, { type: 'speak', kind: 'canned', text: line }]),
+    settle: (id, outcome) => agentRef.current.update((st) => settlePending(st, id, outcome)),
   });
-  const hasPending = agent.state.voice.pending.length > 0;
-  const hasPendingRef = useRef(hasPending);
+  const pendingIds = agent.state.voice.pending.map((p) => p.id).join(' ');
+  const pendingIdsRef = useRef(pendingIds);
   useLayoutEffect(() => {
-    hasPendingRef.current = hasPending;
+    pendingIdsRef.current = pendingIds;
   });
   useEffect(
     () => () => {
-      if (hasPendingRef.current) void commitPending(sessionId, 'unsubscribe').catch(() => undefined);
+      for (const id of pendingIdsRef.current.split(' ').filter(Boolean)) void commitPending(sessionId, 'unsubscribe', id).catch(() => undefined);
     },
     [sessionId],
   );

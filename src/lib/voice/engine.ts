@@ -11,7 +11,7 @@
  */
 import type { TurnRequest } from '@/lib/agent-client';
 import type { AttentionMode, Earcon, SpeakKind, UIEvent } from '@/lib/agent/types';
-import { commitLiveUser, dropLiveUser, setLiveUser, settleInterruptedTurn, type AgentViewState, type CaptionRef } from '@/lib/agent/view-model';
+import { commitLiveUser, dropLiveUser, newerPending, setLiveUser, settleInterruptedTurn, type AgentViewState, type CaptionRef } from '@/lib/agent/view-model';
 import { profileFor } from './assembler';
 import { getVoiceAudioContext, resumeAudio } from './audio-context';
 import { MicCapture, liveMicTracks, stopAllMicTracks } from './capture';
@@ -261,7 +261,12 @@ export class VoiceEngine {
       },
     });
     this.guard = new SendGuard({
-      pending: () => !!opts.undoSend && !!opts.reducer.update((s) => s).pendingSend,
+      // A pending item newer than the send (an unsubscribe) is what "undo" / "stop" stop first (§14.1):
+      // then the guard stands down and the server's undo order decides (and names it).
+      pending: () => {
+        const s = opts.reducer.update((st) => st);
+        return !!opts.undoSend && !!s.pendingSend && !(s.voice.pending.length && newerPending(s));
+      },
       reminder: () => !!opts.reducer.update((s) => s).pendingSend?.followUp,
       undo: () => {
         this.trace('undo_send', {});

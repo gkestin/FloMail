@@ -25,8 +25,8 @@ declare global {
     __voiceGrants?: GrantSource;
     __mockTurn?: (request: TurnRequest) => MockStep[];
     __mockAction?: (kind: string) => UndoSendResult | Promise<UndoSendResult>;
-    /** POST /api/agent/commit-pending: the events of the commit (default: committed). */
-    __mockCommitPending?: (kind: string) => { events: UIEvent[]; spoken?: string } | Promise<{ events: UIEvent[]; spoken?: string }>;
+    /** POST /api/agent/commit-pending: the commit's answer (default: nothing to commit). */
+    __mockCommitPending?: (kind: string, id: string) => MockCommit | Promise<MockCommit>;
     __openThread?: (threadId: string | null) => void;
     __voiceTrace?: Array<Record<string, unknown>>;
     __voiceProbe?: () => unknown;
@@ -41,11 +41,14 @@ export const HARNESS_THREADS: Record<string, { sender: string; subject: string }
   t2: { sender: 'Parth Nikumbh', subject: 'Thanksgiving dinner' },
 };
 
+type MockCommit = { status?: string; events: UIEvent[]; spoken?: string; commitAt?: number };
+
 /** POST /api/agent/commit-pending in the harness: scripted by the run, otherwise nothing to commit. */
-export async function mockCommitPending(kind: string): Promise<{ events: UIEvent[]; spoken?: string }> {
+export async function mockCommitPending(kind: string, id: string): Promise<{ status: string; events: UIEvent[]; spoken?: string; commitAt?: number }> {
   const scripted = window.__mockCommitPending;
-  if (!scripted) return { events: [] };
-  return scripted(kind);
+  if (!scripted) return { status: 'gone', events: [] };
+  const r = await scripted(kind, id);
+  return { status: r.status ?? 'done', events: r.events, ...(r.spoken ? { spoken: r.spoken } : {}), ...(r.commitAt ? { commitAt: r.commitAt } : {}) };
 }
 
 /** POST /api/agent/action in the harness: scripted by the run, otherwise "nothing was pending". */
