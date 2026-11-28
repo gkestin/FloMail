@@ -162,12 +162,17 @@ bold "8. Cloud Scheduler: /api/cron/process every minute"
 JOB="flomail-cron-process"
 COMMON=(--location "$REGION" --schedule="* * * * *" --time-zone="Etc/UTC" \
   --uri="$URL/api/cron/process" --http-method=POST \
-  --headers="x-cron-secret=$CRON_SECRET,Content-Type=application/json" \
   --message-body='{}' --attempt-deadline=60s)
+HEADERS="x-cron-secret=$CRON_SECRET,Content-Type=application/json"
+# gcloud echoes rejected arguments; never let the secret reach the terminal.
+mask() { sed "s/$CRON_SECRET/<CRON_SECRET>/g" >&2; }
+# `create` takes --headers; `update` takes --update-headers (it rejects --headers).
 if gcloud scheduler jobs describe "$JOB" --location "$REGION" >/dev/null 2>&1; then
-  gcloud scheduler jobs update http "$JOB" "${COMMON[@]}" --quiet >/dev/null && ok "scheduler job updated"
+  { gcloud scheduler jobs update http "$JOB" "${COMMON[@]}" --update-headers="$HEADERS" --quiet >/dev/null 2> >(mask); } \
+    && ok "scheduler job updated" || warn "could not update the scheduler job (see above)"
 else
-  gcloud scheduler jobs create http "$JOB" "${COMMON[@]}" --quiet >/dev/null && ok "scheduler job created"
+  { gcloud scheduler jobs create http "$JOB" "${COMMON[@]}" --headers="$HEADERS" --quiet >/dev/null 2> >(mask); } \
+    && ok "scheduler job created" || warn "could not create the scheduler job (see above)"
 fi
 
 # ---------------------------------------------------------------- 9. verify

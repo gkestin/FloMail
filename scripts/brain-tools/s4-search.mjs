@@ -239,6 +239,8 @@ export async function run(h) {
     const index = store.get('users/u9/agentIndex/people');
     assert.deepEqual(index.entries.map((e) => [e.email, e.count]), [['maya@example.edu', 2], ['dana@corp.com', 1]]);
     index.updatedAt = now - 30 * 3_600_000;
+    // Only u9 may be stale here: fixtures stamp their indexes at a fixed fixture time, which turns stale a day later.
+    for (const key of [...store.keys()]) if (key.endsWith('/agentIndex/people') && key !== 'users/u9/agentIndex/people') store.delete(key);
     const out = await runPeopleIndexJob({ now: new Date(now), log: () => undefined, backendFor: async () => sent, userEmailOf: async () => 'greg@example.com' });
     assert.deepEqual([out.scanned, out.harvested], [1, 1]);
     assert.ok(store.get('users/u9/agentIndex/people').updatedAt >= now);

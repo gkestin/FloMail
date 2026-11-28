@@ -318,7 +318,8 @@ export const batchTool: AgentTool = {
     ['action'],
     true,
   ),
-  strict: true,
+  // Not strict: the API caps optional parameters across ALL strict schemas at 24 (it refused 28 on
+  // 2026-11-28); batch confirm is gated in code by the user's words, contact edits are reversible.
   statusLabel: 'Finding them…',
   route(args) {
     const action = str(args, 'action') || 'preview';
@@ -345,7 +346,8 @@ export const contactTool: AgentTool = {
     ['action', 'person'],
     true,
   ),
-  strict: true,
+  // Not strict: the API caps optional parameters across ALL strict schemas at 24 (it refused 28 on
+  // 2026-11-28); batch confirm is gated in code by the user's words, contact edits are reversible.
   statusLabel: 'Looking them up…',
   route(args) {
     const action = str(args, 'action') || 'recall';

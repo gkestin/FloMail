@@ -16,7 +16,7 @@ export async function run({ test, testAsync, assert, jiti, root, turn, doc, addT
     assert.ok(tools.toAnthropicTools(tools.toolsForMode('voice', 'v1')).every((x) => !('strict' in x)));
     const specs = tools.toAnthropicTools(tools.toolsForMode('voice', 'v2'));
     assert.deepEqual(specs.map((x) => x.name), ['mail_act', 'unsubscribe', 'undo', 'navigate', 'read_aloud', 'get_email', 'draft', 'send_email', 'search_mail', 'inbox_overview', 'batch', 'contact', 'session_log', 'web', 'set_voice_preference']);
-    assert.deepEqual(specs.filter((x) => x.strict).map((x) => x.name), ['mail_act', 'unsubscribe', 'undo', 'draft', 'send_email', 'batch', 'contact']);
+    assert.deepEqual(specs.filter((x) => x.strict).map((x) => x.name), ['mail_act', 'unsubscribe', 'undo', 'draft', 'send_email'], 'strict only where a wrong argument changes mail (the API caps optional parameters across strict schemas at 24)');
     assert.deepEqual(tools.toolsForMode('text', 'v2').map((x) => x.name).filter((n) => !specs.some((s) => s.name === n)), []);
     assert.ok(!tools.toolsForMode('text', 'v2').some((x) => x.name === 'read_aloud' || x.name === 'set_voice_preference' || x.name === 'unsubscribe'), 'voice-only tools stay voice-only');
     const tokens = JSON.stringify(specs).length / 4;
@@ -165,6 +165,6 @@ export async function run({ test, testAsync, assert, jiti, root, turn, doc, addT
     assert.equal(corpus.passBar({ v1: { right: 10, byCategory: {}, p50FirstTool: 500 }, v2: { right: 10, byCategory: {}, wrongMutations: 1, p50FirstTool: 600, definitionTokens: 3600 } }).reasons.length, 3);
     const out = execFileSync(process.execPath, [path.join(root, 'scripts/voice/model-bakeoff.mjs'), '--toolsets', 'v1,v2'], { env: { ...process.env, DRY_RUN: '1', ANTHROPIC_API_KEY: '' }, encoding: 'utf8' });
     assert.match(out, /187 cases, valid|\d+ cases, valid/);
-    assert.match(out, /\[v2\] tools: 15 \(7 strict/);
+    assert.match(out, /\[v2\] tools: 15 \(5 strict/);
   });
 }

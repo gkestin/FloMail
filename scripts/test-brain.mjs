@@ -1236,6 +1236,26 @@ await testAsync('loop · open / focus_changed: canned greeting or intro, no mode
   assert.deepEqual(toolsForMode('voice').filter((x) => !toolsForMode('text').includes(x)).map((x) => x.name), ['read_email_aloud', 'read_draft_aloud', 'set_voice_preference']);
 });
 
+test('tool sets · strict schemas stay inside the API limits (live 400 on 2026-11-28: "too many optional parameters (28) … limit: 24")', () => {
+  const optional = (s) => {
+    if (!s || typeof s !== 'object') return 0;
+    let n = 0;
+    if (s.type === 'object' && s.properties) {
+      const req = new Set(s.required || []);
+      for (const [k, v] of Object.entries(s.properties)) n += (req.has(k) ? 0 : 1) + optional(v);
+    }
+    if (s.items) n += optional(s.items);
+    for (const key of ['anyOf', 'oneOf', 'allOf']) for (const x of s[key] || []) n += optional(x);
+    return n;
+  };
+  for (const mode of ['voice', 'text']) for (const set of ['v1', 'v2']) {
+    const strict = toAnthropicTools(toolsForMode(mode, set)).filter((x) => x.strict);
+    const total = strict.reduce((n, x) => n + optional(x.input_schema), 0);
+    assert.ok(total <= 24, `${mode}/${set}: ${total} optional parameters across ${strict.length} strict tools (API limit 24)`);
+    for (const x of strict) assert.equal(x.input_schema.additionalProperties, false, `${x.name}: strict needs additionalProperties:false`);
+  }
+});
+
 await testAsync('loop · an unsent Gmail draft in the thread is adopted: send_email sends it as Gmail holds it; "yes" after a read-back is a reflex', async () => {
   addThread('t7', 'Sarah Chen <sarah@corp.com>', 'Hello', 'See you Thursday?', [rawMessage('t7-d', 't7', { from: `Greg <${me}>`, to: 'sarah@corp.com', subject: 'Re: Hello', body: 'Thanks, see you then.', labels: ['DRAFT'] })]);
   gmail.drafts = [{ id: 'd7', message: rawMessage('t7-d', 't7', { from: `Greg <${me}>`, to: 'sarah@corp.com', subject: 'Re: Hello', body: 'Thanks, see you then.', labels: ['DRAFT'] }) }];

@@ -55,11 +55,14 @@ export function estimateRun(sizes, { concurrency = 1 } = {}) {
 }
 
 /** The decision from a bake-off JSON (--json-out) or the reason it could not run. */
-export function decide({ result, error }) {
+export function decide({ result, error, apiError }) {
   if (error) return { toolsetVoice: 'v1', reasons: [error] };
   const v1 = result?.results?.find((r) => r.toolset === 'v1');
   const v2 = result?.results?.find((r) => r.toolset === 'v2');
-  if (!v1 || !v2) return { toolsetVoice: 'v1', reasons: ['the bake-off produced no result for one of the tool sets (the API refused the warm-up call?)'] };
+  if (!v1 || !v2) {
+    const missing = [!v1 && 'v1', !v2 && 'v2'].filter(Boolean).join(' and ');
+    return { toolsetVoice: 'v1', reasons: [`the bake-off produced no result for ${missing} — ${apiError ? `the API said: ${apiError}` : 'the API refused the warm-up call?'}`] };
+  }
   const reasons = [];
   for (const r of [v1, v2]) {
     if (r.skipped) reasons.push(`${r.toolset}: ${r.skipped} of ${r.expected} calls not run within the time budget`);
@@ -145,7 +148,9 @@ async function main() {
     if (result && !result.results?.length) error = `the bake-off got no answers: ${whyFailed(ran.out)}`;
   }
 
-  const decision = decide({ result, error });
+  // The first API refusal in the run (e.g. a strict-schema limit), so the reason names the cause.
+  const apiError = existsSync(logFile) ? /HTTP 4\d\d \{.*?"message":"([^"]+)"/.exec(readFileSync(logFile, 'utf8'))?.[1] : undefined;
+  const decision = decide({ result, error, apiError });
   let commit = '';
   try {
     commit = execSync('git rev-parse --short HEAD', { cwd: root, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
