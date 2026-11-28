@@ -17,14 +17,13 @@ import { emailCache } from '@/lib/email-cache';
 import { DraftAttachment } from '@/types';
 import { SnoozePicker } from './SnoozePicker';
 import { FloatingTTSMiniPlayer } from './TTSController';
-import { VoiceModeInterface } from './VoiceModeInterface';
-import { VoiceModeInterfaceV2 } from './VoiceModeInterfaceV2';
+import { VoiceMode } from './VoiceMode';
 import { AgentDiagnostics } from './AgentDiagnostics';
-import { hasVoiceHistory } from '@/lib/voice-chat-persistence';
 import { SnoozeOption } from '@/lib/snooze-persistence';
 import { getUserSettings, saveUserSettings, subscribeToUserSettings, migrateSettingsFromLocalStorage, migrateStoredSettings, VoiceSettings } from '@/lib/user-settings-persistence';
 import { DEFAULT_VOICE_SETTINGS, writeVoiceSettings } from '@/lib/voice-settings';
-import { ELEVENLABS_VOICES, SPEED_MIN, SPEED_MAX, voiceLabelFor } from '@/lib/voices';
+import { DEEPGRAM_VOICES, ELEVENLABS_VOICES, SPEED_MIN, SPEED_MAX, voiceLabelFor } from '@/lib/voices';
+import { primeVoiceAudio } from '@/lib/voice/audio-context';
 import { authedFetch } from '@/lib/api-client';
 import { useThreadPreloader } from '@/hooks/useThreadPreloader';
 import { VOICE_DEFAULT_MODEL_ID, VOICE_MODEL_CHOICES } from '@/lib/agent/models';
@@ -67,6 +66,45 @@ function UserAvatar({ user }: { user: UserType }) {
   );
 }
 
+// Settings → Voice: a labelled select in the dropdown's style
+function VoiceSelect({ label, value, onChange, options, hint }: { label: string; value: string; onChange: (value: string) => void; options: ReadonlyArray<{ value: string; label: string }>; hint?: string }) {
+  return (
+    <div className="space-y-2">
+      <label className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>{label}</label>
+      <div className="relative">
+        <select
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          aria-label={label}
+          className="w-full px-2 py-1.5 pr-6 rounded-lg text-xs appearance-none cursor-pointer focus:outline-none"
+          style={{ background: 'var(--bg-interactive)', border: '1px solid var(--border-subtle)', color: 'var(--text-primary)' }}
+        >
+          {options.map(o => (
+            <option key={o.value} value={o.value}>{o.label}</option>
+          ))}
+        </select>
+        <ChevronDown className="absolute right-2 top-1/2 -translate-y-1/2 w-3 h-3 pointer-events-none" style={{ color: 'var(--text-muted)' }} />
+      </div>
+      {hint && <p className="text-xs" style={{ color: 'var(--text-muted)' }}>{hint}</p>}
+    </div>
+  );
+}
+
+// Settings → Voice: a labelled switch
+function VoiceToggle({ label, hint, checked, onChange }: { label: string; hint: string; checked: boolean; onChange: (checked: boolean) => void }) {
+  return (
+    <button type="button" role="switch" aria-checked={checked} onClick={() => onChange(!checked)} className="w-full flex items-start justify-between gap-3 text-left">
+      <span className="flex flex-col min-w-0">
+        <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>{label}</span>
+        <span className="text-[11px] leading-snug" style={{ color: 'var(--text-muted)' }}>{hint}</span>
+      </span>
+      <span className="relative inline-flex h-5 w-9 flex-shrink-0 items-center rounded-full transition-colors mt-0.5" style={{ background: checked ? 'rgb(34, 197, 94)' : 'var(--bg-interactive)' }}>
+        <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${checked ? 'translate-x-4' : 'translate-x-0.5'}`} />
+      </span>
+    </button>
+  );
+}
+
 // Folder display names
 const FOLDER_LABELS: Record<MailFolder, string> = {
   inbox: 'Inbox',
@@ -94,7 +132,6 @@ export function FloMailApp() {
   const [currentDraft, setCurrentDraft] = useState<EmailDraft | null>(null);
   const [isVoiceMode, setIsVoiceMode] = useState(false);
   const [isComposeMode, setIsComposeMode] = useState(false);
-  const [threadHasVoiceHistory, setThreadHasVoiceHistory] = useState(false);
   const [isTransitioning, setIsTransitioning] = useState(false);
   // Track navigation direction with state
   const [navigationDirection, setNavigationDirection] = useState<'forward' | 'backward'>('forward');
@@ -167,7 +204,7 @@ export function FloMailApp() {
   const [showVoiceSettings, setShowVoiceSettings] = useState(false);
   const [voiceSettings, setVoiceSettings] = useState<VoiceSettings>(DEFAULT_VOICE_SETTINGS);
 
-  // v2 brain (one server-side agent for text + voice) — beta, persisted in user settings
+  // v2 brain for TEXT chat — beta, persisted in user settings. Voice mode always runs on the brain (voice v3).
   const [agentV2, setAgentV2] = useState(false);
   const [voiceAgentModel, setVoiceAgentModel] = useState<string>(VOICE_DEFAULT_MODEL_ID);
   const [showAgentActivity, setShowAgentActivity] = useState(false);
@@ -755,29 +792,6 @@ export function FloMailApp() {
       if (idx !== -1) currentThreadIndexRef.current = idx;
     }
   }, [allThreads, triggerRefresh]);
-
-  // Check if the current thread has voice conversation history
-  useEffect(() => {
-    if (!selectedThread?.id || !user?.uid) {
-      setThreadHasVoiceHistory(false);
-      return;
-    }
-    let cancelled = false;
-    hasVoiceHistory(user.uid, selectedThread.id).then((has) => {
-      if (!cancelled) setThreadHasVoiceHistory(has);
-    });
-    return () => { cancelled = true; };
-  }, [selectedThread?.id, user?.uid]);
-
-  // Callback for VoiceModeInterface to notify when it saves history
-  const handleVoiceHistoryChange = useCallback(
-    (threadId: string, has: boolean) => {
-      if (threadId === selectedThread?.id) {
-        setThreadHasVoiceHistory(has);
-      }
-    },
-    [selectedThread?.id]
-  );
 
   const handleDraftCreated = useCallback((draft: EmailDraft) => {
     setCurrentDraft(draft);
@@ -1915,7 +1929,7 @@ export function FloMailApp() {
                           {/* Voice selection (ElevenLabs) — used by read-aloud (when Natural) and voice mode */}
                           <div className="space-y-2">
                             <label className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-                              Voice
+                              ElevenLabs voice
                             </label>
                             <div className="relative">
                               <select
@@ -1962,31 +1976,72 @@ export function FloMailApp() {
                           </div>
 
                           <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                            One voice for read-aloud and voice mode. Voice mode speaks between 0.7x and 1.2x and picks up changes on the next session.
+                            One voice and speed for read-aloud and voice mode. ElevenLabs speaks between 0.7x and 1.2x; the rest is playback speed.
                           </p>
 
-                          {/* v2 voice brain model: the caller hears time-to-first-token, so the fast model is the default */}
-                          {agentV2 && (
-                            <div className="space-y-2">
-                              <label className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>Voice agent model (v2)</label>
-                              <div className="relative">
-                                <select
-                                  value={voiceAgentModel}
-                                  onChange={(e) => updateVoiceAgentModel(e.target.value)}
-                                  className="w-full px-3 py-2 rounded-lg text-sm appearance-none cursor-pointer focus:outline-none"
-                                  style={{ background: 'var(--bg-interactive)', border: '1px solid var(--border-subtle)', color: 'var(--text-primary)' }}
-                                >
-                                  {VOICE_MODEL_CHOICES.map((m) => (
-                                    <option key={m.id} value={m.id}>{m.label}</option>
-                                  ))}
-                                </select>
-                                <ChevronDown className="absolute right-2 top-1/2 -translate-y-1/2 w-4 h-4 pointer-events-none" style={{ color: 'var(--text-muted)' }} />
-                              </div>
-                              <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                                Applies to spoken turns on the next voice session. Text chat keeps using the AI Model above.
-                              </p>
-                            </div>
-                          )}
+                          {/* ── Voice mode (v3): providers, interruption, instant commands, timings ── */}
+                          <div className="pt-3 space-y-4" style={{ borderTop: '1px solid var(--border-subtle)' }}>
+                            <p className="text-[11px] font-medium uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>Voice mode</p>
+
+                            <VoiceSelect
+                              label="Speech recognition"
+                              value={voiceSettings.sttProvider}
+                              onChange={(v) => updateVoiceSettings({ sttProvider: v as VoiceSettings['sttProvider'] })}
+                              options={[
+                                { value: 'auto', label: 'Auto (Deepgram Flux, then ElevenLabs, then browser)' },
+                                { value: 'deepgram-flux', label: 'Deepgram Flux' },
+                                { value: 'elevenlabs-scribe', label: 'ElevenLabs Scribe' },
+                                { value: 'webspeech', label: 'Browser (no voice interruption)' },
+                              ]}
+                            />
+
+                            <VoiceSelect
+                              label="Voice"
+                              value={voiceSettings.ttsProvider}
+                              onChange={(v) => updateVoiceSettings({ ttsProvider: v as VoiceSettings['ttsProvider'] })}
+                              options={[
+                                { value: 'auto', label: 'Auto (ElevenLabs, then Deepgram, then system)' },
+                                { value: 'elevenlabs', label: 'ElevenLabs (exact captions)' },
+                                { value: 'deepgram-aura', label: 'Deepgram (fastest)' },
+                                { value: 'webspeech', label: 'System voice' },
+                              ]}
+                            />
+
+                            <VoiceSelect
+                              label="Deepgram voice"
+                              value={voiceSettings.deepgramVoice}
+                              onChange={(v) => updateVoiceSettings({ deepgramVoice: v })}
+                              options={DEEPGRAM_VOICES.map(v => ({ value: v.id, label: `${v.name} (${v.description})` }))}
+                            />
+
+                            <VoiceToggle
+                              label="Interrupt by voice"
+                              hint="Talk over the agent to stop it. Turn off with loud speakers: tap the mic to interrupt instead."
+                              checked={voiceSettings.voiceInterrupt}
+                              onChange={(v) => updateVoiceSettings({ voiceInterrupt: v })}
+                            />
+                            <VoiceToggle
+                              label="Instant commands"
+                              hint={'"Archive it", "skip", "undo", "read it", "send it" run right away, without waiting for the model.'}
+                              checked={voiceSettings.instantCommands}
+                              onChange={(v) => updateVoiceSettings({ instantCommands: v })}
+                            />
+                            <VoiceToggle
+                              label="Show timings"
+                              hint="A small line under the voice controls: heard→sent, first event, first audio, providers."
+                              checked={voiceSettings.showTimings}
+                              onChange={(v) => updateVoiceSettings({ showTimings: v })}
+                            />
+
+                            {/* Voice brain model: the caller hears time-to-first-token, so the fast model is the default */}
+                            <VoiceSelect
+                              label="Voice agent model"
+                              value={voiceAgentModel}
+                              onChange={updateVoiceAgentModel}
+                              options={VOICE_MODEL_CHOICES.map(m => ({ value: m.id, label: m.label }))}
+                              hint="Applies to spoken turns from the next one. Text chat keeps using the AI Model above."
+                            />
+                          </div>
                         </div>
                       </motion.div>
                     )}
@@ -1995,38 +2050,36 @@ export function FloMailApp() {
 
               </div>
 
-              {/* ── Agent activity (v2 receipts + errors) ─────────────── */}
-              {agentV2 && (
-                <div style={{ borderBottom: '1px solid var(--border-subtle)' }}>
-                  <button
-                    type="button"
-                    onClick={() => setShowAgentActivity(!showAgentActivity)}
-                    className="w-full flex items-center justify-between px-4 py-3 hover:bg-white/5 transition-colors"
-                  >
-                    <div className="flex items-center gap-2.5">
-                      <Activity className="w-4 h-4" style={{ color: 'rgb(251, 191, 36)' }} />
-                      <span className="text-xs font-medium uppercase tracking-wide" style={{ color: 'var(--text-secondary)' }}>Agent activity</span>
-                    </div>
-                    <ChevronDown
-                      className={`w-4 h-4 transition-transform ${showAgentActivity ? 'rotate-180' : ''}`}
-                      style={{ color: 'var(--text-muted)' }}
-                    />
-                  </button>
-                  <AnimatePresence>
-                    {showAgentActivity && (
-                      <motion.div
-                        initial={{ height: 0, opacity: 0 }}
-                        animate={{ height: 'auto', opacity: 1 }}
-                        exit={{ height: 0, opacity: 0 }}
-                        transition={{ duration: 0.2 }}
-                        className="overflow-hidden"
-                      >
-                        <AgentDiagnostics />
-                      </motion.div>
-                    )}
-                  </AnimatePresence>
-                </div>
-              )}
+              {/* ── Agent activity (receipts, errors, voice turn timings) — voice mode always runs on the brain ── */}
+              <div style={{ borderBottom: '1px solid var(--border-subtle)' }}>
+                <button
+                  type="button"
+                  onClick={() => setShowAgentActivity(!showAgentActivity)}
+                  className="w-full flex items-center justify-between px-4 py-3 hover:bg-white/5 transition-colors"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <Activity className="w-4 h-4" style={{ color: 'rgb(251, 191, 36)' }} />
+                    <span className="text-xs font-medium uppercase tracking-wide" style={{ color: 'var(--text-secondary)' }}>Agent activity</span>
+                  </div>
+                  <ChevronDown
+                    className={`w-4 h-4 transition-transform ${showAgentActivity ? 'rotate-180' : ''}`}
+                    style={{ color: 'var(--text-muted)' }}
+                  />
+                </button>
+                <AnimatePresence>
+                  {showAgentActivity && (
+                    <motion.div
+                      initial={{ height: 0, opacity: 0 }}
+                      animate={{ height: 'auto', opacity: 1 }}
+                      exit={{ height: 0, opacity: 0 }}
+                      transition={{ duration: 0.2 }}
+                      className="overflow-hidden"
+                    >
+                      <AgentDiagnostics />
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </div>
 
               {/* Agent v2 toggle (beta) */}
               <button
@@ -2034,7 +2087,7 @@ export function FloMailApp() {
                 onClick={() => updateAgentV2(!agentV2)}
                 className="w-full flex items-center justify-between px-4 py-3 hover:bg-white/5 transition-colors"
                 style={{ borderBottom: '1px solid var(--border-subtle)' }}
-                title="One server-side agent for text + voice. Needs the v2 env vars — see docs/runbook/brain.md. Off = classic (v1) behaviour."
+                title="Use the server-side agent for text chat too (voice mode always uses it). Needs the v2 env vars — see docs/runbook/brain.md. Off = classic (v1) text chat."
               >
                 <div className="flex items-center gap-2.5 min-w-0">
                   <Sparkles className="w-4 h-4 flex-shrink-0 self-start mt-0.5" style={{ color: 'rgb(6, 182, 212)' }} />
@@ -2043,7 +2096,7 @@ export function FloMailApp() {
                       Agent v2 — beta
                     </span>
                     <span className="text-[11px] leading-snug" style={{ color: 'var(--text-muted)' }}>
-                      One server-side agent for text + voice. Needs the v2 env vars — see docs/runbook/brain.md
+                      Text chat on the server-side agent (voice mode always uses it). Needs the v2 env vars — see docs/runbook/brain.md
                     </span>
                   </span>
                 </div>
@@ -2173,7 +2226,11 @@ export function FloMailApp() {
               <motion.button
                 whileHover={{ scale: 1.05 }}
                 whileTap={{ scale: 0.95 }}
-                onClick={() => setIsVoiceMode(v => !v)}
+                onClick={() => {
+                  // Inside the tap: iOS only lets audio start from a user gesture.
+                  if (!isVoiceMode) primeVoiceAudio();
+                  setIsVoiceMode(v => !v);
+                }}
                 className={`relative p-2 rounded-lg transition-colors ${
                   isVoiceMode
                     ? 'bg-purple-500/20 text-purple-400 hover:bg-purple-500/30'
@@ -2183,13 +2240,6 @@ export function FloMailApp() {
                 title={isVoiceMode ? 'Switch to chat mode' : 'Switch to voice mode'}
               >
                 <AudioLines className="w-4 h-4" />
-                {/* Voice history indicator dot */}
-                {!isVoiceMode && threadHasVoiceHistory && (
-                  <span
-                    className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full"
-                    style={{ background: 'rgb(168,85,247)' }}
-                  />
-                )}
               </motion.button>
             </>
           )}
@@ -2334,9 +2384,10 @@ export function FloMailApp() {
           </AnimatePresence>
         )}
 
-        {currentView === 'chat' && isVoiceMode && agentV2 && (
+        {/* Voice mode always runs on the brain (voice v3), whatever the text-mode toggle says */}
+        {currentView === 'chat' && isVoiceMode && (
           <div className="absolute inset-0">
-            <VoiceModeInterfaceV2
+            <VoiceMode
               thread={selectedThread || undefined}
               folder={currentMailFolder}
               navQueue={navThreads.map(t => t.id)}
@@ -2346,36 +2397,8 @@ export function FloMailApp() {
               onNavigateToThread={handleNavigateToThread}
               onAgentAction={handleAgentAction}
               onExitVoiceMode={() => setIsVoiceMode(false)}
-              voiceModeSettings={voiceSettings}
+              voiceSettings={voiceSettings}
               voiceAgentModel={voiceAgentModel}
-            />
-          </div>
-        )}
-
-        {currentView === 'chat' && isVoiceMode && !agentV2 && (
-          <div className="absolute inset-0">
-            <VoiceModeInterface
-              thread={selectedThread || undefined}
-              folder={currentMailFolder}
-              threadLabels={selectedThread?.labels}
-              provider={aiProvider}
-              model={aiModel}
-              draftingPreferences={aiDraftingPreferences}
-              onDraftCreated={handleDraftCreated}
-              onSendEmail={handleSendEmail}
-              onSaveDraft={handleSaveDraft}
-              onDeleteDraft={handleDeleteDraft}
-              onArchive={handleArchive}
-              onMoveToInbox={handleMoveToInbox}
-              onStar={handleStar}
-              onUnstar={handleUnstar}
-              onSnooze={handleSnoozeFromChat}
-              onPreviousEmail={handlePreviousEmail}
-              onNextEmail={handleNextEmail}
-              onGoToInbox={handleGoToInbox}
-              onExitVoiceMode={() => setIsVoiceMode(false)}
-              onVoiceHistoryChange={handleVoiceHistoryChange}
-              voiceModeSettings={voiceSettings}
             />
           </div>
         )}

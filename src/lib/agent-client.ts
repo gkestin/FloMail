@@ -1,16 +1,15 @@
 /**
- * Browser-side client for the v2 brain: authenticated fetch, SSE turn
- * streaming, Firestore event subscription (voice turns), session patching,
- * undo-send commit (+ sendBeacon). The ONE reducer that turns UIEvents into a
- * view-model (shared by useAgentTurn and VoiceModeInterfaceV2) lives in
- * lib/agent/view-model.ts and is re-exported here.
+ * Browser-side client for the brain: authenticated fetch, SSE turn streaming
+ * (text AND voice — voice v3 has no Firestore relay, docs/VOICE-V3.md), voice
+ * grants, session patching, undo-send commit (+ sendBeacon). The ONE reducer
+ * that turns UIEvents into a view-model (shared by useAgentTurn, ChatInterface
+ * and VoiceMode) lives in lib/agent/view-model.ts and is re-exported here.
  */
-import { collection, onSnapshot, orderBy, query, where, type Unsubscribe } from 'firebase/firestore';
 import type { EmailDraft } from '@/types';
 import { authedBeacon, authedFetch as baseAuthedFetch, getIdToken } from '@/lib/api-client';
-import { db } from '@/lib/firebase';
 import type { CommitStatus } from '@/lib/agent/view-model';
 import type { AgentMode, AgentSession, SessionFocus, UIEvent } from '@/lib/agent/types';
+import type { VoiceGrants, VoiceTokenRequest, VoiceTurnEvent, VoiceTurnExtras } from '@/lib/voice/contract';
 
 // ---------------------------------------------------------------------------
 // Transport
@@ -38,11 +37,16 @@ async function readError(res: Response): Promise<string> {
 export interface TurnRequest {
   sessionId: string;
   mode: AgentMode;
-  text: string;
+  /** The utterance exactly as displayed. Absent for voice session events (`event`). */
+  text?: string;
   tz: string;
   modelId?: string;
   focus?: Partial<SessionFocus>;
   draft?: EmailDraft | null;
+  /** Voice: no user text — the session opened / the user navigated by hand. */
+  event?: VoiceTurnEvent;
+  /** Voice: what was heard of an interrupted reply, the previous turn's client timings, turn id, reflex toggle. */
+  voice?: VoiceTurnExtras;
 }
 
 function parseSseLine(line: string): UIEvent | null {
@@ -76,36 +80,16 @@ export async function* streamTurn(body: TurnRequest, signal?: AbortSignal): Asyn
   if (last) yield last;
 }
 
-export interface StoredEventDoc {
-  id: string;
-  event: UIEvent;
-  at: number;
-  seq: number;
+/** POST /api/voice/token: short-lived STT/TTS grants (asked again on every reconnect). */
+export async function fetchVoiceGrants(request: VoiceTokenRequest, signal?: AbortSignal): Promise<VoiceGrants> {
+  const res = await authedFetch('/api/voice/token', { method: 'POST', body: JSON.stringify(request), signal });
+  if (!res.ok) throw new Error(await readError(res));
+  return (await res.json()) as VoiceGrants;
 }
 
-/** Subscribe to users/{uid}/agentSessions/{id}/events ordered by seq (voice turns). */
-export function subscribeSessionEvents(
-  uid: string,
-  sessionId: string,
-  sinceSeq: number,
-  cb: (docs: StoredEventDoc[]) => void,
-  onError?: (e: Error) => void,
-): Unsubscribe {
-  const col = collection(db, 'users', uid, 'agentSessions', sessionId, 'events');
-  const q = query(col, where('seq', '>', sinceSeq), orderBy('seq', 'asc'));
-  return onSnapshot(
-    q,
-    (snap) => {
-      const added: StoredEventDoc[] = [];
-      snap.docChanges().forEach((change) => {
-        if (change.type !== 'added') return;
-        const data = change.doc.data() as Omit<StoredEventDoc, 'id'>;
-        if (data?.event && typeof data.seq === 'number') added.push({ id: change.doc.id, ...data });
-      });
-      if (added.length) cb(added.sort((a, b) => a.seq - b.seq));
-    },
-    (e) => onError?.(e),
-  );
+/** POST /api/agent/prefetch: warm the intros of the next queued threads (fire-and-forget). */
+export function prefetchVoiceIntros(sessionId: string, threadIds?: string[]): void {
+  authedFetch('/api/agent/prefetch', { method: 'POST', body: JSON.stringify({ sessionId, threadIds }) }).catch(() => undefined);
 }
 
 export interface SessionPatch {

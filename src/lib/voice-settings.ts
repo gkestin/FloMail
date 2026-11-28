@@ -9,22 +9,42 @@
  *   voiceModeSettings { voiceId, voiceLabel, speed, stability }    (ElevenLabs voices)
  */
 import {
+  DEFAULT_DEEPGRAM_VOICE,
   DEFAULT_VOICE_ID,
   DEFAULT_VOICE_LABEL,
   clampSpeed,
+  normalizeDeepgramVoice,
   normalizeVoiceId,
   voiceLabelFor,
 } from './voices';
+import type { SttProviderId, TtsProviderId } from './voice/contract';
+import type { VoicePrefs } from './voice/providers';
+
+export type SttChoice = SttProviderId | 'auto';
+export type TtsChoice = TtsProviderId | 'auto';
 
 export interface VoiceSettings {
   /** ElevenLabs voice id (see ELEVENLABS_VOICES). */
   voiceId: string;
   /** Display name of voiceId, kept for logs/UI. */
   voiceLabel: string;
-  /** 0.5–2.0. Read-aloud: synthesised up to 0.7–1.2, remainder via playbackRate. Voice mode clamps to 0.7–1.2. */
+  /** 0.5–2.0. The vendor applies what it supports (ElevenLabs 0.7–1.2); the rest is playback rate. */
   speed: number;
-  /** false → read-aloud uses the browser's system voice (no API call). Voice mode always uses ElevenLabs. */
+  /** false → read-aloud uses the browser's system voice (no API call). */
   useNaturalVoice: boolean;
+  // ── voice mode (v3: docs/VOICE-V3.md) ──
+  /** Speech recognition for voice mode. Auto = Deepgram Flux → ElevenLabs Scribe → browser. */
+  sttProvider: SttChoice;
+  /** Voice for voice mode. Auto = ElevenLabs → Deepgram → system. */
+  ttsProvider: TtsChoice;
+  /** Deepgram Aura-2 model id (see DEEPGRAM_VOICES). */
+  deepgramVoice: string;
+  /** Talking over the agent interrupts it. Off = tap to interrupt (loud speakers). */
+  voiceInterrupt: boolean;
+  /** Short exact commands ("archive it", "skip") run without the model. */
+  instantCommands: boolean;
+  /** Show the per-turn latency line under the voice controls. */
+  showTimings: boolean;
 }
 
 export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
@@ -32,7 +52,37 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   voiceLabel: DEFAULT_VOICE_LABEL,
   speed: 1.0,
   useNaturalVoice: true,
+  sttProvider: 'auto',
+  ttsProvider: 'auto',
+  deepgramVoice: DEFAULT_DEEPGRAM_VOICE,
+  voiceInterrupt: true,
+  instantCommands: true,
+  showTimings: false,
 };
+
+const STT_CHOICES: readonly SttChoice[] = ['auto', 'deepgram-flux', 'elevenlabs-scribe', 'webspeech'];
+const TTS_CHOICES: readonly TtsChoice[] = ['auto', 'elevenlabs', 'deepgram-aura', 'webspeech'];
+
+function oneOf<T extends string>(value: unknown, choices: readonly T[], fallback: T): T {
+  return typeof value === 'string' && (choices as readonly string[]).includes(value) ? (value as T) : fallback;
+}
+
+function bool(value: unknown, fallback: boolean): boolean {
+  return typeof value === 'boolean' ? value : fallback;
+}
+
+/** What the voice engine needs from the settings. */
+export function voicePrefsFrom(settings: VoiceSettings): VoicePrefs {
+  return {
+    stt: settings.sttProvider,
+    tts: settings.ttsProvider,
+    elevenLabsVoice: settings.voiceId,
+    deepgramVoice: settings.deepgramVoice,
+    speed: settings.speed,
+    voiceInterrupt: settings.voiceInterrupt,
+    reflex: settings.instantCommands,
+  };
+}
 
 export const VOICE_SETTINGS_STORAGE_KEY = 'flomail_voice_settings';
 /** Legacy key written by the old TTS settings; read once for migration, never written. */
@@ -55,11 +105,19 @@ interface LegacyVoiceModeSettings {
 export function coerceVoiceSettings(input: unknown): VoiceSettings {
   const o = (input && typeof input === 'object' ? input : {}) as Partial<Record<keyof VoiceSettings, unknown>>;
   const voiceId = normalizeVoiceId(o.voiceId);
+  const d = DEFAULT_VOICE_SETTINGS;
   return {
     voiceId,
     voiceLabel: typeof o.voiceLabel === 'string' && o.voiceLabel ? o.voiceLabel : voiceLabelFor(voiceId),
     speed: clampSpeed(o.speed),
-    useNaturalVoice: typeof o.useNaturalVoice === 'boolean' ? o.useNaturalVoice : true,
+    useNaturalVoice: bool(o.useNaturalVoice, true),
+    // v3 fields: absent in settings stored before voice v3 → defaults.
+    sttProvider: oneOf(o.sttProvider, STT_CHOICES, d.sttProvider),
+    ttsProvider: oneOf(o.ttsProvider, TTS_CHOICES, d.ttsProvider),
+    deepgramVoice: normalizeDeepgramVoice(o.deepgramVoice),
+    voiceInterrupt: bool(o.voiceInterrupt, d.voiceInterrupt),
+    instantCommands: bool(o.instantCommands, d.instantCommands),
+    showTimings: bool(o.showTimings, d.showTimings),
   };
 }
 
@@ -76,6 +134,7 @@ export function migrateLegacyVoiceSettings(
   const v = (voiceMode && typeof voiceMode === 'object' ? voiceMode : {}) as LegacyVoiceModeSettings;
   const voiceId = normalizeVoiceId(v.voiceId);
   return {
+    ...DEFAULT_VOICE_SETTINGS,
     voiceId,
     voiceLabel: voiceLabelFor(voiceId),
     speed: clampSpeed(typeof t.speed === 'number' ? t.speed : v.speed),

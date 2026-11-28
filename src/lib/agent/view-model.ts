@@ -1,20 +1,24 @@
 /**
- * The ONE view-model reducer shared by text mode (useAgentTurn) and
- * VoiceModeInterfaceV2, plus pure helpers around sends. No Firebase, no DOM:
- * scripts/test-brain.mjs imports this directly.
+ * The ONE view-model reducer shared by text mode (useAgentTurn → ChatInterface)
+ * and voice mode (VoiceMode), plus pure helpers around sends and the live voice
+ * transcript. No Firebase, no DOM: scripts/test-brain.mjs and
+ * scripts/test-voice.mjs import this directly.
  */
 import type { EmailDraft } from '@/types';
 import type {
+  AgentMode,
   AgentSession,
   BatchPreviewItem,
   InboxBrief,
   LedgerEntry,
   PendingSend,
   SessionFocus,
+  SpeakRef,
   UIEvent,
   UndoableActionKind,
   WaitingOnItem,
 } from '@/lib/agent/types';
+import type { ServerTurnMetrics } from '@/lib/voice/contract';
 
 export type CommitStatus = 'sent' | 'already_gone' | 'none' | 'not_due' | 'in_progress' | 'retrying' | 'failed';
 
@@ -37,9 +41,13 @@ export function resolveCommitFromSession(session: Pick<AgentSession, 'draft'> | 
 // ---------------------------------------------------------------------------
 
 export type TranscriptItem =
-  | { kind: 'user'; id: string; text: string; at: number }
+  /** `interim`: voice — the words are still streaming in (dim); the same item turns final in place. */
+  | { kind: 'user'; id: string; text: string; at: number; interim?: boolean }
   | { kind: 'assistant'; id: string; text: string; at: number; streaming: boolean }
-  | { kind: 'tool'; id: string; name: string; label: string; status: 'running' | 'done' | 'failed'; summary?: string; at: number }
+  /** Voice: verbatim read-aloud of an email / draft (`speak` events), one paragraph per part. */
+  | { kind: 'reading'; id: string; source: 'email' | 'draft'; label?: string; ref?: SpeakRef; parts: string[]; total?: number; at: number }
+  /** `cancelled`: the turn was interrupted before the tool reported back (it may still have finished). */
+  | { kind: 'tool'; id: string; name: string; label: string; status: 'running' | 'done' | 'failed' | 'cancelled'; summary?: string; at: number }
   | { kind: 'action'; id: string; action: UndoableActionKind | 'unsubscribe'; label: string; threadIds: string[]; undoUntil?: number; undone?: boolean; at: number }
   | { kind: 'summary'; id: string; text: string; sourceMessageIds: string[]; threadId: string; at: number }
   | { kind: 'sent'; id: string; to: string[]; at: number }
@@ -51,7 +59,21 @@ export type TranscriptItem =
 
 export type NavigateTarget = Extract<UIEvent, { type: 'navigate' }>['target'];
 
+/** Which transcript text the latest `assistant_text` / `speak` event wrote to (the speech queue keys on it). */
+export interface CaptionRef {
+  itemId: string;
+  /** Paragraph index inside a `reading` item. */
+  part?: number;
+  key: string;
+}
+
+export function captionKey(itemId: string, part?: number): string {
+  return part === undefined ? itemId : `${itemId}#${part}`;
+}
+
 export interface AgentViewState {
+  /** Voice shows read-aloud blocks; text mode ignores `speak {email|draft}`. */
+  mode: AgentMode;
   transcript: TranscriptItem[];
   draft: EmailDraft | null;
   draftCleared: Extract<UIEvent, { type: 'draft_cleared' }>['reason'] | null;
@@ -68,11 +90,18 @@ export interface AgentViewState {
   ledger: LedgerEntry[];
   /** Id of the assistant item currently receiving streamed text. */
   streamingId: string | null;
+  /** Set by `assistant_text` and `speak`: the caption the event just wrote to. */
+  lastCaption: CaptionRef | null;
+  /** Voice: id of the user item that is still receiving interim text. */
+  liveUserId: string | null;
+  /** Server timings of the last turn (`turn_metrics`). */
+  lastMetrics: ServerTurnMetrics | null;
   counter: number;
 }
 
-export function initialAgentView(): AgentViewState {
+export function initialAgentView(mode: AgentMode = 'text'): AgentViewState {
   return {
+    mode,
     transcript: [],
     draft: null,
     draftCleared: null,
@@ -87,6 +116,9 @@ export function initialAgentView(): AgentViewState {
     focus: null,
     ledger: [],
     streamingId: null,
+    lastCaption: null,
+    liveUserId: null,
+    lastMetrics: null,
     counter: 0,
   };
 }
@@ -120,10 +152,49 @@ function applyAssistantText(state: AgentViewState, text: string, final: boolean)
     const updated = replaceItem(state, id, (it) =>
       it.kind === 'assistant' ? { ...it, text: final ? text : it.text + text, streaming: !final } : it,
     );
-    return { ...updated, streamingId: final ? null : id, busy: true };
+    return { ...updated, streamingId: final ? null : id, busy: true, lastCaption: { itemId: id, key: captionKey(id) } };
   }
   const [id, next] = nextId(state, 'assistant');
-  return { ...push(next, { kind: 'assistant', id, text, at: now, streaming: !final }), streamingId: final ? null : id, busy: true };
+  return {
+    ...push(next, { kind: 'assistant', id, text, at: now, streaming: !final }),
+    streamingId: final ? null : id,
+    busy: true,
+    lastCaption: { itemId: id, key: captionKey(id) },
+  };
+}
+
+function sameReadingTarget(a: SpeakRef | undefined, b: SpeakRef | undefined): boolean {
+  return (a?.threadId ?? '') === (b?.threadId ?? '') && (a?.messageId ?? '') === (b?.messageId ?? '');
+}
+
+/**
+ * `speak`: text the model did not generate. `intro`/`canned` are the agent's own
+ * caption (both modes). `email`/`draft` are verbatim paragraphs: voice collects
+ * them into one "Reading" block per message; text mode shows the mail itself.
+ */
+function applySpeak(state: AgentViewState, event: Extract<UIEvent, { type: 'speak' }>): AgentViewState {
+  if (event.kind === 'intro' || event.kind === 'canned') {
+    const [id, next] = nextId(finishStreaming(state), 'assistant');
+    return {
+      ...push(next, { kind: 'assistant', id, text: event.text, at: Date.now(), streaming: false }),
+      busy: true,
+      lastCaption: { itemId: id, key: captionKey(id) },
+    };
+  }
+  if (state.mode !== 'voice') return state;
+  const closed = finishStreaming(state);
+  const last = closed.transcript[closed.transcript.length - 1];
+  if (last?.kind === 'reading' && last.source === event.kind && sameReadingTarget(last.ref, event.ref)) {
+    const part = last.parts.length;
+    const updated = replaceItem(closed, last.id, (it) => (it.kind === 'reading' ? { ...it, parts: [...it.parts, event.text], total: event.ref?.parts ?? it.total } : it));
+    return { ...updated, busy: true, lastCaption: { itemId: last.id, part, key: captionKey(last.id, part) } };
+  }
+  const [id, next] = nextId(closed, 'reading');
+  return {
+    ...push(next, { kind: 'reading', id, source: event.kind, label: event.label, ref: event.ref, parts: [event.text], total: event.ref?.parts, at: Date.now() }),
+    busy: true,
+    lastCaption: { itemId: id, part: 0, key: captionKey(id, 0) },
+  };
 }
 
 function finishStreaming(state: AgentViewState): AgentViewState {
@@ -211,6 +282,10 @@ export function applyUIEvent(state: AgentViewState, event: UIEvent): AgentViewSt
       return addTranscriptItem(state, { kind: 'notice', text: event.text, level: 'info' });
     case 'error':
       return addTranscriptItem({ ...state, status: null }, { kind: 'notice', text: event.text, level: 'error' });
+    case 'speak':
+      return applySpeak(state, event);
+    case 'turn_metrics':
+      return { ...state, lastMetrics: event.metrics };
     case 'turn_done':
       return { ...finishStreaming(state), status: null, busy: false };
     default:
@@ -220,6 +295,46 @@ export function applyUIEvent(state: AgentViewState, event: UIEvent): AgentViewSt
 
 export function applyUIEvents(state: AgentViewState, events: UIEvent[]): AgentViewState {
   return events.reduce(applyUIEvent, state);
+}
+
+// ---------------------------------------------------------------------------
+// Voice: the live user bubble and interrupted turns (client-side, no UIEvent)
+// ---------------------------------------------------------------------------
+
+/** Interim speech: create the live user item, or update its text in place. */
+export function setLiveUser(state: AgentViewState, text: string): AgentViewState {
+  if (state.liveUserId) {
+    const id = state.liveUserId;
+    return replaceItem(state, id, (it) => (it.kind === 'user' ? { ...it, text } : it));
+  }
+  const [id, next] = nextId(state, 'user');
+  return { ...push(next, { kind: 'user', id, text, at: Date.now(), interim: true }), liveUserId: id };
+}
+
+/** The utterance is final: the same item turns solid with exactly `text` (what is sent to the brain). */
+export function commitLiveUser(state: AgentViewState, text: string): AgentViewState {
+  if (!state.liveUserId) return addTranscriptItem(state, { kind: 'user', text });
+  const id = state.liveUserId;
+  const updated = replaceItem(state, id, (it) => (it.kind === 'user' ? { kind: 'user', id: it.id, text, at: it.at } : it));
+  return { ...updated, liveUserId: null };
+}
+
+/** Nothing usable was heard (echo, noise): the live item disappears. */
+export function dropLiveUser(state: AgentViewState): AgentViewState {
+  if (!state.liveUserId) return state;
+  const id = state.liveUserId;
+  return { ...state, transcript: state.transcript.filter((it) => it.id !== id), liveUserId: null };
+}
+
+/** The turn was interrupted: nothing is streaming any more and tools that never reported are marked. */
+export function settleInterruptedTurn(state: AgentViewState): AgentViewState {
+  const finished = finishStreaming(state);
+  return {
+    ...finished,
+    status: null,
+    busy: false,
+    transcript: finished.transcript.map((it) => (it.kind === 'tool' && it.status === 'running' ? { ...it, status: 'cancelled' as const } : it)),
+  };
 }
 
 /** Clears a consumed navigate request. */

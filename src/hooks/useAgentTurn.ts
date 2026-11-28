@@ -1,10 +1,11 @@
 'use client';
 
 /**
- * v2 text-mode hook: sends a turn to POST /api/agent/turn, runs every UIEvent
- * through the shared reducer (lib/agent-client applyUIEvent) and hands each
- * event + the resulting view state to the consumer so existing UI state
- * (ChatInterface messages, DraftCard, undo-send, post-send chips) keeps working.
+ * Brain session hook shared by text mode (ChatInterface) and voice mode
+ * (VoiceMode): runs every UIEvent through the ONE reducer (lib/agent-client
+ * applyUIEvent) and hands each event + the resulting view state to the
+ * consumer. Text mode sends turns with `sendTurn`; voice mode streams its own
+ * turns (lib/voice/engine) and feeds the events in through `dispatch`.
  *
  * Also owns the undo-send clock for v2: on `send_pending` it arms a timer that
  * commits via /api/agent/commit-send, prefetches an ID token for the
@@ -68,9 +69,11 @@ export interface AgentTurnApi {
   extendCommit: (ms: number) => void;
   /** Whether a send is inside its undo window. */
   hasPendingSend: () => boolean;
-  /** Feed an event from another transport (Firestore events in voice mode, action responses). */
+  /** Feed an event from another transport (the voice engine's turn stream, action responses). */
   dispatch: (event: UIEvent) => AgentViewState;
-  /** Add a client-side transcript item (user speech, "Now viewing" divider). */
+  /** Apply a client-side change (the live voice bubble, an interrupted turn); returns the new state. */
+  update: (fn: (state: AgentViewState) => AgentViewState) => AgentViewState;
+  /** Add a client-side transcript item ("Now viewing" divider). */
   addItem: (item: NewTranscriptItem) => void;
   /** Replace the whole view state (e.g. restoring history on mount). */
   replaceState: (state: AgentViewState) => void;
@@ -88,7 +91,7 @@ interface ArmedSend {
 }
 
 export function useAgentTurn(opts: UseAgentTurnOptions): AgentTurnApi {
-  const [state, setState] = useState<AgentViewState>(initialAgentView);
+  const [state, setState] = useState<AgentViewState>(() => initialAgentView(opts.mode));
   const stateRef = useRef(state);
   stateRef.current = state;
   const optsRef = useRef(opts);
@@ -302,11 +305,18 @@ export function useAgentTurn(opts: UseAgentTurnOptions): AgentTurnApi {
 
   const hasPendingSend = useCallback(() => !!stateRef.current.pendingSend, []);
 
-  const addItem = useCallback((item: NewTranscriptItem) => {
-    const next = addTranscriptItem(stateRef.current, item);
-    stateRef.current = next;
-    setState(next);
+  const update = useCallback((fn: (current: AgentViewState) => AgentViewState): AgentViewState => {
+    const next = fn(stateRef.current);
+    if (next !== stateRef.current) {
+      stateRef.current = next;
+      setState(next);
+    }
+    return next;
   }, []);
+
+  const addItem = useCallback((item: NewTranscriptItem) => {
+    update((current) => addTranscriptItem(current, item));
+  }, [update]);
 
   const replaceState = useCallback((next: AgentViewState) => {
     stateRef.current = next;
@@ -318,5 +328,5 @@ export function useAgentTurn(opts: UseAgentTurnOptions): AgentTurnApi {
     if (draftPatchTimerRef.current) clearTimeout(draftPatchTimerRef.current);
   }, []);
 
-  return { state, sendTurn, cancel, runAction, onDraftChanged, commitNow, extendCommit, hasPendingSend, dispatch, addItem, replaceState };
+  return { state, sendTurn, cancel, runAction, onDraftChanged, commitNow, extendCommit, hasPendingSend, dispatch, update, addItem, replaceState };
 }
