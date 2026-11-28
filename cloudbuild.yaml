@@ -53,10 +53,13 @@ steps:
       - '--min-instances'
       - '1'
       - '--cpu-boost'
+      # Keep one user's requests on one instance: turns of a session are ordered by an
+      # in-process lock and prefetched threads sit in an in-process cache (docs/runbook/brain.md).
+      - '--session-affinity'
       - '--max-instances'
       - '10'
       - '--set-env-vars'
-      - 'OPENAI_API_KEY=${_OPENAI_API_KEY},ANTHROPIC_API_KEY=${_ANTHROPIC_API_KEY},TAVILY_API_KEY=${_TAVILY_API_KEY},ELEVENLABS_API_KEY=${_ELEVENLABS_API_KEY},DEEPGRAM_API_KEY=${_DEEPGRAM_API_KEY},GOOGLE_CLIENT_ID=${_GOOGLE_CLIENT_ID},GOOGLE_CLIENT_SECRET=${_GOOGLE_CLIENT_SECRET},CRON_SECRET=${_CRON_SECRET},PUBSUB_VERIFICATION_TOKEN=${_PUBSUB_VERIFICATION_TOKEN},PUBLIC_BASE_URL=${_PUBLIC_BASE_URL},GCP_PROJECT=${_GCP_PROJECT},GMAIL_PUBSUB_TOPIC=${_GMAIL_PUBSUB_TOPIC}'
+      - 'OPENAI_API_KEY=${_OPENAI_API_KEY},ANTHROPIC_API_KEY=${_ANTHROPIC_API_KEY},TAVILY_API_KEY=${_TAVILY_API_KEY},ELEVENLABS_API_KEY=${_ELEVENLABS_API_KEY},DEEPGRAM_API_KEY=${_DEEPGRAM_API_KEY},VOICE_ALLOWED_EMAILS=${_VOICE_ALLOWED_EMAILS},GOOGLE_CLIENT_ID=${_GOOGLE_CLIENT_ID},GOOGLE_CLIENT_SECRET=${_GOOGLE_CLIENT_SECRET},CRON_SECRET=${_CRON_SECRET},PUBSUB_VERIFICATION_TOKEN=${_PUBSUB_VERIFICATION_TOKEN},PUBLIC_BASE_URL=${_PUBLIC_BASE_URL},GCP_PROJECT=${_GCP_PROJECT},GMAIL_PUBSUB_TOPIC=${_GMAIL_PUBSUB_TOPIC}'
 
 # Store image in Artifact Registry
 images:
@@ -76,6 +79,8 @@ substitutions:
   _ELEVENLABS_API_KEY: ''
   # Voice v3 (optional): Deepgram Flux STT / Aura TTS / push-to-talk transcription.
   _DEEPGRAM_API_KEY: ''
+  # Optional: comma-separated accounts allowed to mint speech tokens (empty = any signed-in user).
+  _VOICE_ALLOWED_EMAILS: ''
   _GOOGLE_CLIENT_ID: ''
   _GOOGLE_CLIENT_SECRET: ''
   # v2 server-side (optional; empty = feature off). See docs/runbook/cron.md.

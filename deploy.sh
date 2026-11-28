@@ -76,6 +76,13 @@ if [ -z "$ELEVENLABS_API_KEY" ] && [ -z "$DEEPGRAM_API_KEY" ]; then
     echo "⚠️  No speech vendor key set - voice mode will only have the browser's built-in speech"
 fi
 
+# Optional allowlist for voice mode (who may mint speech tokens). Commas become
+# semicolons: gcloud splits --substitutions / --set-env-vars on commas.
+if [ -n "$VOICE_ALLOWED_EMAILS" ]; then
+    SUBSTITUTIONS="$SUBSTITUTIONS,_VOICE_ALLOWED_EMAILS=${VOICE_ALLOWED_EMAILS//,/;}"
+    echo "✅ VOICE_ALLOWED_EMAILS found - voice mode limited to those accounts"
+fi
+
 # Server-side vars (cron, Gmail push). Optional: warn when missing, never
 # fail -- the matching feature is simply off. See docs/runbook/cron.md.
 optional_vars=(

@@ -48,7 +48,10 @@ async function transcribeWithDeepgram(file: File, apiKey: string): Promise<strin
     const detail = await response.text().catch(() => '');
     throw new Error(`Deepgram ${response.status}: ${detail.slice(0, 300)}`);
   }
-  return deepgramTranscript(await response.json());
+  const transcript = deepgramTranscript(await response.json());
+  // A 200 with nothing in it is a miss (codec Deepgram could not read, clipped audio): let the next provider try.
+  if (!transcript) throw new Error('Deepgram returned an empty transcript');
+  return transcript;
 }
 
 async function transcribeWithScribe(file: File, apiKey: string): Promise<string> {

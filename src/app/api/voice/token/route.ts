@@ -8,18 +8,25 @@
  * the server. Tokens are single-use / short-lived: the client asks again on
  * every (re)connect and names the providers that just failed in `exclude`.
  * `available` always says what this deployment can offer.
+ *
+ * Limits: 20 mints per minute and 300 per hour per user → 429 `rate_limited`
+ * with `Retry-After`. `VOICE_ALLOWED_EMAILS` (comma-separated, optional)
+ * restricts minting to those accounts → 403 for everyone else.
  */
 import type { NextRequest } from 'next/server';
 import { readJson, requireSessionId } from '@/lib/agent/http';
 import { getSession } from '@/lib/agent/session';
 import { nextQueued } from '@/lib/agent/tools/focus';
 import { fetchThreadMeta } from '@/lib/intelligence/gmail-lite';
-import { errorResponse, requireUser } from '@/lib/server/auth';
+import { HttpError, errorResponse, requireUser } from '@/lib/server/auth';
 import { getAccessTokenForUser } from '@/lib/server/google-tokens';
-import { buildKeyterms, keytermNames, mintGrants, parseTokenRequest } from '@/lib/server/voice-grants';
+import { MintLimiter, buildKeyterms, emailMayUseVoice, keytermNames, mintGrants, parseTokenRequest } from '@/lib/server/voice-grants';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
+
+/** 20 mints a minute, 300 an hour per user (a session reconnects a few times; this is far above honest use). */
+const limiter = new MintLimiter();
 
 /** Keyterms are a nicety: never hold the microphone up for Gmail. */
 const KEYTERM_BUDGET_MS = 1500;
@@ -43,6 +50,12 @@ function withinBudget(work: Promise<string[]>): Promise<string[]> {
 export async function POST(req: NextRequest): Promise<Response> {
   try {
     const user = await requireUser(req);
+    // Optional allowlist: VOICE_ALLOWED_EMAILS="a@x.com,b@y.com" restricts who can spend vendor credit.
+    if (!emailMayUseVoice(user.email, process.env.VOICE_ALLOWED_EMAILS)) throw new HttpError(403, 'voice_not_enabled_for_this_account');
+    const allowed = limiter.take(user.uid);
+    if (!allowed.ok) {
+      return Response.json({ error: 'rate_limited', retryAfterSec: allowed.retryAfterSec }, { status: 429, headers: { 'Retry-After': String(allowed.retryAfterSec), 'Cache-Control': 'no-store' } });
+    }
     const body = await readJson(req);
     const request = parseTokenRequest(body, requireSessionId(body.sessionId));
     const grants = await mintGrants({

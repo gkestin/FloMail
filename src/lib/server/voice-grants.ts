@@ -270,3 +270,52 @@ export async function mintGrants({ request, env, keyterms }: MintOptions): Promi
     ...(notes.length ? { notes } : {}),
   };
 }
+
+// ---------------------------------------------------------------------------
+// Who may mint, and how often (each grant is billable vendor time)
+// ---------------------------------------------------------------------------
+
+export const MINTS_PER_MINUTE = 20;
+export const MINTS_PER_HOUR = 300;
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+
+/**
+ * Per-user sliding-window limit, in memory (per server process: with several
+ * instances the effective limit is a small multiple — still a ceiling on what
+ * one account can burn).
+ */
+export class MintLimiter {
+  private readonly hits = new Map<string, number[]>();
+
+  constructor(
+    private readonly perMinute: number = MINTS_PER_MINUTE,
+    private readonly perHour: number = MINTS_PER_HOUR,
+  ) {}
+
+  /** Records a mint if allowed. Otherwise returns how many seconds until the next one is. */
+  take(uid: string, now: number = Date.now()): { ok: true } | { ok: false; retryAfterSec: number } {
+    const recent = (this.hits.get(uid) || []).filter((t) => now - t < HOUR_MS);
+    const lastMinute = recent.filter((t) => now - t < MINUTE_MS);
+    let waitMs = 0;
+    if (lastMinute.length >= this.perMinute) waitMs = lastMinute[lastMinute.length - this.perMinute] + MINUTE_MS - now;
+    if (recent.length >= this.perHour) waitMs = Math.max(waitMs, recent[recent.length - this.perHour] + HOUR_MS - now);
+    if (waitMs > 0) {
+      this.hits.set(uid, recent);
+      return { ok: false, retryAfterSec: Math.max(1, Math.ceil(waitMs / 1000)) };
+    }
+    recent.push(now);
+    this.hits.set(uid, recent);
+    return { ok: true };
+  }
+}
+
+/**
+ * `VOICE_ALLOWED_EMAILS`: addresses separated by commas (semicolons and spaces
+ * work too — deploy.sh turns commas into semicolons, because gcloud splits its
+ * own lists on commas). Unset or empty = any signed-in user.
+ */
+export function emailMayUseVoice(email: string, allowlist: string | undefined): boolean {
+  const allowed = (allowlist || '').split(/[,;\s]+/).map((e) => e.trim().toLowerCase()).filter(Boolean);
+  return !allowed.length || allowed.includes(email.trim().toLowerCase());
+}
