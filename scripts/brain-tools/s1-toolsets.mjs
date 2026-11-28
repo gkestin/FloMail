@@ -10,15 +10,15 @@ export async function run({ test, testAsync, assert, jiti, root, turn, doc, addT
   const V1_NAMES = tools.toolsForMode('voice', 'v1').map((x) => x.name);
 
   test('S1 · two tool sets: v1 unchanged (37); v2 = 15 consolidated tools, strict exactly on the mutating ones, ≤ 3.5k tokens', () => {
-    assert.equal(v2.toolsetFromEnv(undefined), 'v1', 'default v1 until the bake-off passes');
-    assert.equal(v2.toolsetFromEnv('v2'), 'v2');
+    assert.deepEqual([v2.toolsetFromEnv('voice', {}), v2.toolsetFromEnv('text', {})], ['v2', 'v1'], 'per mode (M5): voice v2, text v1');
+    assert.equal(v2.toolsetFromEnv('text', { TOOLSET: 'v2' }), 'v2');
     assert.equal(V1_NAMES.length, 37);
     assert.ok(tools.toAnthropicTools(tools.toolsForMode('voice', 'v1')).every((x) => !('strict' in x)));
     const specs = tools.toAnthropicTools(tools.toolsForMode('voice', 'v2'));
     assert.deepEqual(specs.map((x) => x.name), ['mail_act', 'unsubscribe', 'undo', 'navigate', 'read_aloud', 'get_email', 'draft', 'send_email', 'search_mail', 'inbox_overview', 'batch', 'contact', 'session_log', 'web', 'set_voice_preference']);
     assert.deepEqual(specs.filter((x) => x.strict).map((x) => x.name), ['mail_act', 'unsubscribe', 'undo', 'draft', 'send_email', 'batch', 'contact']);
     assert.deepEqual(tools.toolsForMode('text', 'v2').map((x) => x.name).filter((n) => !specs.some((s) => s.name === n)), []);
-    assert.ok(!tools.toolsForMode('text', 'v2').some((x) => x.name === 'read_aloud' || x.name === 'set_voice_preference'), 'voice-only tools stay voice-only');
+    assert.ok(!tools.toolsForMode('text', 'v2').some((x) => x.name === 'read_aloud' || x.name === 'set_voice_preference' || x.name === 'unsubscribe'), 'voice-only tools stay voice-only');
     const tokens = JSON.stringify(specs).length / 4;
     assert.ok(tokens <= 3500, `v2 definitions ≈ ${Math.round(tokens)} tokens (chars/4; count_tokens on the Mac)`);
     const noConstraints = (node) => !node || typeof node !== 'object' || (Object.keys(node).every((k) => !['minimum', 'maximum', 'minLength', 'maxLength', 'pattern'].includes(k)) && Object.values(node).every(noConstraints));

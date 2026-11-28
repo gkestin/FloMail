@@ -171,7 +171,7 @@ export interface RunTurnParams extends ContextParams {
   duplicateWaitMs?: number;
   /** @deprecated v2 ElevenLabs transport: receives the model's text deltas. */
   onSpokenDelta?: (delta: string) => void;
-  /** The tool set offered to the model (default: TOOLSET from the environment, v1 until the bake-off passes). */
+  /** The tool set offered to the model (default: the mode's from the environment — TOOLSET_VOICE v2, TOOLSET_TEXT v1, TOOLSET fallback). */
   toolset?: ToolsetId;
 }
 
@@ -1535,7 +1535,7 @@ async function executeTurn(params: RunTurnParams, turnId: string | undefined, ru
         return;
       }
       live.turnId = turnId;
-      const toolset = params.toolset ?? toolsetFromEnv();
+      const toolset = params.toolset ?? toolsetFromEnv(params.mode);
       TOOLSETS.set(ctx, toolset);
       const offered = new Set(toolsForMode(params.mode, toolset).map((t) => t.name));
       const state: TurnState = { ctx, live, params, timer, spoken: out.spoken, background: [], run, toolset, offered };

@@ -5,12 +5,12 @@
  * implements it (the v1 tools, plus the code-only tools of this build), so there
  * is one implementation of every action and code keyed by tool names (failure
  * words, retries, untrusted results, the draft signature) keeps working on the
- * internal name. Both sets stay behind TOOLSET=v1|v2 until the bake-off passes
- * (§13.22); the alias table maps the other way (internal → v2) for reflexes,
+ * internal name. The set is chosen per mode (toolsetFromEnv: TOOLSET_VOICE default v2,
+ * TOOLSET_TEXT default v1, TOOLSET the fallback; §13.22); the alias table maps the other way (internal → v2) for reflexes,
  * card actions and stored segments.
  */
 import { SNOOZE_OPTION_IDS } from '@/lib/snooze-options';
-import { sendIsPending, type AgentSession, type AgentTool, type JSONSchema } from '../types';
+import { sendIsPending, type AgentMode, type AgentSession, type AgentTool, type JSONSchema } from '../types';
 import { newestPending } from '../pending';
 import { catchUpArgs } from './results';
 import { sendEmailTool } from './send';
@@ -18,9 +18,15 @@ import { setVoicePreferenceTool } from './preference';
 
 export type ToolsetId = 'v1' | 'v2';
 
-/** The active tool set: TOOLSET from the environment (default v1 until the bake-off passes, §13.22). */
-export function toolsetFromEnv(value: string | undefined = process.env.TOOLSET): ToolsetId {
-  return value === 'v2' ? 'v2' : 'v1';
+/**
+ * The active tool set of a mode (M5, §13.22): TOOLSET_VOICE (default v2 — the voice client renders
+ * results / pages / web sources / pending rows) and TOOLSET_TEXT (default v1 — the text client
+ * renders none of them); TOOLSET is the fallback for both. Fall back with TOOLSET_VOICE=v1.
+ */
+export function toolsetFromEnv(mode: AgentMode, env: Readonly<Record<string, string | undefined>> = process.env): ToolsetId {
+  const value = (mode === 'voice' ? env.TOOLSET_VOICE : env.TOOLSET_TEXT) ?? env.TOOLSET;
+  if (value === 'v1' || value === 'v2') return value;
+  return mode === 'voice' ? 'v2' : 'v1';
 }
 
 /** What a route may look at: the session (refs, the pending send) — never the network. */
@@ -116,6 +122,8 @@ export const unsubscribeTool: AgentTool = {
   input_schema: schema({ thread: THREAD }, [], true),
   strict: true,
   statusLabel: 'Unsubscribing…',
+  // Voice only (M5): the text client has no pending row to undo it from.
+  modes: ['voice'],
   route: (args, ctx) => refusedRef(args, ctx, 'Unsubscribing…') ?? { name: 'unsubscribe_email', args: threadTarget(args, ctx) },
   execute: routedOnly,
 };

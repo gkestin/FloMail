@@ -17,11 +17,25 @@ imported by the app. Results from 2026-11-27 are recorded in docs/VOICE-V3.md.
 
 Fixtures are 16 kHz mono PCM16: `cmd16k.pcm` (8.1 s, three commands), `short16k.pcm` ("Archive it."), `stop16k.pcm` ("Stop. Skip this one.").
 
-## Tool-set bake-off (run on the Mac before setting `TOOLSET=v2`)
+## Tool-set bake-off (run on the Mac BEFORE deploying this build)
 
-`TOOLSET=v1|v2` picks the tools the voice/text model is offered (default **v1**). v2 is the
-consolidated set of docs/VOICE-TOOLS.md §13.21 (15 tools, `strict: true` on the 7 that change
-mail); it ships only when the bake-off passes:
+Two switches pick the tools the model is offered:
+
+| Variable | Mode | Default |
+|---|---|---|
+| `TOOLSET_VOICE=v1\|v2` | voice | **v2** |
+| `TOOLSET_TEXT=v1\|v2` | text (the thread / compose chat) | **v1** |
+| `TOOLSET=v1\|v2` | fallback for both when the mode's own variable is unset | — |
+
+v2 is the consolidated set of docs/VOICE-TOOLS.md §13.21 (15 tools, `strict: true` on the 7
+that change mail). Voice defaults to v2 because the voice client renders what v2 brings
+(results cards, the page card, web sources, pending rows); the text client renders none of
+it, so text stays on v1 (unsubscribe is voice-only either way; text "undo" stops pending
+items first under both sets).
+
+**Greg: run the bake-off below before deploying** — the v2 default for voice is only safe
+once it passes. If it fails, or anything looks wrong in production, fall back without a
+code change: set `TOOLSET_VOICE=v1` (Cloud Run env var) and redeploy / restart.
 
 ```sh
 set -a; source .env.local; set +a
@@ -47,7 +61,7 @@ Adding cases: one JSON object per line, `{"id","category","utterance","context",
 **Day-1 question for the same run:** does the API accept history `tool_use` blocks naming tools
 that are no longer in the `tools` list? The server does not depend on it (a stored segment is
 rewritten on load: renamed through the alias table, or turned into text), but if the API
-refuses, the rewrite is the only thing between a TOOLSET switch and a failed turn. Check: one
+refuses, the rewrite is the only thing between a tool-set switch and a failed turn. Check: one
 request with `--toolsets v2` whose history contains an `archive_email` tool_use.
 
 ## Client engine checks (no keys needed)

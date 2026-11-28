@@ -351,4 +351,34 @@ export async function run(h) {
       delete process.env.TAVILY_API_KEY;
     }
   });
+
+  // ── M5: the tool set per mode; unsubscribe is voice-only; text undo stops pending items first ──
+  const v2 = await jiti.import(path.join(root, 'src/lib/agent/tools/v2.ts'));
+  test('S9 · M5: TOOLSET_VOICE (default v2) and TOOLSET_TEXT (default v1), TOOLSET the fallback for both; unsubscribe is offered in voice only', () => {
+    assert.deepEqual([v2.toolsetFromEnv('voice', {}), v2.toolsetFromEnv('text', {})], ['v2', 'v1'], 'the defaults');
+    assert.deepEqual([v2.toolsetFromEnv('voice', { TOOLSET_VOICE: 'v1' }), v2.toolsetFromEnv('text', { TOOLSET_VOICE: 'v1' })], ['v1', 'v1'], 'the fallback switch: TOOLSET_VOICE=v1');
+    assert.deepEqual([v2.toolsetFromEnv('voice', { TOOLSET: 'v1' }), v2.toolsetFromEnv('text', { TOOLSET: 'v2' })], ['v1', 'v2'], 'TOOLSET covers both when the mode has none');
+    assert.deepEqual([v2.toolsetFromEnv('voice', { TOOLSET: 'v1', TOOLSET_VOICE: 'v2' }), v2.toolsetFromEnv('text', { TOOLSET: 'v1', TOOLSET_TEXT: 'v2' })], ['v2', 'v2'], 'the mode\'s own wins');
+    assert.equal(v2.toolsetFromEnv('voice', { TOOLSET_VOICE: 'v9' }), 'v2', 'nonsense = the default');
+    assert.ok(tools.toolsForMode('voice', 'v2').some((t) => t.name === 'unsubscribe'));
+    assert.ok(!tools.toolsForMode('text', 'v2').some((t) => t.name === 'unsubscribe'), 'not in text');
+    assert.ok(!tools.toolsForMode('text', 'v1').some((t) => t.name === 'unsubscribe'));
+  });
+
+  await testAsync('S9 · M5: text mode — unsubscribe is not available (even by name); "undo" stops a pending send before the last action', async () => {
+    addThread('m5a', 'Klarna <news@klarna.com>', 'Deal', 'Shop now.');
+    gmail.threads.get('m5a').messages[0].payload.headers.push({ name: 'List-Unsubscribe', value: '<https://k5.example/u>' }, { name: 'List-Unsubscribe-Post', value: 'List-Unsubscribe=One-Click' });
+    const sid = 'thread:s9-m5';
+    const t = await turn({ sessionId: sid, mode: 'text', toolset: 'v2', userText: 'Unsubscribe me from these.', focusPatch: focusOn('m5a') }, [{ toolCalls: [{ id: 'toolu_m5a', name: 'unsubscribe', args: {} }] }, { text: 'That works only in voice mode.' }]);
+    assert.match(JSON.stringify(t.calls[1].messages), /not available in text mode/);
+    assert.ok(!doc(sid).pendingUnsubscribes);
+    addThread('m5b', 'Parth Nikumbh <parth@example.edu>', 'Project', 'Thursday?');
+    const sid2 = 'thread:s9-m5b';
+    await turn({ sessionId: sid2, mode: 'text', userText: 'Archive it.', focusPatch: focusOn('m5b') }, [{ toolCalls: [{ id: 'toolu_m5b', name: 'archive_email', args: {} }] }]);
+    await turn({ sessionId: sid2, mode: 'text', userText: 'Send it.', draftPatch: replyDraft('m5b') }, [{ toolCalls: [{ id: 'toolu_m5c', name: 'send_email', args: { confirm: 'confirmed' } }] }, { text: 'Sending.' }]);
+    assert.ok(doc(sid2).pendingSend && doc(sid2).lastAction, 'a send pending and an action to undo');
+    const undo = await turn({ sessionId: sid2, mode: 'text', userText: 'Undo.' }, [{ toolCalls: [{ id: 'toolu_m5d', name: 'undo_last_action', args: {} }] }, { text: 'Stopped the send.' }]);
+    assert.deepEqual([undo.of('send_cancelled').length, undo.of('undone').length], [1, 0], 'the pending item first');
+    assert.equal(doc(sid2).pendingSend, undefined);
+  });
 }

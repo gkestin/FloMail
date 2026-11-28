@@ -8,6 +8,11 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+// The legacy checks and contract fixtures are written for the v1 tool set; production voice
+// defaults to v2 (TOOLSET_VOICE, M5) — tests that mean v2 say so with `toolset: 'v2'`.
+process.env.TOOLSET_VOICE = 'v1';
+delete process.env.TOOLSET_TEXT;
+delete process.env.TOOLSET;
 // Firestore and the Google token mint are replaced by in-memory stand-ins so the REAL loop,
 // session persistence and tools can run here; Gmail is a fetch mock (see the voice v3 section).
 const stubs = path.join(root, 'scripts', 'stubs');

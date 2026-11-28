@@ -162,6 +162,7 @@ export const unsubscribeEmailTool: AgentTool = {
   input_schema: { type: 'object', properties: {} },
   statusLabel: 'Unsubscribing…',
   internal: true,
+  modes: ['voice'],
   execute: unsubscribeEmail,
 };
 
