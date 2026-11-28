@@ -177,6 +177,66 @@ export function splitSentences(text: string, maxChars = 240): string[] {
 
 const LINK_PHRASE = "there's a link";
 
+const MONTH_ABBR: Record<string, string> = { jan: 'January', feb: 'February', mar: 'March', apr: 'April', jun: 'June', jul: 'July', aug: 'August', sep: 'September', sept: 'September', oct: 'October', nov: 'November', dec: 'December' };
+const DAY_ABBR: Record<string, string> = { mon: 'Monday', tue: 'Tuesday', tues: 'Tuesday', wed: 'Wednesday', thu: 'Thursday', thur: 'Thursday', thurs: 'Thursday', fri: 'Friday', sat: 'Saturday', sun: 'Sunday' };
+const EMOJI_WORDS: Record<string, string> = { '👍': 'thumbs up', '👎': 'thumbs down', '❤': 'a heart', '😂': 'laughing', '🤣': 'laughing', '😊': 'a smile', '🙂': 'a smile', '😀': 'a smile', '🙏': 'thank you', '🎉': 'celebration', '👏': 'applause', '😮': 'wow', '😢': 'sad face', '🔥': 'fire', '✅': 'check mark', '👌': 'OK', '💯': 'one hundred' };
+const SCALE: Record<string, string> = { k: 'thousand', m: 'million', b: 'billion', bn: 'billion', mm: 'million' };
+
+/**
+ * Speech-only normalization for what TTS engines misread (docs/RENDERING.md §6.4; ElevenLabs Flash v2.5
+ * has no server-side normalization, Aura-2 prefers spaced codes and no ALL CAPS). Conservative: only
+ * unambiguous patterns; "3/4", "St.", years and quantities are left to the engine.
+ */
+export function normalizeForSpeech(text: string): string {
+  let s = text;
+  // money: "$4,250.00" → "$4,250"; "$1.2M" / "$25k" → "1.2 million dollars"; "$3,000,000" → "3 million dollars"
+  s = s.replace(/\$(\d{1,3}(?:,\d{3})*|\d+)\.00\b/g, '$$$1');
+  s = s.replace(/\$(\d+(?:\.\d+)?)\s?(k|m|mm|b|bn)\b/gi, (_m, n: string, u: string) => `${n} ${SCALE[u.toLowerCase()]} dollars`);
+  s = s.replace(/\$(\d{1,3}),000,000,000\b/g, '$1 billion dollars').replace(/\$(\d{1,3}),(\d)00,000,000\b/g, '$1.$2 billion dollars');
+  s = s.replace(/\$(\d{1,3}),000,000\b/g, '$1 million dollars').replace(/\$(\d{1,3}),(\d)00,000\b/g, '$1.$2 million dollars');
+  // times: "3pm" / "3:30 p.m." / "3:00PM" → "3 PM" / "3:30 PM"; "12pm" → "noon"
+  s = s.replace(/\b(1[0-2]|0?[1-9])(?::([0-5]\d))?\s?([ap])\.?m(\.?)(?![a-z])/gi, (m0, h: string, mi: string | undefined, ap: string, dot: string, at: number, all: string) => {
+    const hour = String(parseInt(h, 10));
+    const pm = ap.toLowerCase() === 'p';
+    const end = dot && at + m0.length >= all.trimEnd().length ? '.' : '';
+    if (hour === '12' && (!mi || mi === '00')) return (pm ? 'noon' : 'midnight') + end;
+    return `${hour}${mi && mi !== '00' ? `:${mi}` : ''} ${pm ? 'PM' : 'AM'}${end}`;
+  });
+  // dates: "Nov 3" / "Nov. 3" → "November 3"; "Tue," → "Tuesday,"
+  s = s.replace(/\b(jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\.?(?=\s+\d{1,2}\b)/gi, (m0, a: string) => MONTH_ABBR[a.toLowerCase()] ?? m0);
+  s = s.replace(/\b(mon|tues?|wed|thu(?:rs?)?|fri|sat|sun)\.?(?=,\s)/gi, (m0, a: string) => DAY_ABBR[a.toLowerCase()] ?? m0);
+  // one-time codes: a standalone run of 6–8 digits is read digit by digit
+  s = s.replace(/(^|[\s:(])(\d{6,8})(?=$|[\s.,;:!?)])/g, (_m, pre: string, d: string) => `${pre}${d.split('').join(' ')}`);
+  // long letter+digit identifiers (tracking / order numbers): "ending in 6 7 8 4"
+  s = s.replace(/\b(?=[A-Z0-9-]*\d)(?=[A-Z0-9-]*[A-Z])[A-Z0-9][A-Z0-9-]{9,}\b/g, (id) => `ending in ${id.replace(/-/g, '').slice(-4).split('').join(' ')}`);
+  // e-mail addresses: "dana at example dot org" (TTS engines stumble on the punctuation)
+  s = s.replace(/\b([\w.+-]+)@([\w-]+(?:\.[\w-]+)+)\b/g, (_m, user: string, host: string) => `${user.replace(/[._]/g, ' ')} at ${host.split('.').join(' dot ')}`);
+  // symbols
+  s = s.replace(/\s&\s/g, ' and ').replace(/\bw\/o\b/gi, 'without').replace(/\bw\/(?=\s)/gi, 'with').replace(/\s[·•|]\s/g, ', ');
+  s = s.replace(/\be\.g\.,?/gi, 'for example').replace(/\bi\.e\.,?/gi, 'that is').replace(/\betc\./gi, 'et cetera');
+  // emoji and pictographs are not read — except a message that is only emoji ("👍" → "thumbs up")
+  const bare = s.replace(/[\s\u{FE0F}\u{200D}\u{1F3FB}-\u{1F3FF}]/gu, '');
+  if (bare && /^[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}]+$/u.test(bare)) {
+    const named = [...bare].map((e) => EMOJI_WORDS[e]).filter(Boolean);
+    return named.length ? named.slice(0, 3).join(', ') : 'an emoji';
+  }
+  s = s.replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}\u{200D}\u{1F3FB}-\u{1F3FF}]/gu, '');
+  // ALL CAPS runs (3+ words) → sentence case (acronyms of ≤ 4 letters stay)
+  s = s.replace(/\b([A-Z][A-Z'’-]+(?:\s+[A-Z][A-Z'’-]+){2,})\b/g, (run) =>
+    run
+      .split(/\s+/)
+      .map((w, i) => {
+        if (w.length <= 4 && /^[A-Z]+$/.test(w) && i > 0) return w;
+        const lower = w.toLowerCase();
+        const proper = /^(monday|tuesday|wednesday|thursday|friday|saturday|sunday|january|february|march|april|may|june|july|august|september|october|november|december)$/.test(lower);
+        return i === 0 || proper ? lower[0].toUpperCase() + lower.slice(1) : lower;
+      })
+      .join(' '),
+  );
+  s = s.replace(/([!?])\1+/g, '$1');
+  return s;
+}
+
 /** What the TTS should say for a piece of display text: no markdown, no URLs. */
 export function toSpeech(text: string): string {
   let s = text;
@@ -196,6 +256,7 @@ export function toSpeech(text: string): string {
   s = s.replace(/\s+/g, ' ').trim();
   s = s.replace(/ ([.,!?;:])/g, '$1');
   s = s.replace(new RegExp(`(?:${LINK_PHRASE}[\\s,]*){2,}`, 'g'), `${LINK_PHRASE} `).trim();
+  s = normalizeForSpeech(s).replace(/\s+/g, ' ').trim();
   return hasWords(s) ? s : '';
 }
 

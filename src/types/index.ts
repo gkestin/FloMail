@@ -23,6 +23,11 @@ export interface EmailMessage {
   listUnsubscribe?: string;     // List-Unsubscribe header
   listUnsubscribePost?: string; // List-Unsubscribe-Post header (RFC 8058 one-click)
   tls?: boolean;                // Was sent with TLS encryption
+  /** Images the HTML shows by cid: (docs/RENDERING.md §4.1); `data` only for small parts Gmail inlined. */
+  inlineImages?: InlineImage[];
+  /** ICS text of a text/calendar part (an invitation) and its METHOD. */
+  calendar?: string;
+  calendarMethod?: string;
   // Performance optimization flag
   _metadataOnly?: boolean;      // True if only headers loaded (body needs fetch)
 }
@@ -49,6 +54,19 @@ export interface Attachment {
   id: string;
   filename: string;
   mimeType: string;
+  size: number;
+  /** Content-ID (no brackets) when the part has one. */
+  contentId?: string;
+  /** Content-Disposition: inline. */
+  inline?: boolean;
+}
+
+export interface InlineImage {
+  contentId: string;
+  mimeType: string;
+  attachmentId?: string;
+  /** base64 (standard alphabet) */
+  data?: string;
   size: number;
 }
 

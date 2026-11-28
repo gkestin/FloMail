@@ -1483,6 +1483,7 @@ function MessageItem({
                   message={message}
                   onNextEmail={onNextEmail}
                   onPreviousEmail={onPreviousEmail}
+                  getAccessToken={getAccessToken}
                 />
               </div>
 

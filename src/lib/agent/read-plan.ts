@@ -8,24 +8,47 @@
  * server's plan is authoritative: a card opened from the list may hold only a
  * snippet, and if the client's text hash differs the server copy wins.
  *
- * v1 blocks (VOICE-UX §18): paragraphs of the latest message as reader text
- * (quoted history and signature stripped) plus one line per attachment and one
- * "N images." line. No HTML parser yet — headings, tables and alt text are v2.
- * Sentences come from the ONE splitter in src/lib/voice/text.ts, capped at
- * MAX_SENTENCE_CHARS.
+ * Blocks come from the mail pipeline (src/lib/mail, docs/RENDERING.md §6): one parse of the
+ * message (parse5 — the same tree on server and client, so the same hash), zoned into body /
+ * forward / quote / signature / footer …, then only what an assistant would read: paragraphs,
+ * headings and list items of the sender's text and of forwarded messages; one-line notes for a
+ * forward ("Forwarded message from …"), an invitation, a button; tables by shape (small ones row by
+ * row); images by meaningful alt text; one line per attachment and one "N images." line for the
+ * rest. Quotes, signatures, mail-app lines, disclaimers and footers are never read.
+ * Sentences come from the ONE splitter in src/lib/voice/text.ts, capped at MAX_SENTENCE_CHARS.
+ *
+ * Block kinds are additive over v1 (paragraph | attachment | heading | list_item): table, image and
+ * note are new; a client that does not know a kind shows it as a paragraph. Optional view fields
+ * (rows, src, level …) do not enter the hash.
  */
 import type { Attachment, EmailMessage, EmailThread } from '@/types';
 import { splitSentences } from '@/lib/voice/text';
-import { messageBodyText, sentMessages, stripQuotedAndSignature } from './text';
+import { analyzeMessage } from '@/lib/mail/analyze';
+import { parseCalendar } from '@/lib/mail/calendar';
+import { spokenBlocks, type SpokenBlock } from '@/lib/mail/speak';
+import { isMeaninglessAlt } from '@/lib/mail/lexicon';
+import { sentMessages } from './text';
 
 export const READ_PLAN_VERSION = 1 as const;
 /** No sentence of a plan is longer than this (long text without punctuation is cut at a clause or a space). */
 export const MAX_SENTENCE_CHARS = 200;
 
 export interface ReadBlock {
-  /** 'heading' / 'list_item': pages (docs/VOICE-TOOLS.md §13.24); mail plans use paragraph and attachment. */
-  kind: 'paragraph' | 'attachment' | 'heading' | 'list_item';
+  /**
+   * paragraph · heading · list_item (mail and pages, docs/VOICE-TOOLS.md §13.24) · attachment (one line each,
+   * and "N images.") · table ("A table, 5 rows by 3 columns: …" + small tables row by row) · image (alt text)
+   * · note (a spoken summary line: a forward, an invitation, a button, a preformatted block).
+   */
+  kind: 'paragraph' | 'attachment' | 'heading' | 'list_item' | 'table' | 'image' | 'note';
   sentences: string[];
+  /** View-only extras for the reader views (not hashed): heading / list level, list number, table cells, image. */
+  level?: number;
+  ordered?: boolean;
+  index?: number;
+  rows?: string[][];
+  header?: boolean;
+  src?: string;
+  rtl?: boolean;
 }
 
 export interface ReadMessagePlan {
@@ -66,6 +89,8 @@ export interface ReadPlanOptions {
   which?: ReadWhich;
   /** Required for which = 'message'; with 'latest' / 'all' it is ignored. */
   messageId?: string;
+  /** The listener's IANA time zone (invitation times); server and client pass the same one. */
+  tz?: string;
 }
 
 export type ReadUnit = 'sentence' | 'block' | 'message';
@@ -113,13 +138,79 @@ function imagesLine(n: number): string {
   return n === 1 ? 'One image.' : `${n} images.`;
 }
 
-/** What is read of one message: its paragraphs, a line per (non-image) attachment, one line for the images. */
-export function messageBlocks(message: Pick<EmailMessage, 'body' | 'bodyHtml' | 'attachments'>): { blocks: ReadBlock[]; images: number } {
-  const body = stripQuotedAndSignature(messageBodyText(message)).trim();
-  const blocks: ReadBlock[] = paragraphsOf(body).map((p) => ({ kind: 'paragraph' as const, sentences: sentencesOf(p) })).filter((b) => b.sentences.length > 0);
+/**
+ * Sentences of one block's display text. Lines are joined with spaces (hard-wrapped mail), except
+ * after a short line with no closing punctuation that is followed by a capitalised line ("Hi Greg" /
+ * "Are you free…"): that line break is a sentence boundary.
+ */
+export function blockSentences(text: string): string[] {
+  const lines = text.split('\n').map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const segments: string[] = [];
+  let cur = '';
+  lines.forEach((line, i) => {
+    cur = cur ? `${cur} ${line}` : line;
+    const next = lines[i + 1];
+    const boundary = !!next && line.length <= 40 && !/[.!?:;,…—–-]$/.test(line) && /^[\p{Lu}"“‘'(]/u.test(next) && !/^[\p{Lu}]\.?$/u.test(line);
+    if (boundary) {
+      segments.push(cur);
+      cur = '';
+    }
+  });
+  if (cur) segments.push(cur);
+  return segments.flatMap((seg) => sentencesOf(seg));
+}
+
+function toReadBlock(b: SpokenBlock): ReadBlock | null {
+  const sentences = blockSentences(b.text);
+  if (!sentences.length) return null;
+  const src = b.source;
+  const extras: Partial<ReadBlock> = {};
+  if (src?.level !== undefined && (b.kind === 'heading' || b.kind === 'list_item')) extras.level = src.level;
+  if (b.kind === 'list_item' && src?.ordered) {
+    extras.ordered = true;
+    if (src.index !== undefined) extras.index = src.index;
+  }
+  if (b.kind === 'table' && src?.rows) {
+    extras.rows = src.rows.slice(0, 40).map((r) => r.slice(0, 8));
+    if (src.header) extras.header = true;
+  }
+  if (b.kind === 'image' && src?.src && /^https?:/i.test(src.src)) extras.src = src.src;
+  if (src?.rtl) extras.rtl = true;
+  return { kind: b.kind, sentences, ...extras };
+}
+
+export interface MessageBlockOptions {
+  /** The listener's time zone (invitations say their time in it; without it, in the event's own zone). */
+  tz?: string;
+}
+
+/** What is read of one message (docs/RENDERING.md §6.2): spoken blocks, a line per (non-image) attachment, one line for the other images. */
+export function messageBlocks(
+  message: Pick<EmailMessage, 'body' | 'bodyHtml' | 'attachments'> & Partial<Pick<EmailMessage, 'id' | 'subject' | 'from' | 'listUnsubscribe' | 'calendar' | 'calendarMethod' | 'inlineImages'>>,
+  options: MessageBlockOptions = {},
+): { blocks: ReadBlock[]; images: number } {
+  const doc = analyzeMessage(message);
+  const calendar = message.calendar ? parseCalendar(message.calendar, message.calendarMethod) : null;
+  const spoken = spokenBlocks(doc, { calendar, tz: options.tz, fromName: message.from?.name, subject: message.subject });
+  const blocks: ReadBlock[] = [];
+  for (const b of spoken.blocks) {
+    const rb = toReadBlock(b);
+    if (rb) blocks.push(rb);
+  }
   const attachments = message.attachments || [];
-  for (const a of attachments) if (!isImage(a)) blocks.push({ kind: 'attachment', sentences: [`Attachment: ${a.filename}.`] });
-  const images = attachments.filter(isImage).length + inlineImageCount(message.bodyHtml);
+  for (const a of attachments) if (!isImage(a) && !/\.ics$/i.test(a.filename) && a.mimeType !== 'application/ics') blocks.push({ kind: 'attachment', sentences: [`Attachment: ${a.filename}.`] });
+  // Images without words: image attachments, and body images with no meaningful alt (cid: ones only when the
+  // message carries them — an unresolvable cid is not an image anyone can see).
+  const known = new Set((message.inlineImages || []).map((i) => i.contentId.toLowerCase()));
+  const bodyImages = doc.blocks.filter(
+    (b) =>
+      b.kind === 'image' &&
+      (b.zone === 'body' || b.zone === 'forward') &&
+      (!b.alt || isMeaninglessAlt(b.alt)) &&
+      (!/^cid:/i.test(b.src || '') || known.has((b.src || '').slice(4).toLowerCase())) &&
+      !((b.width ?? 100) < 48),
+  );
+  const images = attachments.filter(isImage).length + bodyImages.length;
   if (images > 0) blocks.push({ kind: 'attachment', sentences: [imagesLine(images)] });
   return { blocks, images };
 }
@@ -153,7 +244,7 @@ function blockWords(blocks: ReadBlock[]): number {
 export function buildReadPlan(thread: Pick<EmailThread, 'id' | 'messages'>, options: ReadPlanOptions = {}): ReadPlan {
   const which: ReadWhich = options.which === 'all' || options.which === 'message' ? options.which : 'latest';
   const messages: ReadMessagePlan[] = pickPlanMessages(thread, which, options.messageId).map((m) => {
-    const { blocks, images } = messageBlocks(m);
+    const { blocks, images } = messageBlocks(m, { tz: options.tz });
     return { messageId: m.id, from: senderName(m), blocks, words: blockWords(blocks), images };
   });
   const plan: ReadPlan = { version: READ_PLAN_VERSION, threadId: thread.id, which, messages, words: messages.reduce((n, m) => n + m.words, 0), hash: '' };
@@ -286,12 +377,12 @@ export function wordsFrom(plan: Pick<ReadPlan, 'messages'>, place: ReadPlace): n
   return all.slice(at).reduce((n, p) => n + countWords(sentenceAt(plan, p) || ''), 0);
 }
 
-/** The text of the plan's paragraphs, joined with single spaces (what an intro reads "verbatim"). */
+/** The text of the plan's paragraphs (with headings and list items), joined with single spaces (what an intro reads "verbatim"). */
 export function paragraphText(plan: Pick<ReadPlan, 'messages'>, message = 0): string {
   const m = plan.messages[message];
   if (!m) return '';
   return m.blocks
-    .filter((b) => b.kind === 'paragraph')
+    .filter((b) => b.kind === 'paragraph' || b.kind === 'heading' || b.kind === 'list_item')
     .flatMap((b) => b.sentences)
     .join(' ');
 }

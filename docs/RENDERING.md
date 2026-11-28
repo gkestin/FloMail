@@ -1,0 +1,268 @@
+# FloMail rendering — design spec (draft 1)
+
+**Goal.** Every email renders as well as it does in Gmail, Outlook or Apple Mail, everywhere FloMail shows one: the thread view, the voice card, the reading view and the draft preview. Voice mode reads only what a thoughtful human assistant would read aloud. Greg's bar: rendering *"is the most difficult thing to get right because there are so many different formats and conversions… ideally it should be as good as Outlook or Gmail or some other very professional app."*
+
+**Status.** Draft 1. It is written alongside a working prototype (`src/lib/mail/*`, `src/components/mail/*`, `/dev/render-lab`). Critique rounds are logged in §13.
+
+---
+
+## 0. Decisions at a glance
+
+| Question | Decision | Why (details in §2) |
+|---|---|---|
+| Keep, replace or adopt the renderer? | **Replace the internals of `ProfessionalEmailRenderer`; keep its API.** The old sanitize → regex → iframe code is gone. A new pipeline in `src/lib/mail/` feeds both the visual render and the semantic model. | The old frame had `allow-scripts` + `allow-same-origin`, which cancels the sandbox. It dropped `<style>`, forced every background transparent and every text white (that is what broke designed mail), had no image privacy, and was a separate code path from what voice reads. |
+| Open source? | **Adopt:** parse5 (HTML parser on server and client), DOMPurify (already a dependency; browser only, last step). **Port ideas only:** talon/quotequail (quote heuristics), WebKit/Firefox data-table heuristics, Dark Reader colour formulas, the K-9 sanitizer allow-list, HEY/Proton tracker handling. **Avoid:** linkedom + DOMPurify (silently returns input unchanged), happy-dom, jsdom on the server, Readability/Defuddle on email, planer/node-email-reply-parser (slow on hostile input), turndown. | There is no "plug and play" library that does email rendering end to end (Greg's earlier search was right). The parts that are mature (a spec parser, a sanitizer) we use; the email-specific knowledge we write, as small isomorphic modules with tests. |
+| MIME | **Gmail's `format=full` payload stays the input** (no raw fetch). A new walker gets charsets and multipart semantics right. postal-mime only if a non-Gmail driver arrives. | Gmail already splits and transfer-decodes. What was wrong was charsets (UTF-8 assumed) and part selection (the last `text/plain` won). |
+| Isolation | **Sandboxed `srcdoc` iframe**, `sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"` (no scripts), CSP `default-src 'none'` inside, one frame per message. | This is the modern-client consensus (Close, AdGuard, AgentMail). A per-message document also scopes CSS, which blocks the "Kobold letter" attack. |
+| Dark mode | Conversational mail is shown **in the app's dark theme** with its colours adapted. Designed mail is shown **as designed on a light "paper" card**; if the sender opted into dark styles, those are used. **"Dark" toggle** per message recolours designed mail. No `filter: invert()`. | Gmail web, Apple without meta, and Thunderbird all ended up here; full inversion (Gmail iOS) is the most-complained-about behaviour. |
+| Remote images | **Load by default through FloMail's image proxy** (Gmail model: hides IP, device and cookies). **Tracking pixels are removed before rendering** (HEY model: 1×1, hidden, known tracker hosts). The proxy is not an open relay: a per-user HMAC ticket. If the proxy is unavailable, images are held back behind "Show N images". | "Match Gmail or better": Gmail proxies but still fires the pixel; we proxy *and* strip pixels. |
+| Voice | Voice reads a **semantic block model** built by the same parse that drives the visual: body and forwards spoken; quotes, signatures, mail-app lines, disclaimers, footers, banners, preheaders, view-online and social rows never; tables, images, forwards, invitations and buttons summarized in one line. | Same zoning for eyes and ears: the chips you see collapsed are exactly what is skipped. |
+
+---
+
+## 1. Requirements
+
+**Visual** (thread view, draft preview, the voice screen's "Original"):
+1. Faithful to Gmail for designed mail: layout tables, `<style>` with media queries, backgrounds, web-safe fonts, buttons.
+2. Phone width (390 px): no horizontal scroll. Responsive mail fits by itself; fixed-width mail is zoomed to fit, Gmail-app style.
+3. Dark theme: legible, with no dark-on-dark text, and without wrecking designed mail.
+4. Quoted history collapsed behind "•••" (Gmail's "show trimmed content"). Forwards are never hidden.
+5. Images: cid: inline images resolved; remote images proxied; pixels stripped; alt text when blocked.
+6. Links: show the real destination; open with `noopener`; warn when the visible text names a different site.
+7. Calendar invitations as a card. Attachments listed (cid images used by the HTML are not attachments).
+8. Plain text: reflowed hard wraps, `format=flowed`, `>` quote levels, monospace only for ASCII tables and code.
+9. Security: no script ever runs; nothing in an email can draw over the app, reach its cookies or storage, or navigate it.
+
+**Semantic** (voice card body, reading view, spoken script, the agent's text):
+1. One model for all of them, isomorphic (server and client compute the same read-plan hash).
+2. Speak / skip / summarize rules (§6.2), driven by zones.
+3. Backward compatible: `ReadBlock` kinds and fields additive; `planHash` unchanged; the contract fixtures' hashes unchanged.
+
+**Budget:** under 30 ms to analyze a 150 KB newsletter on the server; no persistent memory growth (Cloud Run 512 MiB); about 45 KB gzipped of new client JS (parse5).
+
+---
+
+## 2. Research summary
+
+Full notes (with every URL) are in the PR description's appendix. The sources that decided the design are below.
+
+### 2.1 How professional clients render
+
+- **Gmail** rewrites mail instead of sandboxing it. It keeps `<style>` only from `<head>` (16 KB cap), prefixes classes and ids per message, strips `position`, flex, grid, transforms and `@font-face`, and drops a whole `<style>` block on syntax it cannot parse ([Gmail CSS support](https://developers.google.com/workspace/gmail/design/css)). Images load through Google's proxy at open time, with no cookies or IP; opens are still detectable ([Valsorda](https://words.filippo.io/how-the-new-gmail-image-proxy-works-and-what-this-means-for-you/), [Gmail blog 2013](https://gmail.googleblog.com/2013/12/images-now-showing.html)). Quotes are found partly by **hashing content against earlier messages in the thread** ([Warden](https://petewarden.com/2008/03/05/how-gmail-colla/), [US7222299](https://patents.google.com/patent/US7222299)), which also trims repeated signatures. The web leaves email bodies light in dark theme; the iOS app inverts fully; Android partially.
+- **Outlook** prefixes classes with `x_`. Its dark mode rewrites inline colours and keeps the originals in `data-ogsc`/`data-ogsb` ([Parmentier](https://medium.com/emails-hteumeuleu/dealing-with-outlook-coms-dark-mode-dd56a1c0fdbc)). Reply headers are `#divRplyFwdMsg` / `#appendonsend` / a `border-top:solid #E1E1E1 1.0pt` div with From/Sent ([talon](https://raw.githubusercontent.com/mailgun/talon/master/talon/html_quotations.py)).
+- **Apple Mail** is the most permissive WebKit client. It honours `prefers-color-scheme` when the sender opts in with `color-scheme` meta, and otherwise darkens only unstyled mail ([Litmus](https://www.litmus.com/blog/the-ultimate-guide-to-dark-mode-for-email-marketers)). On iOS it scales wide mail down to fit.
+- **Thunderbird** tried CSS inversion, dropped it (photos, transparent logos), and later added a per-message dark toggle ([bug 1715361](https://bugzilla.mozilla.org/show_bug.cgi?id=1715361), [bug 1942206](https://bugzilla.mozilla.org/show_bug.cgi?id=1942206)). Its scam detector flags link text naming a different site than the href ([Mozilla](https://support.mozilla.org/kb/thunderbirds-scam-detection)).
+- **HEY** strips known spy pixels and anything pixel-like, proxies every other image, and tells the user who tracked them ([HEY](https://www.hey.com/spy-trackers/)). **Proton** loads remote images at delivery time so opens cannot be timed ([Proton](https://proton.me/support/email-tracker-protection)). **Superhuman** blocks pixels after the 2019 backlash ([Superhuman](https://blog.superhuman.com/read-statuses/)). Spark has no public engineering notes.
+- **Modern web clients** render in a sandboxed srcdoc iframe with no scripts, a deny-by-default CSP and `<base target=_blank>`, with DOMPurify in front ([Close](https://making.close.com/posts/rendering-untrusted-html-email-safely), [AdGuard](https://adguard.com/en/blog/how-we-created-safe-html-email.html), [AgentMail](https://engineering.agentmail.to/blog/rendering-email-safely-preventing-phishing-attacks)). **Fastmail** blocks `position:fixed` so mail cannot overlay the UI, and warns about DOM clobbering ([Fastmail](https://www.fastmail.com/blog/sanitising-html-the-dom-clobbering-issue/)). **"Kobold letters"** showed that CSS can hide content until a message is forwarded, which argues for one document per message ([Lutra](https://gwern.net/doc/www/lutrasecurity.com/faeb202f8bd25d62a0aad3e4b35e6c8f02ae404c.html)).
+- **Fit to phone:** the Gmail apps rewrite the main table width and zoom ([email-bugs #57](https://github.com/hteumeuleu/email-bugs/issues/57)), and iOS scales down ([Email on Acid](https://www.emailonacid.com/blog/article/email-development/7_tips_on_designing_and_developing_emails_for_the_iphone)). The recommended hybrid: leave responsive mail alone, zoom fixed-width mail with a floor, and scroll below the floor.
+- **caniemail** publishes machine-readable support data ([data.json](https://www.caniemail.com/api/data.json)). We do not re-implement Gmail's CSS allow-list: each email has its own document, so we only remove what is dangerous (§7.2) and let a modern engine render the rest. That is closer to Apple Mail than to Gmail, and more faithful.
+
+### 2.2 Open-source options (measured on Node 22, 150 KB synthetic newsletter, 35 XSS/mXSS payloads)
+
+| Need | Options compared | Result |
+|---|---|---|
+| HTML parse (server + client) | htmlparser2 (24 KB gz, 5–29 ms, non-spec), **parse5** (44 KB gz, 21–29 ms, WHATWG-spec), linkedom (141 KB gz), jsdom (too heavy for 512 MiB) | **parse5.** Same tree as the browser, so the same read-plan hash on both sides, and no parser differential between analysis and display. htmlparser2 is a little faster, but "forgiving, non-spec" would make server and client disagree on broken mail. |
+| Sanitize | DOMPurify (browser), sanitize-html, xss; DOMPurify+linkedom (**returns input unchanged: 27/35 attacks pass**), DOMPurify+happy-dom (5 pass, leaks ~19 MB/doc), purify-edge (DOMPurify on parse5; new, one maintainer) | **DOMPurify in the browser, as the last step**, with every rewrite done in its hooks. The server never produces HTML for display. |
+| Quote / signature | email-reply-parser (crisp), planer, talon, quotequail, node-email-reply-parser | **Port the ideas** (markers, attribution regexes, "don't cut forwards", "keep the quote if the reply would be empty"). planer and node-email-reply-parser took ~1 s on hostile input, and planer silently truncates at 1,000 lines. |
+| Main-content extraction | Readability, Defuddle | **Avoid.** On a Gmail reply, Readability kept the *quote* and dropped the reply; Defuddle returned nothing. |
+| HTML → text | html-to-text, turndown, node-html-markdown | **Own walker over the block model** (§6.3). Defaults of html-to-text read hidden preheaders and pixel URLs; turndown leaks style/script text. |
+| Dark recolour | Dark Reader formulas (MIT), colord | **Port the idea in ~150 lines** (`color.ts`). No dependency. |
+| Data vs layout tables | Firefox / WebKit accessibility heuristics | **Ported** (`isDataTable`), plus email specifics: `role=presentation`, nested tables, buttons, big images. |
+| Calendar | ical.js (Mozilla), node-ical | **Small own reader** (`calendar.ts`, one VEVENT, TZID via Intl, Windows zone names). ical.js is the upgrade path if recurrence-heavy invites matter. |
+| MIME | postal-mime (MIT-0, 30 KB gz), mailparser | **Not needed** for Gmail's payload. The lab converts raw `.eml` into Gmail's payload shape (`eml.ts`), so tests exercise the production path. |
+
+GPL/AGPL projects (Roundcube washtml, FairEmail, Mailspring, Tuta, Proton web) were read **for ideas only**; no code was copied.
+
+### 2.3 Voice (what an assistant reads)
+
+- **Outlook "Play My Emails"** (2019) is the best prior art. It gives orientation first, a fixed per-email intro (when, who, relationship, reply/forward, subject, how many others), and warnings when a message is long (more than 30 s or 60 s). It says "better read on a screen" for image-heavy mail. It was designed with blind users ([Microsoft](https://techcommunity.microsoft.com/blog/outlook/play-my-emails-in-outlook-and-get-time-back-in-your-day/930243), [GeekWire](https://www.geekwire.com/2019/review-microsoft-cortana-reading-email-aloud-iphone-surprisingly-useful-point/)). Android Auto asks before summarizing anything over 40 words ([Google](https://support.google.com/assistant/answer/14524048)).
+- **Email zoning** literature gives the taxonomy: author / greeting / sign-off / signature / advertising / disclaimer / attachment / reply / forward ([Lampert et al. 2009](https://aclanthology.org/D09-1096.pdf)). Signature detection uses features of the last ~10 lines: phone, e-mail and URL patterns, the sender's name, title words, separators ([Carvalho & Cohen 2004](https://vitordecarvalho.github.io/papers/sigFilePaper_finalversion.pdf)). Bevendorff et al. 2020 add tabular, visual separator and MUA signature classes ([ACL](https://aclanthology.org/2020.acl-main.108.pdf)).
+- **Screen readers** linearize layout tables and announce data tables with their shape; `role=presentation` marks layout ([WebAIM](https://webaim.org/techniques/tables/)). They should never voice image file names or URLs ([PowerMapper](https://www.powermapper.com/tests/screen-readers/labelling/img-no-alt)).
+- **TTS engines:** ElevenLabs Flash v2.5 has no server-side number normalization (it reads "$1,000,000" as "one thousand thousand dollars"), and ElevenLabs recommends writing numbers in words ([ElevenLabs](https://elevenlabs.io/docs/help-center/product/core-capabilities/text-to-speech/why-are-numbers-dates-symbols-and-acronyms-not-properly-pronounced-or-spoken-in-the-correct-language)). Deepgram Aura-2 wants codes spelled with spaces and no ALL CAPS ([Deepgram](https://developers.deepgram.com/docs/improving-aura-2-formatting)). Our captions follow the display text sentence by sentence, while `toSpeech()` (src/lib/voice/text.ts) already maps display → speech per segment, so normalization belongs there (§6.4).
+
+---
+
+## 3. Architecture: one pipeline, two outputs
+
+```
+Gmail format=full payload ──► mime.ts extractContent ──► EmailMessage {body, bodyHtml, attachments,
+ (client: fetchThread; server: mail-backend;            inlineImages, calendar}   (gmail.ts parseGmailMessage)
+  lab: eml.ts converts raw .eml to the same shape)
+                                     │
+                                     ▼
+                     analyze.ts analyzeMessage (memoized, isomorphic)
+         HTML: html.ts — parse5 → clean → zones (data-fm-zone) → blocks → zoning.ts
+         text: plain.ts — '>' levels, attributions, forwards → blocks → zoning.ts
+                                     │  MailDoc {style, blocks[zone,kind,…], preheader, trackers, darkReady}
+             ┌───────────────────────┴──────────────────────────┐
+             ▼ (a) visual                                         ▼ (b) semantic
+  EmailBody → EmailFrame (browser): visual.ts             speak.ts spokenBlocks → read-plan.ts ReadBlocks
+   DOMPurify + hooks (proxy images, cid, links,             → voice card body + reading view (ReaderBlocks)
+   colour adaptation) → srcdoc, CSP, sandbox                → planHash (server = client)
+   → fit/zoom, "•••" quote chip, link warnings            text.ts readerText / agentText → Copy, Listen,
+  PlainBody (plain text), CalendarCard                      agent prompt (messageBodyText)
+```
+
+Files: `src/lib/mail/{mime,eml,html-tree,css,lexicon,html,plain,zoning,analyze,types,speak,text,calendar,color,links,visual}.ts`, `src/components/mail/{EmailBody,EmailFrame,PlainBody,CalendarCard,ReaderBlocks,RenderLab,image-ticket}.tsx`, `src/app/api/mail/{image,image-ticket}`, `src/app/api/dev/render-corpus`, `src/app/dev/render-lab`.
+
+---
+
+## 4. Parsing
+
+### 4.1 MIME (`mime.ts`)
+- **Charsets:** `TextDecoder(charset)` with aliases (latin1 → windows-1252, gb2312 → gbk, ks_c_5601 → euc-kr …). UTF-8 that fails strict decoding falls back to windows-1252, as browsers do. `us-ascii` is treated as UTF-8 (it is mislabeled more often than not).
+- **multipart/alternative:** the richest child wins (the last with HTML; text from the last with text). A calendar alternative is kept.
+- **multipart/related:** the root (or `start=`) is the body; the other parts with a Content-ID are cid resources.
+- **multipart/mixed and others:** inline text parts are concatenated in order. Inline images *between* HTML fragments (Apple Mail) are shown where they occur. Everything else is an attachment. An attached `.txt` or a forwarded message's own text can no longer replace the body (old bug: the last `text/plain` part won).
+- `message/rfc822` → an attachment ("Forwarded message.eml"). `text/calendar` → the invitation. PGP/S-MIME signatures are ignored.
+- **format=flowed** (RFC 3676) is unwrapped, with quote depth and `DelSp` handled.
+- **Attachments:** cid parts that the HTML uses are not listed; unused ones are (so nothing is ever hidden).
+
+### 4.2 HTML (`html-tree.ts`, `html.ts`)
+parse5 with scripting off (like a sandboxed frame: `<noscript>` content is markup). One tree per message.
+
+### 4.3 CSS (`css.ts`)
+No cascade engine. Two narrow jobs:
+1. **Display rules on simple selectors** (`.a`, `tag.a`, `#id`, `[class~=a]`): hidden at desktop, hidden or shown at phone width (`@media (max-width ≥ 400px)`). Responsive mail hides the desktop variant and reveals the mobile one with `!important`; the semantic walk reads the phone variant only, so duplicated content is read once.
+2. **Dark opt-in:** `prefers-color-scheme: dark` rules, or `color-scheme` meta containing `dark` (`light only` = opt-out).
+
+---
+
+## 5. Zones
+
+### 5.1 By markup (HTML, `zone()` in `html.ts`)
+
+| Sender | Quote / forward | Signature |
+|---|---|---|
+| Gmail | `.gmail_quote` (also `x_gmail_quote` re-sent through Outlook). It is a **forward** when its `gmail_attr` line is "---------- Forwarded message ---------" | `.gmail_signature`, `[data-smartmail=gmail_signature]` |
+| Apple Mail / Thunderbird | `blockquote[type=cite]` with the attribution line before it. Forward when it starts "Begin forwarded message:". `.moz-cite-prefix`, `.moz-forward-container` | `#AppleMailSignature`, `.moz-signature` |
+| Outlook web / new / Mac / classic, Zimbra | `#divRplyFwdMsg`, `#appendonsend`, `#mail-editor-reference-message-container`, `#OLK_SRC_BODY_SECTION`, `div[border-top:solid #E1E1E1/#B5C4DF]` with From:, `hr[data-marker=__DIVIDER__]` → **everything after**, including the `<hr>` before it. Forward iff the subject starts FW:/Fwd: | `#Signature`, `#ms-outlook-mobile-signature` ("Get Outlook for iOS" → mail-app line) |
+| Yahoo, AOL, Proton, Zoho, Zendesk | `.yahoo_quoted`, `#yahoo_quoted_*`, `.AOLMsgPart`, `.protonmail_quote`, `.zmail_extra`, `.zd-comment-quoted` | `.protonmail_signature_block` |
+| Generic | Text markers inside HTML: "-----Original Message-----", a forward separator, an `____` rule followed by From:/Sent:, a From: + Sent:/Date: cluster → everything after. A top-level `<blockquote>` right after an attribution line ("On … wrote:" in English, French, German, Spanish, Italian, Portuguese, Dutch, Swedish, Polish, Russian, Chinese, Japanese, Korean). A blockquote *without* an attribution is a quotation in the text, not history. | `-- ` delimiter |
+
+Nested quotes are counted once. A lone `To:`/`Subject:` line is never a quote (the old bug that hid messages).
+
+### 5.2 Plain text (`plain.ts`)
+`>` lines are quotes (interleaved replies keep the author's lines in between). An attribution line followed by quoted or blank lines, "-----Original Message-----", an underscore rule plus a header cluster, or a header cluster → history to the end. A forward separator → forward zone, whose header lines become a `forward_header` block. Underlined (`===`/`---`) and short ALL-CAPS lines are headings; `- * • 1.` lines are list items. Mostly-aligned runs (3+ spaces, box drawing, pipes) are preformatted.
+
+### 5.3 By text, over blocks (`zoning.ts`, both kinds of mail)
+Only author zones (body, and each forward separately) are re-zoned:
+- **Top:** security banners ("[External] This email originated outside…") → `banner`; "View in browser / Having trouble viewing" → `nav`.
+- **Designed mail:** the first image before any text, if it is small or alt/src says logo → `nav` (the logo is not news; the sender is already announced).
+- **Social rows:** icon images linking to social networks, or a line made only of network names → `nav`.
+- **Mail-app lines** ("Sent from my iPhone", "Get Outlook for iOS", localized) → `mua` (split out of a paragraph first).
+- **`-- ` delimiter:** it and everything after → `signature` (or `footer` for list footers).
+- **Sign-off + signature:** the last sign-off line ("Thanks," "Best regards," and localized forms) in the last 8 blocks. The sign-off and the name on the next line stay (it is natural to hear "Thanks, Maya"). Following lines or blocks that look like contact information become the signature: phone, e-mail, URL, title or company words, address, pronouns, ornaments, using talon / Carvalho-Cohen features. A P.S. stops it. Without a sign-off, only a final block of 2–8 short lines with at least 4 contact features counts.
+- **Disclaimers** in the second half → `disclaimer` (two lexicon hits, or one strong one: confidential / privileged / intended recipient / before printing).
+- **Footer:** from the end, blocks with footer evidence (unsubscribe, "you are receiving this", ©, privacy/terms, postal address, do-not-reply, FDIC …), plus short sentence-less bits between them. It needs 1 piece of evidence for designed mail and 2 for conversational mail. Headings and tables are never footer.
+
+---
+
+## 6. The semantic model
+
+### 6.1 Blocks (`types.ts`)
+`MailBlock { kind, zone, text, level?, ordered?, index?, rows?, header?, src?, alt?, width?, height?, href?, links?, meta?, rtl?, strong? }`
+
+- **Kinds:** paragraph, heading, list_item, table (data tables only; layout tables are linearized), image, button, separator, code, forward_header, attribution.
+- **Zones:** body, forward, quote, signature, mua, disclaimer, footer, banner, preheader, nav.
+- **Paragraphs:** Gmail writes one `<div>` per line and an empty `<div><br></div>` between paragraphs; Outlook writes `<p class=MsoNormal>` with no margins. Both are treated as *lines* of one paragraph (`\n` in `text`), with blank lines as boundaries. Real `<p>`s and spaced divs are paragraphs.
+- **Style:** `designed` vs `conversational` from layout tables, `@media`/rich CSS (Word's own CSS excluded), images ≥ 100 px, backgrounds, buttons, `List-Unsubscribe`, `<center>`.
+
+### 6.2 Speak / skip / summarize (`speak.ts`, `read-plan.ts`)
+
+| What | Spoken as |
+|---|---|
+| body / forward paragraph, heading, list item | Verbatim (sentences ≤ 200 chars from the one splitter). A short line with no closing punctuation followed by a capitalised line is a sentence boundary ("Hi Greg" / "Are you free…"). |
+| forward header | "Forwarded message from Lena Fischer, sent November 3: Venue photos." (To/Cc never read) |
+| data table | "A table, 5 rows by 3 columns: Time, Team, Room." Then rows one by one when there are ≤ 8 rows and ≤ 5 columns. Label/value tables: "When: Tuesday …. Location: Room 204." |
+| image in body | "Image: <alt>." only for meaningful alt (not "image", "logo", file names, sizes, URLs). Other images counted once: "2 images." |
+| button | "Button: Track your package." when the email has ≤ 3 buttons |
+| invitation | "Invitation: Grant proposal check-in, Tuesday, December 1, 3 to 3:30 PM Eastern time, Room 204, Science Center. From Dana Ortiz." Then the description without join/dial-in boilerplate. The HTML body of an invite is not read (it repeats the event). |
+| preformatted (ASCII table, code) | "A preformatted block, 12 lines." |
+| attachments | "Attachment: Venue rates 2027.pdf." (.ics excluded) |
+| quote, signature, mua, disclaimer, footer, banner, preheader, nav, separator, attribution | **Never spoken** |
+
+`ReadBlock` gained the kinds `table | image | note` and optional view fields (`level, ordered, index, rows, header, src, rtl`). These are not hashed, so `planHash` is unchanged and plain-text plans keep their old hashes (the contract fixtures pass untouched). A client that does not know a kind renders it as a paragraph.
+
+### 6.3 Text for people and for the model (`text.ts`)
+- `readerText`: body and forward blocks. Used for Copy, Listen and excerpts.
+- `agentText` (behind `messageBodyText`): light markdown (headings, `-` and `1.` lists, `a | b | c` rows, `[image: alt]`, `[button: text → host]`, inline links as `text (host)` with the real host after unwrapping redirectors). The signature after `-- ` (the model may be asked for a phone number). Quoted history as `> ` lines, which the existing `stripQuotedAndSignature` then cuts where only fresh text is wanted. Boilerplate is dropped. Mail stays wrapped as `<untrusted_data>` by the prompt, unchanged.
+
+### 6.4 Spoken normalization
+Display text is never changed. `toSpeech()` (voice/text.ts) maps each display segment to what the TTS hears and already turns URLs into "there's a link". Planned additions, safe on Flash v2.5 and Aura-2: currency magnitudes ("$1,000,000" → "1 million dollars"), `.00` dropped, numbers ≥ 10,000 with separators, times ("2pm" → "2 PM", "14:30" → "2:30 PM"), unambiguous dates ("Nov 3" → "November 3"), "&" → "and", "w/" → "with", e-mail addresses ("dana at example dot com"), and codes of 6 or more digits spelled out ("4 8 2 9 1 7"). Ambiguous ones are left alone ("3/4", "St.", "Dr.", years vs quantities).
+
+---
+
+## 7. The visual render
+
+### 7.1 Isolation and security
+- One `<iframe srcdoc>` per HTML message with `sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"`. **There is no `allow-scripts`**, so nothing in the email can run. `allow-same-origin` exists only so the parent can measure height, wire links and toggle quotes from outside.
+- CSP inside the document: `default-src 'none'; img-src 'self' data: blob:; style-src 'unsafe-inline'; font-src data:; media-src 'none'; base-uri 'none'; form-action 'none'`, plus `<meta name=referrer content=no-referrer>` and `<base target=_blank>`. (The lab adds `https:` to `img-src` because it has no proxy ticket.)
+- **Defense in depth:** the analyzer already removed scripts, frames, forms, SVG/MathML, VML, comments, event handlers and script URLs. DOMPurify runs again in the browser as the last step, with `SANITIZE_DOM` (anti-clobbering) on.
+- `position: fixed/sticky` → `static`; `z-index` clamped; `expression()`, `behavior`, `-moz-binding`, `@import`, `@font-face` (a tracking channel) and `javascript:`/`vbscript:`/`data:text` URLs removed from styles and sheets.
+- **No string rewriting after sanitizing.** Every change (image URLs, cid, link attributes, colour adaptation) happens in DOMPurify's `afterSanitizeAttributes` hook on nodes. Post-sanitize regex is how Tuta and Skiff were exploited.
+
+### 7.2 What is kept
+Everything else a modern engine renders: `<style>` (head and body; `@media` kept), tables and presentational attributes, backgrounds, gradients, web fonts by name. Because each email is its own document, there is no need to prefix classes or limit selectors as Gmail must.
+
+### 7.3 Themes and dark mode (`visual.ts`, `color.ts`)
+- **native** (conversational mail): transparent frame on the dark card, light text, the system UI font at 15/1.55. Inline colours are adapted: a text colour with less than 4.5:1 contrast on the surface keeps its hue and has its lightness mirrored and lifted until it reads. Light backgrounds move to the dark pole (white → transparent; tints → deep tints, with readable text on them). Highlights stay highlights; red stays red.
+- **paper** (designed mail): the email as designed, on a white card with rounded corners (Gmail web's choice).
+- **sender** (designed mail with dark opt-in): `color-scheme: dark` on the frame, so the email's own `prefers-color-scheme: dark` rules apply.
+- **recolor** ("Dark" button on designed mail, remembered per message): the native adaptation applied to designed mail; images untouched; "Original colors" restores.
+- Never `filter: invert()`.
+
+### 7.4 Images and trackers
+1. **Pixels removed by the analyzer:** width or height ≤ 3, hidden via inline style, or a known open-tracking host or path (`lexicon.ts`, seeded from HEY/Proton-style lists). They are counted in `MailDoc.trackers`.
+2. **Remote images → `/api/mail/image?u=…&t=…`.** The route uses SSRF-guarded fetch on every hop (`guardedFetch`), sends no cookies or referrer and a generic UA, accepts image types only, caps at 10 MB, streams, sets `Cache-Control: private, max-age=86400` and serves SVG under a sandboxing CSP. The ticket is `base64(uid).exp.HMAC`, minted by `POST /api/mail/image-ticket` for a signed-in user, valid 12 h, keyed from `IMAGE_PROXY_SECRET` or `GOOGLE_CLIENT_SECRET` (domain-separated; no new deploy config). There is a per-user rate limit.
+3. Until the ticket arrives, or if the proxy is down, images are held back and "Show N images" appears. "Ask before showing images" is a one-prop change (`askForImages`) for a future setting.
+4. **cid:** small parts Gmail inlined become `data:` URLs at once. Others are fetched through the Gmail attachments API after load and swapped in as `blob:` URLs (DOM, no reload).
+
+### 7.5 Links (`links.ts`)
+- Every link opens with `target=_blank rel="noopener noreferrer"` via `openExternal` (the in-app browser on iOS). The real destination is the hover title, with Google `/url?q=`, Safe Links and Proofpoint unwrapped for display only.
+- When the visible text is a URL or domain whose registrable domain differs from the destination's, or the destination is a raw IP, FloMail asks first: "This link says … but goes to …". ESP click-tracking redirects do not trigger this warning (Thunderbird's false-positive lesson).
+
+### 7.6 Plain text (`PlainBody.tsx`)
+Paragraphs reflow when most lines are 55–80 characters (hard wraps); short lines (addresses, sign-offs, poems) keep their breaks. Lists, headings, rules and monospace preformatted blocks are rendered as such. URLs are linkified. Quoted history sits behind "•••"; the signature and footer are muted.
+
+### 7.7 Reader rendering (`ReaderBlocks.tsx`): voice card and reading view
+The voice screen shows the **read plan**, not the HTML. What is on screen is exactly what is heard, with every sentence a span the audio clock lights. Headings are bold, list items get • or a number, tables show the spoken summary line followed by a compact table, images appear (proxied, capped at 40% of the viewport height) above their alt line, notes are muted italic, attachments small. Quotes and signatures are absent, as VOICE-UX §9 asks. The original email is one tap away ("Original" opens EmailBody in a sheet).
+
+### 7.8 Fit
+After load and on every resize, for designed themes: if the document is wider than the frame, the body gets CSS `zoom = frame / content` (floor 0.55; below that the frame scrolls sideways). Responsive mail never needs it: its `@media` rules see the frame width. Height follows a ResizeObserver plus image load events.
+
+### 7.9 Quoted history
+A "•••" chip (Gmail's "show trimmed content") is placed before the first quoted element; tapping it toggles `fm-show-quote`. Forwards are never collapsed.
+
+---
+
+## 8. Calendar invitations
+`calendar.ts` reads the first VEVENT: SUMMARY, DTSTART/DTEND (TZID via Intl, Windows zone names mapped, UTC, floating, all-day, DURATION), LOCATION, DESCRIPTION, ORGANIZER, ATTENDEE (CN, PARTSTAT), STATUS, SEQUENCE, a simple RRULE in words, and the join URL (Zoom, Meet, Teams, Webex). `CalendarCard` shows it above the email in the viewer's zone, plus the organizer's zone when it differs, with Updated and Canceled states and a Join button. Answering an invitation is an action and out of scope here.
+
+---
+
+## 9. The render lab and the corpus
+- **`/dev/render-lab`** (404 in production unless `RENDER_LAB=1`). It shows the synthetic fixtures and the local corpus side by side: Gmail reference screenshots, the thread view, the voice card (the real `EmailCardContent`), the reading view, and the spoken script annotated with what TTS hears (`toSpeech`) and what is skipped, by zone. URL parameters: `id`, `w`, `theme`, `solo=thread|card|reading|script|gmail`.
+- **Corpus:** `.render-corpus/<threadId>/` (git-ignored) holds `<id>.eml` and `<id>.gmail.json` (Gmail's own payload, so the lab runs the exact production path), `meta.json` and `*.png` Gmail references. It is filled by `scripts/render/export-label.mjs`: a read-only token (`gmail.readonly` downscoped on refresh; the script refuses if write scopes come back), the label `flomail-read-in-chrome` only, `messages.list` + `messages.get` raw/full. The lab's dev route can import the same way for a signed-in user. Real mail is served only to a signed-in user or to the batch script's one-time local token.
+- **Batch:** `node scripts/render/shots.mjs` screenshots every message × {thread, card, reading} × {390×844, 1280×800} × {dark, light} and writes `scorecard.json`:
+  - visual: overflow, zoom, smallest effective font, low-contrast text, broken images, load time;
+  - voice: URLs, e-mail addresses, markup, header lines, boilerplate words or quoted text in the spoken script, longest sentence.
+  
+  Fixtures go to `scripts/render/out/` and the corpus to `.render-corpus/_shots/` (both git-ignored).
+
+## 10. Tests
+- `scripts/render/fixtures/build.mjs` generates 20 synthetic RFC 822 fixtures: plain personal, Gmail reply chain, Outlook desktop reply (MsoNormal, conditional comments, disclaimer), Apple forward with cid image and PDF, Gmail forward with a data table, a 600 px newsletter (preheader, view-online, VML button, social row, footer, pixel, @media), dark text with no background, receipt data table, calendar invite (text/calendar + .ics), RTL Hebrew, broken and hostile HTML (mXSS, fixed overlay, javascript: URLs, forms, meta refresh), windows-1252 + format=flowed + quote levels, phishing link mismatch, Outlook mobile + Yahoo quote, short Gmail HTML, an images-only promo, a mailing-list footer, a verification code, plain-text marketing with URLs, and forward-as-attachment.
+- `node scripts/test-render.mjs` checks MIME, zoning, blocks, the spoken script, links, colours, calendar and CSS per fixture against `expect.json`. It also runs the hostile fixture through the browser sanitizer path (Playwright).
+- The existing suites stay green: tsc, test-voice, test-brain (run it with `TZ=America/New_York`; one fixture assumes it), test-intelligence, e2e-focus, e2e.
+
+## 11. Compatibility, performance, risks
+- **Additive only:** `EmailMessage.inlineImages`, `calendar`, `calendarMethod`; `Attachment.contentId`, `inline`; `ReadBlock` kinds and view fields; `ReadPlanOptions.tz`; `messageBlocks(message, {tz})`; `paragraphText` now also includes heading and list_item blocks (what a short email's intro reads). `ProfessionalEmailRenderer` gained an optional `getAccessToken`.
+- **Hash:** plain-text messages keep their v1 hashes (the contract fixtures pass). HTML messages get new hashes, the same on server and client. During a deploy where the server and client differ, the existing rule applies: the server's plan wins.
+- **Performance:** the analyzer takes 1–15 ms per fixture and an estimated 20–40 ms for a 150 KB newsletter (parse5 ~25 ms). It is memoized per message (64 entries, no parse trees kept).
+- **Open risks:** DNS rebinding window in the proxy (as for existing guarded fetches); quote detection by content hashing across the thread (Gmail's approach) is not done yet; signature detection is heuristic; recolor is per message, not per sender; RSVP actions are out of scope; `zoom` needs Safari 4+/Chrome/Firefox 126+.
+
+## 12. Next steps (after this pass)
+Thread-aware quote dedupe (hash paragraphs against earlier messages); spoken normalization in `toSpeech` with a golden corpus against both voices; "Ask before images" setting; per-sender dark preference; image proxy cache; ical.js for recurrence.
+
+## 13. Critique log
+*(filled in after each review round)*

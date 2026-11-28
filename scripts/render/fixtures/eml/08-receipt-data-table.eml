@@ -1,0 +1,29 @@
+MIME-Version: 1.0
+From: Example Outfitters <orders@outfitters.example>
+To: greg@example.com
+Subject: Your order #A-10293 has shipped
+Date: Tue, 24 Nov 2026 18:22:00 +0000
+Message-ID: <rcpt8@fixtures.flomail.test>
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+<table role=3D"presentation" width=3D"100%" style=3D"background:#ffffff"><t=
+r><td align=3D"center"><table role=3D"presentation" width=3D"560" style=3D"=
+font-family:Arial,sans-serif;color:#222"><tr><td><h1 style=3D"font-size:22p=
+x">Your order has shipped</h1><p>Order <b>#A-10293</b> =C2=B7 placed Novemb=
+er 21, 2026</p><p>Tracking number: 1Z999AA10123456784 (UPS). Estimated deli=
+very: Monday, November 30.</p><table width=3D"100%" cellpadding=3D"6" style=
+=3D"border-collapse:collapse;font-size:14px"><thead><tr style=3D"border-bot=
+tom:1px solid #ddd"><th align=3D"left">Item</th><th align=3D"center">Qty</t=
+h><th align=3D"right">Price</th></tr></thead><tbody><tr><td>Merino wool soc=
+ks</td><td align=3D"center">2</td><td align=3D"right">$36.00</td></tr><tr><=
+td>Trail running cap</td><td align=3D"center">1</td><td align=3D"right">$28=
+.00</td></tr><tr><td>Water bottle, 750 ml</td><td align=3D"center">1</td><t=
+d align=3D"right">$19.50</td></tr></tbody><tfoot><tr><td colspan=3D"2" alig=
+n=3D"right">Subtotal</td><td align=3D"right">$83.50</td></tr><tr><td colspa=
+n=3D"2" align=3D"right">Shipping</td><td align=3D"right">$0.00</td></tr><tr=
+><td colspan=3D"2" align=3D"right"><b>Total</b></td><td align=3D"right"><b>=
+$83.50</b></td></tr></tfoot></table><p style=3D"font-size:12px;color:#777">=
+Questions? Reply to this email or visit our help center. Example Outfitters=
+, 500 Market St, San Francisco, CA 94105.</p></td></tr></table></td></tr></=
+table>

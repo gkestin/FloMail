@@ -185,3 +185,17 @@ input, textarea, select {
 canvas {
   border-radius: inherit;
 }
+
+/* ── Reader rendering of mail (voice card + reading view + lab) — docs/RENDERING.md §7.7 ── */
+.fm-reader p[data-kind='heading'] { font-weight: 600; color: var(--t1, rgba(255,255,255,.95)); font-size: 1.06em; margin-top: 6px; }
+.fm-reader p[data-kind='list_item'] { position: relative; padding-left: 20px; margin-bottom: 6px; }
+.fm-reader p[data-kind='list_item'] .fm-rmark { position: absolute; left: 2px; top: 0; color: var(--t3, rgba(255,255,255,.45)); font-variant-numeric: tabular-nums; }
+.fm-reader p[data-kind='note'] { color: var(--t3, rgba(255,255,255,.55)); font-style: italic; font-size: 0.94em; }
+.fm-reader p[data-kind='attachment'] { color: var(--t3, rgba(255,255,255,.5)); font-size: 14px; }
+.fm-reader p[data-kind='table'] { color: var(--t2, rgba(255,255,255,.75)); font-size: 0.94em; margin-bottom: 6px; }
+.fm-reader p[data-kind='image'] { color: var(--t3, rgba(255,255,255,.55)); font-size: 0.9em; }
+.fm-reader .fm-rtable { overflow-x: auto; margin: 0 0 16px; -webkit-overflow-scrolling: touch; }
+.fm-reader .fm-rtable table { border-collapse: collapse; font-size: 13px; line-height: 18px; min-width: 60%; }
+.fm-reader .fm-rtable td { border-bottom: 1px solid rgba(255,255,255,.08); padding: 5px 12px 5px 0; vertical-align: top; color: var(--t2, rgba(255,255,255,.8)); }
+.fm-reader .fm-rtable tr.fm-rth td { color: var(--t3, rgba(255,255,255,.5)); font-weight: 600; }
+.fm-reader .fm-rimg { display: block; max-width: 100%; max-height: 40vh; width: auto; height: auto; border-radius: 8px; margin: 4px 0 6px; object-fit: contain; background: rgba(255,255,255,.04); }

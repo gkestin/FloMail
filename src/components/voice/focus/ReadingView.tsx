@@ -21,6 +21,7 @@ import { placeKey, type Reader, type ReaderSnapshot } from '@/lib/voice/reader';
 import { Icon } from './icons';
 import type { CardModel } from './model';
 import { NoteExtras } from './Tools';
+import { ReaderBlocks } from '@/components/mail/ReaderBlocks';
 import s from './focus.module.css';
 
 const FOLLOW_AT = 0.3;
@@ -237,23 +238,11 @@ export function ReadingView({ model, reader, snapshot, reveals, exact, asides, n
   const body: ReactNode[] = [];
   plan.messages.forEach((m, mi) => {
     if (multi) body.push(<div key={`sep-${mi}`} className={s.endline} style={{ margin: '8px 0 14px', textAlign: 'left' }}>Message {mi + 1} of {plan.messages.length} — from {m.from}</div>);
-    m.blocks.forEach((b, bi) => {
+    const asideFor = (bi: number): ReactNode => {
       const block = `${mi}.${bi}`;
-      body.push(
-        <p key={block} data-block={block} data-kind={b.kind} style={b.kind === 'attachment' ? { color: 'var(--t3)', fontSize: 14 } : undefined}>
-          <i className={s.paraProg} data-prog="1" aria-hidden="true" />
-          {b.sentences.map((sentence, si) => (
-            <span key={si}>
-              <span className={s.s} data-s={`${mi}.${bi}.${si}`}>
-                {sentence}
-              </span>
-              {si < b.sentences.length - 1 ? ' ' : ''}
-            </span>
-          ))}
-        </p>,
-      );
-      for (const aside of asides.filter((a) => a.after === block)) {
-        body.push(
+      return asides
+        .filter((a) => a.after === block)
+        .map((aside) =>
           aside.folded ? (
             <button key={`aside-${aside.request}`} className={s.achip} data-testid="vf-aside-chip">
               <Icon name="note" small />
@@ -276,8 +265,18 @@ export function ReadingView({ model, reader, snapshot, reveals, exact, asides, n
             </div>
           ),
         );
-      }
-    });
+    };
+    body.push(
+      <ReaderBlocks
+        key={`m-${mi}`}
+        blocks={m.blocks}
+        blockKey={(bi) => `${mi}.${bi}`}
+        sentenceKey={(bi, si) => `${mi}.${bi}.${si}`}
+        sentenceClass={s.s}
+        progressClass={s.paraProg}
+        after={asideFor}
+      />,
+    );
   });
 
   return (
@@ -301,7 +300,7 @@ export function ReadingView({ model, reader, snapshot, reveals, exact, asides, n
         <i className={s.prog} ref={progRef} />
       </div>
       <div className={s.rscroll} ref={scrollRef} tabIndex={-1} data-testid="vf-reading" data-state={snapshot.state}>
-        <div className={[s.body, dim ? s.bodyDim : ''].join(' ')} ref={bodyRef}>
+        <div className={[s.body, 'fm-reader', dim ? s.bodyDim : ''].join(' ')} ref={bodyRef}>
           {body}
           <div className={s.endline}>{snapshot.finished ? 'End of message' : `— ${model.sender.split(' ')[0]} · signature hidden`}</div>
         </div>

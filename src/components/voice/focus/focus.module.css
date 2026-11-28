@@ -1527,7 +1527,7 @@
   padding-left: 18px;
 }
 .body p[data-kind='list_item']::after {
-  content: '•';
+  content: none;
   position: absolute;
   left: 4px;
   top: 0;

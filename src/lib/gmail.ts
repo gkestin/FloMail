@@ -2,6 +2,7 @@ import { EmailMessage, EmailThread, EmailDraft, EmailAddress, DraftAttachment } 
 import { createMimeMessage } from 'mimetext';
 import { parseFrom, parseAddressList, wasSentWithTLS, getListUnsubscribeAction } from './email-parsing';
 import type { ListUnsubscribeAction } from './mail-driver/types';
+import { extractContent } from './mail/mime';
 
 const GMAIL_API_BASE = 'https://gmail.googleapis.com/gmail/v1/users/me';
 
@@ -545,6 +546,83 @@ async function fetchThreadMetadata(accessToken: string, threadId: string): Promi
   };
 }
 
+/**
+ * One Gmail API message (format=full) → EmailMessage. Bodies come from the MIME layer
+ * (src/lib/mail/mime.ts, docs/RENDERING.md §4.1): charset-correct, multipart-correct (the
+ * richest alternative, related cid images, inline fragments of mixed), calendar parts and
+ * forwarded-message attachments surfaced. Shared by the client, the server and the render lab.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function parseGmailMessage(msg: any): EmailMessage {
+  const headers = msg.payload?.headers || [];
+  const content = extractContent(msg.payload);
+  const text = content.text || '';
+  const html = content.html || '';
+
+  const fromHeader = getHeader(headers, 'From');
+  const parsedFrom = parseFrom(fromHeader);
+  const from: EmailAddress = { name: parsedFrom.name || undefined, email: parsedFrom.email };
+
+  const toRaw = getHeader(headers, 'To');
+  const parsedTo = parseAddressList(toRaw);
+  const to: EmailAddress[] = parsedTo.map(p => ({ name: p.name || undefined, email: p.email }));
+
+  const ccRaw = getHeader(headers, 'Cc');
+  const parsedCc = ccRaw ? parseAddressList(ccRaw) : [];
+  const cc: EmailAddress[] | undefined = parsedCc.length > 0
+    ? parsedCc.map(p => ({ name: p.name || undefined, email: p.email }))
+    : undefined;
+
+  const bccRaw = getHeader(headers, 'Bcc');
+  const parsedBcc = bccRaw ? parseAddressList(bccRaw) : [];
+  const bcc: EmailAddress[] | undefined = parsedBcc.length > 0
+    ? parsedBcc.map(p => ({ name: p.name || undefined, email: p.email }))
+    : undefined;
+
+  const attachments = content.attachments.map((a) => ({
+    id: a.id,
+    filename: a.filename,
+    mimeType: a.mimeType,
+    size: a.size,
+    ...(a.contentId ? { contentId: a.contentId } : {}),
+    ...(a.inline ? { inline: true } : {}),
+  }));
+  const inlineImages = content.inline
+    .filter((r) => r.mimeType.startsWith('image/'))
+    .map((r) => ({ contentId: r.contentId, mimeType: r.mimeType, ...(r.attachmentId ? { attachmentId: r.attachmentId } : {}), ...(r.data && r.data.length <= 200_000 ? { data: r.data } : {}), size: r.size }));
+
+  const receivedHeaders = headers
+    .filter((h: { name: string; value: string }) => h.name.toLowerCase() === 'received')
+    .map((h: { name: string; value: string }) => h.value);
+
+  return {
+    id: msg.id,
+    threadId: msg.threadId,
+    messageId: getHeader(headers, 'Message-ID') || getHeader(headers, 'Message-Id'),
+    snippet: decodeHtmlEntities(msg.snippet || ''),
+    subject: getHeader(headers, 'Subject'),
+    from,
+    to,
+    cc,
+    bcc,
+    replyTo: getHeader(headers, 'Reply-To') || undefined,
+    date: getHeader(headers, 'Date'),
+    body: text || convertHtmlToPlainText(html),
+    bodyHtml: html || undefined,
+    isRead: !msg.labelIds?.includes('UNREAD'),
+    labels: msg.labelIds || [],
+    hasAttachments: attachments.length > 0,
+    attachments: attachments.length > 0 ? attachments : undefined,
+    ...(inlineImages.length ? { inlineImages } : {}),
+    ...(content.calendar ? { calendar: content.calendar, calendarMethod: content.calendarMethod } : {}),
+    inReplyTo: getHeader(headers, 'In-Reply-To') || undefined,
+    references: getHeader(headers, 'References') || undefined,
+    listUnsubscribe: getHeader(headers, 'List-Unsubscribe') || undefined,
+    listUnsubscribePost: getHeader(headers, 'List-Unsubscribe-Post') || undefined,
+    tls: wasSentWithTLS(receivedHeaders),
+  };
+}
+
 // Fetch single thread with all messages
 export async function fetchThread(accessToken: string, threadId: string): Promise<EmailThread> {
   const response = await fetch(`${GMAIL_API_BASE}/threads/${threadId}?format=full`, {
@@ -560,75 +638,12 @@ export async function fetchThread(accessToken: string, threadId: string): Promis
   const participants = new Map<string, EmailAddress>();
 
   for (const msg of data.messages || []) {
-    const headers = msg.payload?.headers || [];
-    const { text, html } = extractBody(msg.payload);
-    
-    // Use improved email parsing from email-parsing module
-    const fromHeader = getHeader(headers, 'From');
-    const parsedFrom = parseFrom(fromHeader);
-    const from: EmailAddress = { name: parsedFrom.name || undefined, email: parsedFrom.email };
-    
-    const toRaw = getHeader(headers, 'To');
-    const parsedTo = parseAddressList(toRaw);
-    const to: EmailAddress[] = parsedTo.map(p => ({ name: p.name || undefined, email: p.email }));
-    
-    const ccRaw = getHeader(headers, 'Cc');
-    const parsedCc = ccRaw ? parseAddressList(ccRaw) : [];
-    const cc: EmailAddress[] | undefined = parsedCc.length > 0 
-      ? parsedCc.map(p => ({ name: p.name || undefined, email: p.email })) 
-      : undefined;
-    
-    const bccRaw = getHeader(headers, 'Bcc');
-    const parsedBcc = bccRaw ? parseAddressList(bccRaw) : [];
-    const bcc: EmailAddress[] | undefined = parsedBcc.length > 0
-      ? parsedBcc.map(p => ({ name: p.name || undefined, email: p.email }))
-      : undefined;
-
+    const message = parseGmailMessage(msg);
     // Track participants
-    if (from.email) participants.set(from.email, from);
-    to.forEach((t) => participants.set(t.email, t));
-    cc?.forEach((c) => participants.set(c.email, c));
-
-    // Extract attachment details
-    const attachments = extractAttachments(msg.payload);
-    
-    // Extract additional headers for advanced features
-    const replyTo = getHeader(headers, 'Reply-To') || undefined;
-    const inReplyTo = getHeader(headers, 'In-Reply-To') || undefined;
-    const references = getHeader(headers, 'References') || undefined;
-    const listUnsubscribe = getHeader(headers, 'List-Unsubscribe') || undefined;
-    const listUnsubscribePost = getHeader(headers, 'List-Unsubscribe-Post') || undefined;
-    
-    // Check TLS status from Received headers
-    const receivedHeaders = headers
-      .filter((h: { name: string; value: string }) => h.name.toLowerCase() === 'received')
-      .map((h: { name: string; value: string }) => h.value);
-    const tls = wasSentWithTLS(receivedHeaders);
-    
-    messages.push({
-      id: msg.id,
-      threadId: msg.threadId,
-      messageId: getHeader(headers, 'Message-ID') || getHeader(headers, 'Message-Id'),
-      snippet: decodeHtmlEntities(msg.snippet || ''),
-      subject: getHeader(headers, 'Subject'),
-      from,
-      to,
-      cc,
-      bcc,
-      replyTo,
-      date: getHeader(headers, 'Date'),
-      body: text || convertHtmlToPlainText(html),
-      bodyHtml: html || undefined,
-      isRead: !msg.labelIds?.includes('UNREAD'),
-      labels: msg.labelIds || [],
-      hasAttachments: attachments.length > 0,
-      attachments: attachments.length > 0 ? attachments : undefined,
-      inReplyTo,
-      references,
-      listUnsubscribe,
-      listUnsubscribePost,
-      tls,
-    });
+    if (message.from.email) participants.set(message.from.email, message.from);
+    message.to.forEach((t) => participants.set(t.email, t));
+    message.cc?.forEach((c) => participants.set(c.email, c));
+    messages.push(message);
   }
 
   const lastMessage = messages[messages.length - 1];

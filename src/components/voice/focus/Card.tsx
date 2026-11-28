@@ -13,6 +13,8 @@ import { FLASH_MS, visibleNotes, type VoiceCard, type VoiceNote } from '@/lib/ag
 import type { RevealStore } from '@/lib/voice/store';
 import { useReveal } from '@/lib/voice/session';
 import { messageBodyText, stripQuotedAndSignature } from '@/lib/agent/text';
+import { ReaderBlocks } from '@/components/mail/ReaderBlocks';
+import { EmailBody } from '@/components/mail/EmailBody';
 import { Icon } from './icons';
 import { NoteExtras } from './Tools';
 import { avatarColor, initialOf, readDuration, timeLabel, type CardModel } from './model';
@@ -198,6 +200,7 @@ export interface EmailCardProps {
 /** The focus card's scroll content (header → gist → body → read row → notes → draft). */
 export const EmailCardContent = memo(function EmailCardContent({ model, card, draft, sending, reveals, speed, onRead, onBodyTap, continueLabel, onMoveToInbox, bodyRef, nameFor }: EmailCardProps) {
   const [earlierOpen, setEarlierOpen] = useState(false);
+  const [originalOpen, setOriginalOpen] = useState(false);
   const previewRef = useRef<HTMLDivElement | null>(null);
   const introSpeaking = useSpeaking(reveals, card?.introKey);
   const bodySpoken = introSpeaking && !model.showGist;
@@ -216,7 +219,20 @@ export const EmailCardContent = memo(function EmailCardContent({ model, card, dr
   // Short email (§4.2): the intro is "From <who> —" + the body verbatim; the sentence being heard is tinted
   // in the body itself (DOM attributes from the audio clock, no React state per word).
   const sentenceBody = !model.showGist && !!model.plan && !!card?.introKey;
-  const paragraphs = sentenceBody && model.plan ? model.plan.messages[0]?.blocks.filter((b) => b.kind === 'paragraph').map((b) => b.sentences) ?? [] : null;
+  const planBlocks = model.plan?.messages[0]?.blocks ?? null;
+  // What the intro reads verbatim (paragraphText): paragraphs, headings and list items, in order — their
+  // sentences are numbered b.0, b.1 … for the tint; other blocks (tables, images, notes) are shown, not lit.
+  const SPOKEN_BY_INTRO = new Set(['paragraph', 'heading', 'list_item']);
+  const paragraphs = sentenceBody && planBlocks ? planBlocks.filter((b) => SPOKEN_BY_INTRO.has(b.kind)).map((b) => b.sentences) : null;
+  const flatIndex = (() => {
+    if (!planBlocks) return null;
+    const map = new Map<string, number>();
+    let n = 0;
+    planBlocks.forEach((b, bi) => {
+      if (SPOKEN_BY_INTRO.has(b.kind)) b.sentences.forEach((_, si) => map.set(`${bi}.${si}`, n++));
+    });
+    return map;
+  })();
   const introKey = card?.introKey;
   const introPrefix = card?.introPrefix ?? 0;
   useEffect(() => {
@@ -262,33 +278,29 @@ export const EmailCardContent = memo(function EmailCardContent({ model, card, dr
         data-testid="vf-body"
         data-t1={bodySpoken ? '1' : '0'}
       >
-        {paragraphs
-          ? (() => {
-              let n = 0;
-              return paragraphs.map((sentences, i) => (
-                <p key={i} data-para={i}>
-                  {sentences.map((sentence, j) => (
-                    <span key={j}>
-                      <span className={s.s} data-s={`b.${n++}`}>
-                        {sentence}
-                      </span>
-                      {j < sentences.length - 1 ? ' ' : ''}
-                    </span>
-                  ))}
-                </p>
-              ));
-            })()
-          : model.paragraphs.map((p, i) => (
-              <p key={i} data-para={i}>
-                {p}
-              </p>
-            ))}
+        {planBlocks && planBlocks.length ? (
+          <div className="fm-reader">
+            <ReaderBlocks
+              blocks={planBlocks}
+              attr="data-para"
+              blockKey={(bi) => String(bi)}
+              sentenceKey={(bi, si) => (flatIndex?.has(`${bi}.${si}`) ? `b.${flatIndex.get(`${bi}.${si}`)}` : `x.${bi}.${si}`)}
+              sentenceClass={s.s}
+            />
+          </div>
+        ) : (
+          model.paragraphs.map((p, i) => (
+            <p key={i} data-para={i}>
+              {p}
+            </p>
+          ))
+        )}
       </div>
       <div className={s.readrow}>
         {imagesOnly ? (
-          <span className={[s.tbtn, s.tbtnMuted].join(' ')} style={{ marginLeft: -10 }}>
+          <button className={[s.tbtn, s.tbtnMuted].join(' ')} style={{ marginLeft: -10 }} onClick={() => setOriginalOpen(true)} disabled={!model.latest} data-testid="vf-original">
             {model.images} images · Original
-          </span>
+          </button>
         ) : (
           <button className={s.tbtn} onClick={onRead} data-testid="vf-read">
             <Icon name="play" small />
@@ -300,7 +312,25 @@ export const EmailCardContent = memo(function EmailCardContent({ model, card, dr
             Earlier ({model.earlier.length})
           </button>
         )}
+        {!imagesOnly && model.latest && (
+          <button className={[s.tbtn, s.tbtnMuted].join(' ')} onClick={() => setOriginalOpen(true)} data-testid="vf-original">
+            Original
+          </button>
+        )}
       </div>
+      {originalOpen && model.latest && (
+        <div role="dialog" aria-label="Original email" data-testid="vf-original-sheet" style={{ position: 'fixed', inset: 0, zIndex: 60, background: 'var(--bg-base, #0d0d0d)', display: 'flex', flexDirection: 'column' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 12px', borderBottom: '1px solid var(--border, #242424)' }}>
+            <button className={s.tbtn} onClick={() => setOriginalOpen(false)} aria-label="Close the original" data-testid="vf-original-close">
+              <Icon name="x" small />
+            </button>
+            <div style={{ minWidth: 0, flex: 1, fontSize: 14, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{model.subject}</div>
+          </div>
+          <div style={{ flex: 1, overflowY: 'auto', padding: 12 }}>
+            <EmailBody message={model.latest} />
+          </div>
+        </div>
+      )}
       {earlierOpen && <Earlier messages={model.earlier} onClose={() => setEarlierOpen(false)} />}
       {card && <Notes card={card} reveals={reveals} />}
       {draft && <DraftBlock draft={draft} sending={sending} speaking={false} nameFor={nameFor} />}

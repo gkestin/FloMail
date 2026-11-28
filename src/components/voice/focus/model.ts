@@ -78,6 +78,8 @@ export interface CardModel {
   snippetOnly: boolean;
   /** A web page (the page card / its reading view), not an email. */
   page?: boolean;
+  /** The latest message in full (for "Original": the email as designed). */
+  latest?: EmailMessage;
 }
 
 function sentMessagesOf(thread: EmailThread | undefined): EmailMessage[] {
@@ -131,6 +133,7 @@ export function cardModel(threadId: string, card: VoiceCard | null, thread: Emai
     category: header?.category,
     hasUnsubscribe: header?.hasUnsubscribe ?? !!latest?.listUnsubscribe,
     snippetOnly: !full,
+    ...(full && latest ? { latest } : {}),
   };
 }
 

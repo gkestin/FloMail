@@ -47,3 +47,8 @@ next-env.d.ts
 /.flomail-bakeoff.json
 /.flomail-bakeoff.json.run.json
 /.flomail-bakeoff.log
+
+# render lab corpus: real mail and screenshots, never committed (docs/RENDERING.md §9)
+/.render-corpus/
+/scripts/render/out/
+/scripts/render/tmp/

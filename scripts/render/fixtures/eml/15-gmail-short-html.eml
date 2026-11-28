@@ -1,0 +1,25 @@
+MIME-Version: 1.0
+From: Ana Lima <ana.lima@example.com>
+To: greg@example.com
+Subject: Slides
+Date: Wed, 25 Nov 2026 20:41:00 -0500
+Message-ID: <gsh15@fixtures.flomail.test>
+Content-Type: multipart/alternative; boundary="----=_fm_alternative_9"
+
+------=_fm_alternative_9
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+Here are the slides from today: https://docs.example.com/d/1AbC
+
+Thanks again =F0=9F=99=8F
+Ana
+
+------=_fm_alternative_9
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+<div dir=3D"ltr">Here are the slides from today: <a href=3D"https://docs.ex=
+ample.com/d/1AbC">https://docs.example.com/d/1AbC</a><div><br></div><div>Th=
+anks again =F0=9F=99=8F</div><div>Ana</div></div>
+------=_fm_alternative_9--

@@ -1,0 +1,15 @@
+MIME-Version: 1.0
+From: Account Team <no-reply@bank-secure.example>
+To: greg@example.com
+Subject: Action required: verify your account
+Date: Fri, 20 Nov 2026 22:00:00 +0000
+Message-ID: <phish13@fixtures.flomail.test>
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+<p>Dear customer,</p><p>We noticed unusual activity. Please verify your acc=
+ount at <a href=3D"https://evil.example/login?x=3D1">https://www.mybank.exa=
+mple/verify</a> within 24 hours.</p><p>Or copy this address into your brows=
+er: https://www.mybank.example/help</p><p>Read our <a href=3D"https://click=
+.tracker.example/ls/click?upn=3DaGVsbG8gd29ybGQgdGhpcyBpcyBhIHZlcnkgbG9uZyB=
+0cmFja2luZyB0b2tlbg">security tips</a>.</p>

@@ -1,0 +1,63 @@
+MIME-Version: 1.0
+From: Sam Rivera <sam@example.org>
+To: Greg Kestin <greg@example.com>
+Subject: Fwd: Venue photos
+Date: Fri, 27 Nov 2026 08:05:00 -0600
+Message-ID: <apple4@fixtures.flomail.test>
+X-Mailer: Apple Mail (2.3826)
+Content-Type: multipart/mixed; boundary="----=_fm_mixed_4"
+
+------=_fm_mixed_4
+Content-Type: multipart/related; boundary="----=_fm_related_3"
+
+------=_fm_related_3
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+<html><head><meta http-equiv=3D"content-type" content=3D"text/html; charset=
+=3Dutf-8"></head><body style=3D"overflow-wrap: break-word; -webkit-nbsp-mod=
+e: space; line-break: after-white-space;">See below =E2=80=94 what do you t=
+hink of the main hall?<br id=3D"lineBreakAtBeginningOfMessage"><div><br><bl=
+ockquote type=3D"cite"><div>Begin forwarded message:</div><br class=3D"Appl=
+e-interchange-newline"><div style=3D"margin-top: 0px; margin-right: 0px; ma=
+rgin-bottom: 0px; margin-left: 0px;"><span style=3D"font-family: -webkit-sy=
+stem-font, Helvetica Neue, Helvetica, sans-serif; color:rgba(0, 0, 0, 1.0);=
+"><b>From: </b></span><span style=3D"font-family: -webkit-system-font, Helv=
+etica Neue, Helvetica, sans-serif;">Lena Fischer &lt;lena@venue.example&gt;=
+<br></span></div><div style=3D"margin-top: 0px; margin-right: 0px; margin-b=
+ottom: 0px; margin-left: 0px;"><span style=3D"font-family: -webkit-system-f=
+ont, Helvetica Neue, Helvetica, sans-serif; color:rgba(0, 0, 0, 1.0);"><b>S=
+ubject: </b></span><span style=3D"font-family: -webkit-system-font, Helveti=
+ca Neue, Helvetica, sans-serif;"><b>Venue photos</b><br></span></div><div s=
+tyle=3D"margin-top: 0px; margin-right: 0px; margin-bottom: 0px; margin-left=
+: 0px;"><span style=3D"font-family: -webkit-system-font, Helvetica Neue, He=
+lvetica, sans-serif; color:rgba(0, 0, 0, 1.0);"><b>Date: </b></span><span s=
+tyle=3D"font-family: -webkit-system-font, Helvetica Neue, Helvetica, sans-s=
+erif;">November 3, 2026 at 4:12:09 PM CST<br></span></div><div style=3D"mar=
+gin-top: 0px; margin-right: 0px; margin-bottom: 0px; margin-left: 0px;"><sp=
+an style=3D"font-family: -webkit-system-font, Helvetica Neue, Helvetica, sa=
+ns-serif; color:rgba(0, 0, 0, 1.0);"><b>To: </b></span><span style=3D"font-=
+family: -webkit-system-font, Helvetica Neue, Helvetica, sans-serif;">Sam Ri=
+vera &lt;sam@example.org&gt;, Events &lt;events@example.org&gt;<br></span><=
+/div><br><div><div>Hi Sam,</div><div><br></div><div>Here is the main hall s=
+et up for 120 guests.</div><div><img src=3D"cid:hall-photo@venue.example" a=
+lt=3D"Main hall with round tables" width=3D"480"></div><div>The rate is =E2=
+=82=AC2.400 per day, including AV.</div><div><br></div><div>Best,<br>Lena</=
+div></div></div></blockquote></div><br><div>Sent from my iPhone</div></body=
+></html>
+------=_fm_related_3
+Content-Type: image/png; name="hall.png"
+Content-Transfer-Encoding: base64
+Content-Disposition: inline; filename="hall.png"
+Content-ID: <hall-photo@venue.example>
+
+iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP4z8DwnwEIGP4zMDAA
+AA0VA/1Yk6PyAAAAAElFTkSuQmCC
+------=_fm_related_3--
+------=_fm_mixed_4
+Content-Type: application/pdf; name="Venue rates 2027.pdf"
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="Venue rates 2027.pdf"
+
+JVBERi0xLjQKMSAwIG9iajw8Pj5lbmRvYmoKdHJhaWxlcjw8Pj4KJSVFT0YK
+------=_fm_mixed_4--
