@@ -174,8 +174,18 @@ Rules: compact **only at thread boundaries** (or when the open segment exceeds ~
 ## 7. Removed
 `/api/agent/llm*`, `lib/agent/llm-route.ts`, `lib/agent/voice-token.ts`, ElevenLabs agent configs in `lib/voice-agent.ts`, `/api/voice/elevenlabs`, `VoiceModeInterface.tsx`, `VoiceModeInterfaceV2.tsx`, `@elevenlabs/react` + the postinstall patch, the Firestore `events` relay for turns, `ELEVENLABS_CUSTOM_LLM_SECRET`, `AGENT_V2` env.
 
-## 8. Verification plan
-- Pure logic: `scripts/test-voice.mjs` (assembler, echo filter, sentence chunker, caption timing/truncation, reflex matcher, receipts/compaction, prompt-cache layout).
-- Real browser: `scripts/voice/e2e.mjs` — Playwright + Chromium with `--use-fake-device-for-media-stream --use-file-for-fake-audio-capture=<wav>` against a dev-only harness page; vendor sockets mocked with `page.routeWebSocket` by default, **live** when short-lived tokens are passed in (tokens are minted on the Mac; long-lived keys never leave it).
-- Live probes on the Mac: `scripts/voice/probe-*.mjs` (STT cadence, TTS first-audio, token mint, Claude TTFT + cache hits).
-- Then Greg's ears.
+## 8. Verification (what was actually run)
+
+| Check | Result (2026-11-28) |
+|---|---|
+| `node scripts/test-voice.mjs` — client engine logic (assembler, barge-in/echo, captions, adapters' wire messages, capture DSP, idle/guard/timeouts) | 131 pass |
+| `node scripts/test-brain.mjs` — real loop against a scripted model, in-memory Firestore and a Gmail mock (reflex table, receipts/compaction, cache layout, send gate, undo timing, idempotent turns, injection cases) | 59 pass |
+| `node scripts/voice/e2e.mjs` — real Chromium, fake microphone playing recorded speech, harness page, vendors mocked from recorded message shapes | 93 pass (10 scenarios) |
+| Same, **LIVE** against the real vendors with short-lived tokens minted from Greg's keys: Deepgram Flux + ElevenLabs TTS, and Scribe v3 + Deepgram Aura | 25/25 and 21/21 |
+| `scripts/voice/probe-grants.mjs` — the server's own `mintGrants` output opens all four vendor sockets and they transcribe/speak | 4/4 |
+| `scripts/voice/model-bakeoff.mjs` — real prompt + 36 tools on Greg's key | Haiku 5.5 (thinking off): 366 ms median to first output, 10/10 cache hits, correct tool every time |
+| Two independent code reviews (server, client) | 31 findings, all fixed with regression tests |
+
+Measured in the live browser runs (brain scripted, vendors real): Flux interim text every ~240 ms; end-of-turn decision 82 ms after speech ends (Flux) / ~200–400 ms (Scribe); request leaves in the same tick; first audio 220–270 ms after the first text on both voices.
+
+**Not verified anywhere yet** (needs Greg's ears and a signed-in session): the deployed brain end to end with real Gmail/Firestore under the new context manager; acoustic echo with real loudspeakers (the echo filter and the "Interrupt by voice" setting are the safety net); iOS (WKWebView audio session, background capture); the browser-speech fallbacks.

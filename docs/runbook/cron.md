@@ -69,7 +69,7 @@ openssl rand -hex 32
 ```
 
 Put it in `.env.local` as `CRON_SECRET=...`. `deploy.sh` passes it through to
-Cloud Run (as it does `ELEVENLABS_CUSTOM_LLM_SECRET`, `PUBSUB_VERIFICATION_TOKEN`,
+Cloud Run (as it does `DEEPGRAM_API_KEY`, `PUBSUB_VERIFICATION_TOKEN`,
 `PUBLIC_BASE_URL`, `GCP_PROJECT`, `GMAIL_PUBSUB_TOPIC`; all optional, missing ones
 print a warning). Avoid commas in any of these values: `gcloud run deploy
 --set-env-vars` splits on commas.

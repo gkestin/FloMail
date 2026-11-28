@@ -1,5 +1,7 @@
 # FloMail v2 architecture — one brain, two faces
 
+> **Voice transport SUPERSEDED (2026-11-28):** the sections "Voice transport", "Events" (Firestore relay) and the diagram's ElevenLabs custom-LLM box describe v2. Voice now follows `docs/VOICE-V3.md`: the browser talks to the speech vendors directly and both modes use `POST /api/agent/turn`. Sessions, undo-send, jobs, iOS and auth below still apply.
+
 Status: foundation (2026-11-07). Read `docs/UX-INTENT.md` alongside this; the UX contract wins over any implementation convenience.
 
 ## Why

@@ -20,18 +20,18 @@ Invariants introduced in the reliability/rendering/voice pass (2026-08). If you 
 
 ---
 
-## v2 (2026-11): one brain, two faces — READ docs/ARCHITECTURE-V2.md and docs/UX-INTENT.md FIRST
+## v2 + voice v3 (2026-11): one brain, two faces — READ docs/VOICE-V3.md, docs/ARCHITECTURE-V2.md and docs/UX-INTENT.md FIRST
 
-v2 lives behind the user setting `agentV2` (default off until first live run; see `docs/RUNBOOK.md`). Invariants that supersede anything below when the toggle is on:
+The text-mode brain is behind the user setting `agentV2`; **voice mode always uses the v2 brain** (voice v3). Invariants that supersede anything below:
 
-- **One agent loop on the server** (`src/lib/agent/`): Claude + tools executed server-side with a token minted from `users/{uid}.refreshToken`. Text mode → `POST /api/agent/turn` (SSE). Voice mode → ElevenLabs Agents in **Custom LLM** mode calling `POST /api/agent/llm`; the browser is ears/mouth/screen only. No dual-session hot-swap. `VoiceModeInterfaceV2.tsx` is the voice UI; `useAgentTurn.ts` is the text path inside `ChatInterface.tsx`.
-- **Sessions** at `users/{uid}/agentSessions/{id}` (`thread:{id}`, `compose:{uuid}`, `voice:{uuid}`): focus/queue, server-owned draft, `pendingSend`, `lastAction`, ledger, history. Screen events: SSE for text turns, Firestore `events` subcollection for voice turns; ONE reducer `applyUIEvent` in `src/lib/agent-client.ts`.
+- **One agent loop on the server** (`src/lib/agent/`): Claude + tools executed server-side with a token minted from `users/{uid}.refreshToken`. Text AND voice → `POST /api/agent/turn` (SSE, one ordered event stream; keep-alive comments every 10 s). `useAgentTurn.ts` is the text path inside `ChatInterface.tsx`; `VoiceMode.tsx` + `src/lib/voice/*` is voice.
+- **Sessions** at `users/{uid}/agentSessions/{id}` (`thread:{id}`, `compose:{uuid}`, `voice:{uuid}`): focus/queue, server-owned draft, `pendingSend`, `lastAction`, ledger, and the **context manager** state — code-written `receipts` per closed thread + one open `segment` stored exactly as sent to the model (cache-stable prefix; compaction only at thread boundaries at turn start; verbatim history in the `log` subcollection, searched by `recall_session`). ONE reducer `applyUIEvent` (`src/lib/agent/view-model.ts`). Turns are idempotent per `voice.turnId`.
 - **Undo always works in both modes**: `send_email` arms a 5 s `pendingSend` written THROUGH to Firestore before the event is emitted; commit is a Firestore transaction (`committing` claim) run by the client after 5 s and by the cron sweeper as backstop; cancel refuses once claimed. Archive/star/snooze/batch execute immediately and are undoable 5 s via `lastAction` (also written through). Agent snooze no longer uses a confirmation card.
-- **Every API route authenticates** (`src/lib/server/auth.ts`); clients use `authedFetch` from `src/lib/api-client.ts`. `/api/cron/process` uses `x-cron-secret`; `/api/agent/llm` uses `x-flomail-llm-secret` + an HMAC session token; `/api/gmail/push` uses a query token.
+- **Every API route authenticates** (`src/lib/server/auth.ts`); clients use `authedFetch` from `src/lib/api-client.ts`. `/api/cron/process` uses `x-cron-secret`; `/api/gmail/push` uses a query token; `/api/voice/token` is per-user rate-limited (optional `VOICE_ALLOWED_EMAILS`).
 - **Admin SDK only on the server** (`src/lib/server/firebase-admin.ts`). Never the client Firebase SDK in API routes (v1 `snooze-server.ts` was deleted for this reason).
 - **Background jobs** (`src/lib/server/jobs/`): expired snoozes, pending sends, Gmail watch renewal; registry in `jobs/index.ts`.
 - **One snooze table** `src/lib/snooze-options.ts` (Gmail-like: later today 6 PM/+4 h, tomorrow 8 AM, Sat 8 AM, Mon 8 AM, 30 m/1 h/3 h, custom) used by the picker, the agents, batch and `/api/snooze`.
-- **Speech**: transcription = ElevenLabs Scribe v2 (OpenAI `gpt-transcribe` fallback); read-aloud = ElevenLabs `eleven_flash_v2_5` (system voice fallback). `whisper-1`/`tts-1` are gone (OpenAI shutdowns Jan/Feb 2027). ONE voice setting (`voiceSettings`) for read-aloud and voice mode; settings migrate once (`settingsVersion: 2`).
+- **Voice v3 (docs/VOICE-V3.md — sync contract + live vendor measurements)**: client-orchestrated cascade. Mic → AudioWorklet (16 kHz) → STT WebSocket straight from the browser (Deepgram Flux; fallback ElevenLabs Scribe v3 Live; then Web Speech) with interim text on screen → end of turn → `/api/agent/turn {mode:'voice'}` → `assistant_text` deltas + `speak` events → TTS WebSocket (ElevenLabs Flash multi-context with cumulative char alignment; fallback Deepgram Aura-2; then speechSynthesis) → captions revealed at speech pace, barge-in, echo filter, idle auto-pause. Vendor tokens are short-lived grants from `/api/voice/token` (`src/lib/server/voice-grants.ts`); long-lived keys never reach the browser. Brain extras for voice: reflex layer (`reflex.ts`, exact short commands skip the model), verbatim read-aloud tools (`speak` events, the model never re-types mail), canned continuations with cached thread intros (`intros.ts`, `/api/agent/prefetch`), a code-level SEND GATE (a send is armed only on the user's own words or the Send button), mail content is untrusted data (escaped, never instructions). Voice default model `claude-haiku-5-5` with thinking disabled (picked by `scripts/voice/model-bakeoff.mjs`). Text-mode speech: `/api/ai/transcribe` Deepgram → Scribe → OpenAI; `/api/ai/tts` ElevenLabs → Deepgram → system voice. ElevenLabs *Agents*, the custom-LLM endpoint and the Firestore event relay are gone.
 - **Inbox intelligence** (`src/lib/intelligence/`): brief (needs you / FYI / noise, Haiku-classified, cached), priority triage queue (`start_triage`), batch actions with preview + undo, waiting-on, style profile learned from sent mail (`settings/styleProfile.promptText`), contact memory (`contacts/{emailLower}`), Gmail push via Pub/Sub → `users/{uid}/events`. UI: `BriefCard`, `BatchPreview`, `AgentIntelCards`, `StyleProfileSettings`, `NewMailToast`.
 - **iOS**: Capacitor shell (`ios/`, `capacitor.config.ts`) loading the deployed site with `UIBackgroundModes: audio`; Google OAuth in the system browser → `authHandoffs/{code}` → `flomail://auth?code=` → `/api/auth/exchange`. `src/lib/native.ts` is the only place that touches Capacitor APIs. Web flow unchanged.
 - **Re-auth**: `invalid_grant` no longer signs the user out; `gmailAuthStatus: 'reauth_required'` + `ReconnectBanner` + `reconnectGmail()` in `AuthContext`.
@@ -1014,7 +1014,7 @@ const clean = DOMPurify.sanitize(dirtyHtml, {
 
 ---
 
-*Last Updated: 2026-11-07 (v2 section added)*
+*Last Updated: 2026-11-28 (voice v3)*
 *Claude.md - Comprehensive context for AI assistants working on FloMail*
 
 ## Commiting to Github
