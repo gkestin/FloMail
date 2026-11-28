@@ -543,6 +543,11 @@ const ACTION_VERB: Record<VoiceActionKind, string> = {
   unsnooze: 'Unsnoozed',
   batch: 'Done',
   unsubscribe: 'Unsubscribed',
+  label: 'Filed',
+  unlabel: 'Label removed',
+  follow_up: 'Reminder set',
+  mark_read: 'Marked read',
+  mark_unread: 'Marked unread',
 };
 
 /** The emails that leave the inbox (Done list, "Archived · Move to inbox"). */
@@ -623,6 +628,11 @@ const UNDONE_WHAT: Readonly<Record<ActionKind, string>> = {
   move_to_inbox: 'Moved back',
   star: 'Unstarred',
   unstar: 'Starred again',
+  label: 'Label removed',
+  unlabel: 'Label back',
+  follow_up: 'Reminder removed',
+  mark_read: 'Unread again',
+  mark_unread: 'Read again',
 };
 
 function nextVoiceId(v: VoiceItems, prefix: string): [string, VoiceItems] {

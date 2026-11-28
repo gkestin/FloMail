@@ -1,0 +1,239 @@
+{
+  "$schema": "FloMail voice contract fixture v2 — tools layer (docs/VOICE-TOOLS.md §14). match \"partial\": types and order exact; given fields must match; others unchecked.",
+  "name": "tools-label",
+  "milestone": "S6",
+  "match": "partial",
+  "description": "Brief: \"Label this Physics 101.\" → mail_act label resolves the EXISTING label by fuzzy match and applies it (action kind \"label\", sound only; the card stays). \"Label it physics.\" matches two labels → one question, nothing changed (§13.19). No label is ever created in v1.",
+  "volatile": [
+    "undoUntil",
+    "undo.id",
+    "undo.expiresAt",
+    "undoId",
+    "summary",
+    "metrics",
+    "callId"
+  ],
+  "setup": {
+    "now": "2026-11-27T15:38:00.000Z",
+    "tz": "America/New_York",
+    "userEmail": "greg@example.com",
+    "toolset": "v2",
+    "threads": [
+      {
+        "id": "fx-maya",
+        "from": "Maya Chen <maya@example.edu>",
+        "subject": "December lab schedule + room change",
+        "labels": [
+          "INBOX"
+        ],
+        "date": "2026-11-27T12:00:00.000Z",
+        "body": "Hi all,\n\nThe Thursday section moves to SC 304 starting next week. Writeups for the final lab are due on December 12th.\n\nThanks,\nMaya"
+      },
+      {
+        "id": "fx-parth",
+        "from": "Parth Nikumbh <parth@example.edu>",
+        "subject": "Thanks for the class",
+        "labels": [
+          "INBOX",
+          "UNREAD"
+        ],
+        "date": "2026-11-26T22:00:00.000Z",
+        "body": "Hi Greg,\n\nThanks for a great class today. Could we talk about my final project during office hours on Thursday?\n\nBest,\nParth"
+      }
+    ],
+    "labels": [
+      {
+        "id": "Label_p101",
+        "name": "Physics 101"
+      },
+      {
+        "id": "Label_p201",
+        "name": "Physics 201"
+      },
+      {
+        "id": "Label_rcpt",
+        "name": "Receipts"
+      }
+    ],
+    "intros": {
+      "fx-maya": "From Maya: the Thursday section moves to SC 304."
+    }
+  },
+  "turns": [
+    {
+      "request": {
+        "sessionId": "voice:fx-label",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "event": "open",
+        "focus": {
+          "folder": "inbox",
+          "threadId": "fx-maya",
+          "queue": [
+            "fx-maya",
+            "fx-parth"
+          ],
+          "index": 0,
+          "queueSource": "folder"
+        },
+        "voice": {
+          "attention": "screen",
+          "turnId": "fx-label-open"
+        }
+      },
+      "events": [
+        {
+          "type": "focus",
+          "focus": {
+            "folder": "inbox",
+            "threadId": "fx-maya",
+            "queue": [
+              "fx-maya",
+              "fx-parth"
+            ],
+            "index": 0,
+            "queueSource": "voice",
+            "handled": []
+          }
+        },
+        {
+          "type": "item",
+          "header": {
+            "threadId": "fx-maya"
+          }
+        },
+        {
+          "type": "speak",
+          "kind": "intro",
+          "ref": {
+            "threadId": "fx-maya"
+          }
+        },
+        {
+          "type": "turn_metrics"
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    },
+    {
+      "request": {
+        "sessionId": "voice:fx-label",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "text": "Label this Physics 101.",
+        "voice": {
+          "attention": "screen",
+          "turnId": "fx-label-1",
+          "displayedThreadId": "fx-maya"
+        }
+      },
+      "script": [
+        {
+          "toolCalls": [
+            {
+              "id": "toolu_fx_label_1",
+              "name": "mail_act",
+              "args": {
+                "action": "label",
+                "label": "Physics 101"
+              }
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "type": "tool_started",
+          "name": "mail_act",
+          "action": "label",
+          "threadId": "fx-maya",
+          "callId": "toolu_fx_label_1"
+        },
+        {
+          "type": "action",
+          "action": "label",
+          "threadIds": [
+            "fx-maya"
+          ],
+          "label": "Filed 'December lab schedule + room change' under Physics 101"
+        },
+        {
+          "type": "speak",
+          "kind": "ack",
+          "text": "",
+          "earcon": "done",
+          "ref": {
+            "threadId": "fx-maya"
+          }
+        },
+        {
+          "type": "tool_finished",
+          "name": "mail_act",
+          "action": "label",
+          "ok": true,
+          "trace": "Labelled Maya’s email Physics 101"
+        },
+        {
+          "type": "turn_metrics"
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    },
+    {
+      "request": {
+        "sessionId": "voice:fx-label",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "text": "Label it physics.",
+        "voice": {
+          "attention": "screen",
+          "turnId": "fx-label-2",
+          "displayedThreadId": "fx-maya"
+        }
+      },
+      "script": [
+        {
+          "toolCalls": [
+            {
+              "id": "toolu_fx_label_2",
+              "name": "mail_act",
+              "args": {
+                "action": "label",
+                "label": "physics"
+              }
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "type": "tool_started",
+          "name": "mail_act",
+          "action": "label",
+          "callId": "toolu_fx_label_2"
+        },
+        {
+          "type": "tool_finished",
+          "name": "mail_act",
+          "action": "label",
+          "ok": true
+        },
+        {
+          "type": "speak",
+          "kind": "canned",
+          "text": "Physics 101 or Physics 201?"
+        },
+        {
+          "type": "turn_metrics"
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,306 @@
+{
+  "$schema": "FloMail voice contract fixture v2 — tools layer (docs/VOICE-TOOLS.md §14). match \"partial\": types and order exact; given fields must match; others unchecked.",
+  "name": "tools-offer-accept",
+  "milestone": "S5",
+  "match": "partial",
+  "description": "Full: \"Unsubscribe from these.\" on a one-click list with two more Klarna emails in the inbox. The card leaves at once (pending_action pinned, alsoArchive 2) and the offer is made AT COMMAND TIME, recorded by code (LastOffer kind \"action\", offer event — never inferred from the model's prose). \"Yes.\" runs exactly the offer's action (archive the other two: one batch entry on the undo stack); the standing offer is withdrawn first (offer null).",
+  "volatile": [
+    "undoUntil",
+    "undo.id",
+    "undo.expiresAt",
+    "undoId",
+    "summary",
+    "metrics",
+    "callId"
+  ],
+  "setup": {
+    "now": "2026-11-27T15:38:00.000Z",
+    "tz": "America/New_York",
+    "userEmail": "greg@example.com",
+    "toolset": "v2",
+    "threads": [
+      {
+        "id": "fx-klarna",
+        "from": "Klarna <news@klarna.com>",
+        "subject": "Use Klarna everywhere",
+        "labels": [
+          "INBOX"
+        ],
+        "date": "2026-11-27T13:00:00.000Z",
+        "headers": {
+          "List-Unsubscribe": "<https://klarna.example/unsub?u=1>, <mailto:unsub@klarna.example>",
+          "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"
+        },
+        "body": "Shop now and pay later at millions of stores. Split any purchase into four interest-free payments."
+      },
+      {
+        "id": "fx-maya",
+        "from": "Maya Chen <maya@example.edu>",
+        "subject": "December lab schedule + room change",
+        "labels": [
+          "INBOX"
+        ],
+        "date": "2026-11-27T12:00:00.000Z",
+        "body": "Hi all,\n\nThe Thursday section moves to SC 304 starting next week. Writeups for the final lab are due on December 12th.\n\nThanks,\nMaya"
+      },
+      {
+        "id": "fx-klarna-2",
+        "from": "Klarna <news@klarna.com>",
+        "subject": "Your weekly deals",
+        "labels": [
+          "INBOX"
+        ],
+        "date": "2026-11-20T13:00:00.000Z",
+        "headers": {
+          "List-Unsubscribe": "<https://klarna.example/unsub?u=1>"
+        },
+        "body": "Deals of the week."
+      },
+      {
+        "id": "fx-klarna-3",
+        "from": "Klarna <news@klarna.com>",
+        "subject": "Pay in 4, now everywhere",
+        "labels": [
+          "INBOX"
+        ],
+        "date": "2026-11-13T13:00:00.000Z",
+        "headers": {
+          "List-Unsubscribe": "<https://klarna.example/unsub?u=1>"
+        },
+        "body": "Pay in four."
+      }
+    ],
+    "http": {
+      "POST https://klarna.example/unsub?u=1": 200
+    },
+    "dns": {
+      "klarna.example": "93.184.216.34"
+    },
+    "search": [
+      {
+        "q": "in:inbox from:(news@klarna.com)",
+        "threadIds": [
+          "fx-klarna",
+          "fx-klarna-2",
+          "fx-klarna-3"
+        ]
+      }
+    ],
+    "intros": {
+      "fx-maya": "From Maya: the Thursday section moves to SC 304."
+    }
+  },
+  "turns": [
+    {
+      "request": {
+        "sessionId": "voice:fx-offer",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "event": "open",
+        "focus": {
+          "folder": "inbox",
+          "threadId": "fx-klarna",
+          "queue": [
+            "fx-klarna",
+            "fx-maya"
+          ],
+          "index": 0,
+          "queueSource": "folder"
+        },
+        "voice": {
+          "attention": "eyes-free",
+          "turnId": "fx-offer-open"
+        }
+      },
+      "events": [
+        {
+          "type": "focus",
+          "focus": {
+            "folder": "inbox",
+            "threadId": "fx-klarna",
+            "queue": [
+              "fx-klarna",
+              "fx-maya"
+            ],
+            "index": 0,
+            "queueSource": "voice",
+            "handled": []
+          }
+        },
+        {
+          "type": "item",
+          "header": {
+            "threadId": "fx-klarna"
+          }
+        },
+        {
+          "type": "speak",
+          "kind": "intro",
+          "ref": {
+            "threadId": "fx-klarna"
+          }
+        },
+        {
+          "type": "turn_metrics"
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    },
+    {
+      "request": {
+        "sessionId": "voice:fx-offer",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "text": "Unsubscribe from these.",
+        "voice": {
+          "attention": "eyes-free",
+          "turnId": "fx-offer-1",
+          "displayedThreadId": "fx-klarna"
+        }
+      },
+      "script": [
+        {
+          "toolCalls": [
+            {
+              "id": "toolu_fx_offer_unsub",
+              "name": "unsubscribe",
+              "args": {}
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "type": "tool_started",
+          "name": "unsubscribe",
+          "threadId": "fx-klarna",
+          "callId": "toolu_fx_offer_unsub"
+        },
+        {
+          "type": "pending_action",
+          "pending": {
+            "kind": "unsubscribe",
+            "threadId": "fx-klarna",
+            "label": "Unsubscribing from Klarna",
+            "alsoArchive": 2
+          }
+        },
+        {
+          "type": "speak",
+          "kind": "ack",
+          "text": "Unsubscribing from Klarna. Want me to archive the other two from Klarna too?",
+          "earcon": "done",
+          "ref": {
+            "threadId": "fx-klarna"
+          }
+        },
+        {
+          "type": "focus",
+          "focus": {
+            "threadId": "fx-maya",
+            "queue": [
+              "fx-klarna",
+              "fx-maya"
+            ],
+            "handled": [
+              "fx-klarna"
+            ],
+            "queueSource": "voice"
+          }
+        },
+        {
+          "type": "navigate",
+          "target": {
+            "kind": "thread",
+            "threadId": "fx-maya"
+          }
+        },
+        {
+          "type": "item",
+          "header": {
+            "threadId": "fx-maya"
+          }
+        },
+        {
+          "type": "tool_finished",
+          "name": "unsubscribe",
+          "ok": true,
+          "threadId": "fx-klarna"
+        },
+        {
+          "type": "offer",
+          "offer": {
+            "label": "Also archive 2 from Klarna",
+            "cardAction": {
+              "kind": "accept_offer"
+            }
+          }
+        },
+        {
+          "type": "speak",
+          "kind": "intro",
+          "ref": {
+            "threadId": "fx-maya"
+          }
+        },
+        {
+          "type": "turn_metrics"
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    },
+    {
+      "request": {
+        "sessionId": "voice:fx-offer",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "text": "Yes.",
+        "voice": {
+          "attention": "eyes-free",
+          "turnId": "fx-offer-2",
+          "displayedThreadId": "fx-maya"
+        }
+      },
+      "events": [
+        {
+          "type": "offer",
+          "offer": null
+        },
+        {
+          "type": "tool_started",
+          "name": "archive_threads"
+        },
+        {
+          "type": "action",
+          "action": "batch",
+          "threadIds": [
+            "fx-klarna-2",
+            "fx-klarna-3"
+          ],
+          "label": "Archived 2 from Klarna"
+        },
+        {
+          "type": "speak",
+          "kind": "ack",
+          "text": "Archived the other two from Klarna.",
+          "earcon": "done"
+        },
+        {
+          "type": "tool_finished",
+          "name": "archive_threads",
+          "ok": true
+        },
+        {
+          "type": "turn_metrics"
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    }
+  ]
+}

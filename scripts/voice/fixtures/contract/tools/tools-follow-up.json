@@ -1,0 +1,237 @@
+{
+  "$schema": "FloMail voice contract fixture v2 — tools layer (docs/VOICE-TOOLS.md §14). match \"partial\": types and order exact; given fields must match; others unchecked.",
+  "name": "tools-follow-up",
+  "milestone": "S6",
+  "match": "partial",
+  "description": "Full: on a thread whose latest message is Greg's, \"Remind me if Parth doesn't reply in three days.\" → users/{uid}/followUps/{threadId} (due Monday 11 AM in the user's time zone, the sent message's internalDate kept: a reply = a later message not from Greg and not automated). action kind \"follow_up\" (undoable), earcon snooze, the check time said. \"Undo.\" deletes the reminder (the email never left: refocused false).",
+  "volatile": [
+    "undoUntil",
+    "undo.id",
+    "undo.expiresAt",
+    "undoId",
+    "summary",
+    "metrics",
+    "callId"
+  ],
+  "setup": {
+    "now": "2026-11-27T15:38:00.000Z",
+    "tz": "America/New_York",
+    "userEmail": "greg@example.com",
+    "toolset": "v2",
+    "threads": [
+      {
+        "id": "fx-sent",
+        "from": "Greg Kestin <greg@example.com>",
+        "subject": "Re: Final project draft",
+        "labels": [
+          "INBOX",
+          "SENT"
+        ],
+        "date": "2026-11-25T16:00:00.000Z",
+        "body": "Hi Parth,\n\nCan you send me the draft by Monday?\n\nGreg",
+        "to": "Parth Nikumbh <parth@example.edu>",
+        "earlier": [
+          {
+            "from": "Parth Nikumbh <parth@example.edu>",
+            "to": "Greg Kestin <greg@example.com>",
+            "date": "2026-11-20T15:00:00.000Z",
+            "body": "Hi Greg, I started on the final project.",
+            "labels": [
+              "INBOX"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "fx-parth",
+        "from": "Parth Nikumbh <parth@example.edu>",
+        "subject": "Thanks for the class",
+        "labels": [
+          "INBOX",
+          "UNREAD"
+        ],
+        "date": "2026-11-26T22:00:00.000Z",
+        "body": "Hi Greg,\n\nThanks for a great class today. Could we talk about my final project during office hours on Thursday?\n\nBest,\nParth"
+      }
+    ],
+    "intros": {
+      "fx-sent": "You asked Parth to send the draft by Monday."
+    }
+  },
+  "turns": [
+    {
+      "request": {
+        "sessionId": "voice:fx-follow",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "event": "open",
+        "focus": {
+          "folder": "inbox",
+          "threadId": "fx-sent",
+          "queue": [
+            "fx-sent",
+            "fx-parth"
+          ],
+          "index": 0,
+          "queueSource": "folder"
+        },
+        "voice": {
+          "attention": "eyes-free",
+          "turnId": "fx-follow-open"
+        }
+      },
+      "events": [
+        {
+          "type": "focus",
+          "focus": {
+            "folder": "inbox",
+            "threadId": "fx-sent",
+            "queue": [
+              "fx-sent",
+              "fx-parth"
+            ],
+            "index": 0,
+            "queueSource": "voice",
+            "handled": []
+          }
+        },
+        {
+          "type": "item",
+          "header": {
+            "threadId": "fx-sent"
+          }
+        },
+        {
+          "type": "speak",
+          "kind": "intro",
+          "ref": {
+            "threadId": "fx-sent"
+          }
+        },
+        {
+          "type": "turn_metrics"
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    },
+    {
+      "request": {
+        "sessionId": "voice:fx-follow",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "text": "Remind me if Parth doesn't reply in three days.",
+        "voice": {
+          "attention": "eyes-free",
+          "turnId": "fx-follow-1",
+          "displayedThreadId": "fx-sent"
+        }
+      },
+      "script": [
+        {
+          "toolCalls": [
+            {
+              "id": "toolu_fx_follow",
+              "name": "mail_act",
+              "args": {
+                "action": "follow_up",
+                "days": 3
+              }
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "type": "tool_started",
+          "name": "mail_act",
+          "action": "follow_up",
+          "threadId": "fx-sent",
+          "callId": "toolu_fx_follow"
+        },
+        {
+          "type": "action",
+          "action": "follow_up",
+          "threadIds": [
+            "fx-sent"
+          ],
+          "label": "Reminder Monday 11 AM if no reply"
+        },
+        {
+          "type": "speak",
+          "kind": "ack",
+          "text": "I'll check Monday at 11 AM.",
+          "earcon": "snooze",
+          "ref": {
+            "threadId": "fx-sent"
+          }
+        },
+        {
+          "type": "tool_finished",
+          "name": "mail_act",
+          "action": "follow_up",
+          "ok": true
+        },
+        {
+          "type": "turn_metrics"
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    },
+    {
+      "request": {
+        "sessionId": "voice:fx-follow",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "text": "Undo.",
+        "voice": {
+          "attention": "eyes-free",
+          "turnId": "fx-follow-2",
+          "displayedThreadId": "fx-sent"
+        }
+      },
+      "events": [
+        {
+          "type": "tool_started",
+          "name": "undo"
+        },
+        {
+          "type": "undone",
+          "kind": "follow_up",
+          "threadIds": [
+            "fx-sent"
+          ],
+          "refocused": false
+        },
+        {
+          "type": "speak",
+          "kind": "ack",
+          "earcon": "undo"
+        },
+        {
+          "type": "focus"
+        },
+        {
+          "type": "item",
+          "header": {
+            "threadId": "fx-sent"
+          }
+        },
+        {
+          "type": "tool_finished",
+          "name": "undo",
+          "ok": true
+        },
+        {
+          "type": "turn_metrics"
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    }
+  ]
+}

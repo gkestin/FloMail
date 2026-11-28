@@ -1,0 +1,551 @@
+{
+  "$schema": "FloMail voice contract fixture v2 — tools layer (docs/VOICE-TOOLS.md §14). match \"partial\": types and order exact; given fields must match; others unchecked.",
+  "name": "tools-back-stack",
+  "milestone": "S4",
+  "match": "partial",
+  "description": "Brief: results card → tap row r2 (card_action open_result, no resultsId: the most recent list) → \"Back.\" returns to the results card (one level up) → \"Back.\" returns to the email the user left: results_closed, then the email's focus/navigate/item and its intro (afterMove \"back\"). The stack is server-owned; the client's focus patches never set it.",
+  "volatile": [
+    "undoUntil",
+    "undo.id",
+    "undo.expiresAt",
+    "undoId",
+    "summary",
+    "metrics",
+    "callId"
+  ],
+  "setup": {
+    "now": "2026-11-27T15:38:00.000Z",
+    "tz": "America/New_York",
+    "userEmail": "greg@example.com",
+    "toolset": "v2",
+    "threads": [
+      {
+        "id": "fx-parth",
+        "from": "Parth Nikumbh <parth@example.edu>",
+        "subject": "Thanks for the class",
+        "labels": [
+          "INBOX",
+          "UNREAD"
+        ],
+        "date": "2026-11-26T22:00:00.000Z",
+        "body": "Hi Greg,\n\nThanks for a great class today. Could we talk about my final project during office hours on Thursday?\n\nBest,\nParth"
+      },
+      {
+        "id": "fx-dana",
+        "from": "Dana Wu <dana@corp.com>",
+        "subject": "Quarterly numbers",
+        "labels": [
+          "INBOX",
+          "UNREAD"
+        ],
+        "date": "2026-11-27T14:30:00.000Z",
+        "body": "Hello Greg,\n\nThe quarterly numbers are in and revenue is up three percent. Can you look at the summary before Monday?\n\nDana"
+      },
+      {
+        "id": "fx-maya-lab",
+        "from": "Maya Chen <maya@example.edu>",
+        "subject": "December lab schedule + room change",
+        "labels": [
+          "INBOX"
+        ],
+        "date": "2026-11-24T14:00:00.000Z",
+        "body": "Hi all,\n\nThe Thursday section moves to SC 304 starting next week. Writeups for the final lab are due on December 12th.\n\nThanks,\nMaya"
+      },
+      {
+        "id": "fx-maya-rubric",
+        "from": "Maya Chen <maya@example.edu>",
+        "subject": "Re: Lab report rubric",
+        "labels": [],
+        "date": "2026-11-03T15:00:00.000Z",
+        "body": "Here is the rubric for the lab reports. Ten points for the analysis section.\n\nMaya"
+      },
+      {
+        "id": "fx-maya-safety",
+        "from": "Maya Chen <maya@example.edu>",
+        "subject": "[Physics 101] Lab safety training",
+        "labels": [],
+        "date": "2026-09-15T15:00:00.000Z",
+        "body": "Everyone must finish the lab safety training before the first lab.\n\nMaya"
+      }
+    ],
+    "people": [
+      {
+        "name": "Maya Chen",
+        "email": "maya@example.edu",
+        "count": 12
+      },
+      {
+        "name": "Registrar",
+        "email": "registrar@college.edu",
+        "count": 3
+      },
+      {
+        "name": "Parth Nikumbh",
+        "email": "parth@example.edu",
+        "count": 4
+      },
+      {
+        "name": "Dana Wu",
+        "email": "dana@corp.com",
+        "count": 6
+      }
+    ],
+    "search": [
+      {
+        "q": "from:(maya@example.edu) lab",
+        "threadIds": [
+          "fx-maya-lab",
+          "fx-maya-rubric",
+          "fx-maya-safety"
+        ]
+      }
+    ],
+    "intros": {
+      "fx-maya-rubric": "From Maya: the rubric gives ten points for the analysis section.",
+      "fx-parth": "From Parth: he wants to talk about his final project on Thursday."
+    }
+  },
+  "turns": [
+    {
+      "request": {
+        "sessionId": "voice:fx-back",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "event": "open",
+        "focus": {
+          "folder": "inbox",
+          "threadId": "fx-parth",
+          "queue": [
+            "fx-parth",
+            "fx-dana"
+          ],
+          "index": 0,
+          "queueSource": "folder"
+        },
+        "voice": {
+          "attention": "screen",
+          "turnId": "fx-back-open"
+        }
+      },
+      "events": [
+        {
+          "type": "focus",
+          "focus": {
+            "folder": "inbox",
+            "threadId": "fx-parth",
+            "queue": [
+              "fx-parth",
+              "fx-dana"
+            ],
+            "index": 0,
+            "queueSource": "voice",
+            "handled": []
+          }
+        },
+        {
+          "type": "item",
+          "header": {
+            "threadId": "fx-parth"
+          }
+        },
+        {
+          "type": "speak",
+          "kind": "intro",
+          "ref": {
+            "threadId": "fx-parth"
+          }
+        },
+        {
+          "type": "turn_metrics"
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    },
+    {
+      "request": {
+        "sessionId": "voice:fx-back",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "text": "Find the email from Maya about the lab.",
+        "voice": {
+          "attention": "screen",
+          "turnId": "fx-back-1",
+          "displayedThreadId": "fx-parth"
+        }
+      },
+      "script": [
+        {
+          "toolCalls": [
+            {
+              "id": "toolu_fx_back_search",
+              "name": "search_mail",
+              "args": {
+                "person": "Maya",
+                "about": "the lab",
+                "intent": "find"
+              }
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "type": "tool_started",
+          "name": "search_mail",
+          "label": "Searching mail…",
+          "threadId": "fx-parth",
+          "callId": "toolu_fx_back_search",
+          "readOnly": true,
+          "spokenLabel": "One sec — searching your mail."
+        },
+        {
+          "type": "tool_status",
+          "callId": "toolu_fx_back_search",
+          "label": "Searching all mail for Maya · lab…"
+        },
+        {
+          "type": "results",
+          "results": {
+            "kind": "search",
+            "filterLine": "Maya Chen · “lab” · all mail · 3",
+            "query": {
+              "person": "Maya",
+              "about": "the lab",
+              "intent": "find"
+            },
+            "rows": [
+              {
+                "ref": "r1",
+                "threadId": "fx-maya-lab",
+                "messageId": "fx-maya-lab-m1",
+                "from": {
+                  "name": "Maya Chen",
+                  "email": "maya@example.edu"
+                },
+                "subject": "December lab schedule + room change",
+                "label": "December lab schedule room change",
+                "badges": [
+                  "inbox"
+                ]
+              },
+              {
+                "ref": "r2",
+                "threadId": "fx-maya-rubric",
+                "messageId": "fx-maya-rubric-m1",
+                "from": {
+                  "name": "Maya Chen",
+                  "email": "maya@example.edu"
+                },
+                "subject": "Re: Lab report rubric",
+                "label": "Lab report rubric",
+                "badges": [
+                  "archived"
+                ]
+              },
+              {
+                "ref": "r3",
+                "threadId": "fx-maya-safety",
+                "messageId": "fx-maya-safety-m1",
+                "from": {
+                  "name": "Maya Chen",
+                  "email": "maya@example.edu"
+                },
+                "subject": "[Physics 101] Lab safety training",
+                "label": "Lab safety training",
+                "badges": [
+                  "archived"
+                ]
+              }
+            ],
+            "total": 3,
+            "hasMore": false,
+            "confident": false,
+            "mode": "card"
+          }
+        },
+        {
+          "type": "focus",
+          "focus": {
+            "folder": "inbox",
+            "subject": "results",
+            "queue": [
+              "fx-maya-lab",
+              "fx-maya-rubric",
+              "fx-maya-safety"
+            ],
+            "index": -1,
+            "queueSource": "results",
+            "stack": [
+              {
+                "folder": "inbox",
+                "threadId": "fx-parth",
+                "queue": [
+                  "fx-parth",
+                  "fx-dana"
+                ],
+                "index": 0,
+                "queueSource": "voice",
+                "handled": []
+              }
+            ]
+          }
+        },
+        {
+          "type": "tool_finished",
+          "name": "search_mail",
+          "ok": true,
+          "threadId": "fx-parth",
+          "callId": "toolu_fx_back_search",
+          "trace": "Searched all mail: from Maya Chen, about “lab” → 3 results"
+        },
+        {
+          "type": "speak",
+          "kind": "canned",
+          "text": "Three from Maya about the lab."
+        },
+        {
+          "type": "turn_metrics"
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    },
+    {
+      "request": {
+        "sessionId": "voice:fx-back",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "event": "card_action",
+        "voice": {
+          "attention": "screen",
+          "turnId": "fx-back-2",
+          "cardAction": {
+            "kind": "open_result",
+            "ref": "r2"
+          }
+        }
+      },
+      "events": [
+        {
+          "type": "tool_started",
+          "name": "navigate",
+          "action": "open",
+          "threadId": null
+        },
+        {
+          "type": "focus",
+          "focus": {
+            "folder": "inbox",
+            "subject": "email",
+            "threadId": "fx-maya-rubric",
+            "queue": [
+              "fx-maya-lab",
+              "fx-maya-rubric",
+              "fx-maya-safety"
+            ],
+            "index": 1,
+            "queueSource": "results",
+            "stack": [
+              {
+                "folder": "inbox",
+                "threadId": "fx-parth",
+                "queue": [
+                  "fx-parth",
+                  "fx-dana"
+                ],
+                "index": 0,
+                "queueSource": "voice",
+                "handled": []
+              },
+              {
+                "folder": "inbox",
+                "subject": "results",
+                "queue": [
+                  "fx-maya-lab",
+                  "fx-maya-rubric",
+                  "fx-maya-safety"
+                ],
+                "index": -1,
+                "queueSource": "results"
+              }
+            ]
+          }
+        },
+        {
+          "type": "navigate",
+          "target": {
+            "kind": "thread",
+            "threadId": "fx-maya-rubric"
+          }
+        },
+        {
+          "type": "item",
+          "header": {
+            "threadId": "fx-maya-rubric",
+            "inInbox": false,
+            "position": {
+              "index": 2,
+              "total": 3
+            }
+          }
+        },
+        {
+          "type": "tool_finished",
+          "name": "navigate",
+          "action": "open",
+          "ok": true
+        },
+        {
+          "type": "speak",
+          "kind": "intro",
+          "ref": {
+            "threadId": "fx-maya-rubric"
+          }
+        },
+        {
+          "type": "turn_metrics"
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    },
+    {
+      "request": {
+        "sessionId": "voice:fx-back",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "text": "Back.",
+        "voice": {
+          "attention": "screen",
+          "turnId": "fx-back-3",
+          "displayedThreadId": "fx-maya-rubric"
+        }
+      },
+      "events": [
+        {
+          "type": "tool_started",
+          "name": "navigate",
+          "action": "back",
+          "threadId": "fx-maya-rubric"
+        },
+        {
+          "type": "focus",
+          "focus": {
+            "folder": "inbox",
+            "subject": "results",
+            "queue": [
+              "fx-maya-lab",
+              "fx-maya-rubric",
+              "fx-maya-safety"
+            ],
+            "index": -1,
+            "queueSource": "results",
+            "stack": [
+              {
+                "folder": "inbox",
+                "threadId": "fx-parth",
+                "queue": [
+                  "fx-parth",
+                  "fx-dana"
+                ],
+                "index": 0,
+                "queueSource": "voice",
+                "handled": []
+              }
+            ]
+          }
+        },
+        {
+          "type": "tool_finished",
+          "name": "navigate",
+          "action": "back",
+          "ok": true
+        },
+        {
+          "type": "speak",
+          "kind": "canned",
+          "text": "Back to the three results."
+        },
+        {
+          "type": "turn_metrics"
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    },
+    {
+      "request": {
+        "sessionId": "voice:fx-back",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "text": "Back.",
+        "voice": {
+          "attention": "screen",
+          "turnId": "fx-back-4"
+        }
+      },
+      "events": [
+        {
+          "type": "tool_started",
+          "name": "navigate",
+          "action": "back",
+          "threadId": null
+        },
+        {
+          "type": "results_closed"
+        },
+        {
+          "type": "focus",
+          "focus": {
+            "folder": "inbox",
+            "threadId": "fx-parth",
+            "queue": [
+              "fx-parth",
+              "fx-dana"
+            ],
+            "index": 0,
+            "queueSource": "voice",
+            "handled": []
+          }
+        },
+        {
+          "type": "navigate",
+          "target": {
+            "kind": "thread",
+            "threadId": "fx-parth"
+          }
+        },
+        {
+          "type": "item",
+          "header": {
+            "threadId": "fx-parth"
+          }
+        },
+        {
+          "type": "tool_finished",
+          "name": "navigate",
+          "action": "back",
+          "ok": true
+        },
+        {
+          "type": "speak",
+          "kind": "intro",
+          "ref": {
+            "threadId": "fx-parth"
+          }
+        },
+        {
+          "type": "turn_metrics"
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    }
+  ]
+}

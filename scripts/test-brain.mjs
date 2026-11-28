@@ -690,8 +690,18 @@ test('read plan: step by sentence / block / message across messages, wordsFrom, 
 // ---- contract fixtures (scripts/voice/fixtures/contract): the event sequences both sides test against ----
 const fixtureDir = path.join(root, 'scripts', 'voice', 'fixtures', 'contract');
 const { readdirSync, readFileSync } = await import('node:fs');
-const contractFixtures = readdirSync(fixtureDir).filter((f) => f.endsWith('.json')).sort().map((f) => JSON.parse(readFileSync(path.join(fixtureDir, f), 'utf8')));
-const UI_EVENT_TYPES = new Set(['status', 'tool_started', 'tool_finished', 'assistant_text', 'draft', 'draft_cleared', 'send_pending', 'send_committed', 'send_cancelled', 'action', 'undone', 'navigate', 'focus', 'summary', 'brief', 'batch_preview', 'batch_done', 'batch_cancelled', 'waiting_on', 'ledger', 'notice', 'error', 'speak', 'item', 'preference_saved', 'attention', 'reading', 'turn_metrics', 'turn_done']);
+const readFixtures = (dir) => readdirSync(dir).filter((f) => f.endsWith('.json')).sort().map((f) => JSON.parse(readFileSync(path.join(dir, f), 'utf8')));
+/** The voice UX build's fixtures (exact events). */
+const contractFixtures = readFixtures(fixtureDir);
+/**
+ * The tools layer's (docs/VOICE-TOOLS.md §14), one per new flow, in contract/tools/: partial-match contracts
+ * until their milestone lands, then filled with the server's exact events (FX_UPDATE=1).
+ */
+const toolsFixtures = readFixtures(path.join(fixtureDir, 'tools'));
+const UI_EVENT_TYPES = new Set(['status', 'tool_started', 'tool_status', 'tool_finished', 'assistant_text', 'draft', 'draft_cleared', 'send_pending', 'send_committed', 'send_cancelled', 'action', 'undone', 'navigate', 'focus', 'summary', 'brief', 'batch_preview', 'batch_done', 'batch_cancelled', 'waiting_on', 'ledger', 'notice', 'error', 'speak', 'item', 'preference_saved', 'attention', 'reading', 'results', 'results_closed', 'web_results', 'page', 'offer', 'pending_action', 'pending_committed', 'pending_cancelled', 'turn_metrics', 'turn_done']);
+/** The v2 tool set (docs/VOICE-TOOLS.md §13.21 minus answer_from_mail, §14.7) plus code-only tools a reflex or an offer runs. */
+const V2_TOOL_NAMES = ['mail_act', 'unsubscribe', 'undo', 'navigate', 'read_aloud', 'get_email', 'draft', 'send_email', 'search_mail', 'inbox_overview', 'batch', 'contact', 'session_log', 'web', 'set_voice_preference'];
+const CODE_ONLY_TOOLS = ['archive_threads'];
 
 test('contract fixtures: the ten scenarios, well-formed, every turn ends turn_metrics → turn_done, plans are the server\'s own', () => {
   assert.deepEqual(contractFixtures.map((f) => f.name), ['archive-intro-cached', 'archive-intro-uncached', 'archive-last-email', 'failure-retry', 'read-start-resume', 'skip', 'snooze', 'tapped-archive', 'undo-no-refocus', 'undo-refocus']);
@@ -723,6 +733,60 @@ test('contract fixtures: the ten scenarios, well-formed, every turn ends turn_me
       }
     }
   }
+});
+
+test('tools contract fixtures (C0): one per new flow, well-formed partial contracts on the v2 tool set', () => {
+  assert.deepEqual(toolsFixtures.map((f) => f.name), ['tools-back-stack', 'tools-cancelled-read-only', 'tools-catch-up', 'tools-follow-up', 'tools-label', 'tools-offer-accept', 'tools-ordinal-open', 'tools-search-card', 'tools-search-queue', 'tools-send-remind-undo', 'tools-unsubscribe-archive-undo', 'tools-unsubscribe-cancel', 'tools-unsubscribe-commit', 'tools-web-page']);
+  const seen = new Set();
+  for (const f of toolsFixtures) {
+    assert.match(f.milestone, /^S[1-7]$/, f.name);
+    assert.equal(f.match, 'partial');
+    assert.equal(f.setup.toolset, 'v2');
+    assert.ok(f.volatile.includes('callId') && f.volatile.includes('metrics'));
+    assert.ok(f.turns[0].request.event === 'open' && f.turns.length >= 2, `${f.name} opens the session first`);
+    for (const [i, t] of f.turns.entries()) {
+      const where = `${f.name} turn ${i}`;
+      assert.ok(!!t.request !== !!t.commit, `${where}: a turn request or a pending commit`);
+      const types = t.events.map((e) => e.type);
+      types.forEach((x) => seen.add(x));
+      assert.ok(types.every((x) => UI_EVENT_TYPES.has(x)), `${where}: ${types}`);
+      if (t.commit) {
+        assert.ok(t.advanceMs >= 10_000 && t.commit.kind === 'unsubscribe');
+        continue;
+      }
+      assert.equal(t.request.mode, 'voice');
+      assert.match(t.request.sessionId, /^voice:fx-/);
+      assert.ok(!!t.request.text !== !!t.request.event, `${where}: text or event`);
+      assert.deepEqual(types.slice(-2), ['turn_metrics', 'turn_done']);
+      for (const step of t.script || []) for (const c of step.toolCalls || []) assert.ok(V2_TOOL_NAMES.includes(c.name), `${where}: ${c.name} is a v2 tool`);
+      const scriptIds = (t.script || []).flatMap((step) => (step.toolCalls || []).map((c) => c.id));
+      for (const e of t.events) {
+        if (e.type === 'tool_started') {
+          assert.ok(V2_TOOL_NAMES.includes(e.name) || CODE_ONLY_TOOLS.includes(e.name), `${where}: ${e.name}`);
+          if (e.callId) assert.ok(scriptIds.includes(e.callId), `${where}: a model call's callId is its tool_use id`);
+        }
+        if (e.type === 'tool_status') assert.ok(e.callId && e.label && !/[:()]/.test(e.label.replace(/…$/, '').replace(/^Searching all mail for |^Searching the web for |^Checking what’s new since \d+:\d+/, '')), `${where}: human words, never syntax`);
+        if (e.type === 'results') {
+          const r = e.results;
+          assert.ok(['search', 'catch_up'].includes(r.kind) && ['card', 'queue'].includes(r.mode) && r.rows.length <= 8);
+          r.rows.forEach((row, k) => assert.equal(row.ref, `r${k + 1}`));
+          for (const row of r.rows) for (const b of row.badges || []) assert.ok(['inbox', 'archived', 'sent', 'spam', 'trash', 'this'].includes(b));
+          if (r.kind === 'catch_up') assert.equal(typeof r.since, 'number');
+        }
+        if (e.type === 'web_results') {
+          assert.ok(e.results.length >= 2 && e.results.length <= 3, 'the top 2–3 sources');
+          e.results.forEach((w, k) => assert.ok(w.ref === `w${k + 1}` && w.url.startsWith('https://') && w.host && w.title));
+          assert.ok('aboutThreadId' in e);
+        }
+        if (e.type === 'page') assert.ok(e.page.ref && e.page.plan.source === 'page' && e.page.plan.threadId === `page:${e.page.ref}`);
+        if (e.type === 'reading' && e.plan.source === 'page') assert.ok(e.plan.messages[0].blocks.some((b) => b.kind === 'heading') && e.plan.messages[0].blocks.some((b) => b.kind === 'list_item'));
+        if (e.type === 'pending_action') assert.ok(e.pending.kind === 'unsubscribe' && e.pending.threadId && e.pending.label);
+        if (e.type === 'offer' && e.offer) assert.ok(e.offer.label && e.offer.cardAction?.kind);
+        if (e.type === 'focus' && e.focus?.stack) assert.ok(e.focus.stack.length <= 4 && e.focus.stack.every((x) => !('stack' in x)), `${where}: the stack is flat, ≤ 4`);
+      }
+    }
+  }
+  for (const type of ['tool_status', 'results', 'results_closed', 'web_results', 'page', 'offer', 'pending_action', 'pending_committed', 'pending_cancelled']) assert.ok(seen.has(type), `some fixture shows ${type}`);
 });
 
 test('recall_session ranking: term coverage over receipts and transcript chunks, optional thread filter', () => {

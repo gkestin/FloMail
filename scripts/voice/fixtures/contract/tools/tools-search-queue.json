@@ -1,0 +1,487 @@
+{
+  "$schema": "FloMail voice contract fixture v2 — tools layer (docs/VOICE-TOOLS.md §14). match \"partial\": types and order exact; given fields must match; others unchecked.",
+  "name": "tools-search-queue",
+  "milestone": "S4",
+  "match": "partial",
+  "description": "Full (listening): \"Find emails from the registrar.\" Five hits → queue mode (§13.11, §14.6): the best-ranked opens as \"1 of 5\" (item.position), the results are the queue (queueSource \"results\"), the stack holds the email the user left and the results. \"Next.\" walks the results; \"Back.\" returns to the results card: \"Back to the five results — say next or narrow it.\"",
+  "volatile": [
+    "undoUntil",
+    "undo.id",
+    "undo.expiresAt",
+    "undoId",
+    "summary",
+    "metrics",
+    "callId"
+  ],
+  "setup": {
+    "now": "2026-11-27T15:38:00.000Z",
+    "tz": "America/New_York",
+    "userEmail": "greg@example.com",
+    "toolset": "v2",
+    "threads": [
+      {
+        "id": "fx-parth",
+        "from": "Parth Nikumbh <parth@example.edu>",
+        "subject": "Thanks for the class",
+        "labels": [
+          "INBOX",
+          "UNREAD"
+        ],
+        "date": "2026-11-26T22:00:00.000Z",
+        "body": "Hi Greg,\n\nThanks for a great class today. Could we talk about my final project during office hours on Thursday?\n\nBest,\nParth"
+      },
+      {
+        "id": "fx-dana",
+        "from": "Dana Wu <dana@corp.com>",
+        "subject": "Quarterly numbers",
+        "labels": [
+          "INBOX",
+          "UNREAD"
+        ],
+        "date": "2026-11-27T14:30:00.000Z",
+        "body": "Hello Greg,\n\nThe quarterly numbers are in and revenue is up three percent. Can you look at the summary before Monday?\n\nDana"
+      },
+      {
+        "id": "fx-reg-1",
+        "from": "Registrar <registrar@college.edu>",
+        "labels": [
+          "INBOX"
+        ],
+        "subject": "Spring registration opens Monday",
+        "date": "2026-11-26T15:00:00.000Z",
+        "body": "Registrar notice 1. Please read the details on the student portal."
+      },
+      {
+        "id": "fx-reg-2",
+        "from": "Registrar <registrar@college.edu>",
+        "labels": [
+          "INBOX"
+        ],
+        "subject": "Your final exam schedule",
+        "date": "2026-11-20T15:00:00.000Z",
+        "body": "Registrar notice 2. Please read the details on the student portal."
+      },
+      {
+        "id": "fx-reg-3",
+        "from": "Registrar <registrar@college.edu>",
+        "labels": [],
+        "subject": "Grade submission deadline",
+        "date": "2026-11-14T15:00:00.000Z",
+        "body": "Registrar notice 3. Please read the details on the student portal."
+      },
+      {
+        "id": "fx-reg-4",
+        "from": "Registrar <registrar@college.edu>",
+        "labels": [],
+        "subject": "Commencement tickets",
+        "date": "2026-11-08T15:00:00.000Z",
+        "body": "Registrar notice 4. Please read the details on the student portal."
+      },
+      {
+        "id": "fx-reg-5",
+        "from": "Registrar <registrar@college.edu>",
+        "labels": [],
+        "subject": "Holiday office hours",
+        "date": "2026-11-02T15:00:00.000Z",
+        "body": "Registrar notice 5. Please read the details on the student portal."
+      }
+    ],
+    "people": [
+      {
+        "name": "Maya Chen",
+        "email": "maya@example.edu",
+        "count": 12
+      },
+      {
+        "name": "Registrar",
+        "email": "registrar@college.edu",
+        "count": 3
+      },
+      {
+        "name": "Parth Nikumbh",
+        "email": "parth@example.edu",
+        "count": 4
+      },
+      {
+        "name": "Dana Wu",
+        "email": "dana@corp.com",
+        "count": 6
+      }
+    ],
+    "search": [
+      {
+        "q": "from:(registrar@college.edu)",
+        "threadIds": [
+          "fx-reg-1",
+          "fx-reg-2",
+          "fx-reg-3",
+          "fx-reg-4",
+          "fx-reg-5"
+        ]
+      }
+    ],
+    "intros": {
+      "fx-reg-1": "From the Registrar: spring registration opens Monday.",
+      "fx-reg-2": "From the Registrar: your final exam schedule is posted."
+    }
+  },
+  "turns": [
+    {
+      "request": {
+        "sessionId": "voice:fx-search-queue",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "event": "open",
+        "focus": {
+          "folder": "inbox",
+          "threadId": "fx-parth",
+          "queue": [
+            "fx-parth",
+            "fx-dana"
+          ],
+          "index": 0,
+          "queueSource": "folder"
+        },
+        "voice": {
+          "attention": "eyes-free",
+          "turnId": "fx-search-queue-open"
+        }
+      },
+      "events": [
+        {
+          "type": "focus",
+          "focus": {
+            "folder": "inbox",
+            "threadId": "fx-parth",
+            "queue": [
+              "fx-parth",
+              "fx-dana"
+            ],
+            "index": 0,
+            "queueSource": "voice",
+            "handled": []
+          }
+        },
+        {
+          "type": "item",
+          "header": {
+            "threadId": "fx-parth"
+          }
+        },
+        {
+          "type": "speak",
+          "kind": "intro",
+          "ref": {
+            "threadId": "fx-parth"
+          }
+        },
+        {
+          "type": "turn_metrics"
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    },
+    {
+      "request": {
+        "sessionId": "voice:fx-search-queue",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "text": "Find emails from the registrar.",
+        "voice": {
+          "attention": "eyes-free",
+          "turnId": "fx-search-queue-1",
+          "displayedThreadId": "fx-parth"
+        }
+      },
+      "script": [
+        {
+          "toolCalls": [
+            {
+              "id": "toolu_fx_search_queue",
+              "name": "search_mail",
+              "args": {
+                "person": "the registrar",
+                "intent": "find"
+              }
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "type": "tool_started",
+          "name": "search_mail",
+          "label": "Searching mail…",
+          "callId": "toolu_fx_search_queue",
+          "readOnly": true
+        },
+        {
+          "type": "tool_status",
+          "callId": "toolu_fx_search_queue",
+          "label": "Searching all mail for the registrar…"
+        },
+        {
+          "type": "results",
+          "results": {
+            "kind": "search",
+            "filterLine": "Registrar · all mail · 5",
+            "rows": [
+              {
+                "ref": "r1",
+                "threadId": "fx-reg-1",
+                "label": "Spring registration opens Monday"
+              },
+              {
+                "ref": "r2",
+                "threadId": "fx-reg-2",
+                "label": "Your final exam schedule"
+              },
+              {
+                "ref": "r3",
+                "threadId": "fx-reg-3",
+                "label": "Grade submission deadline"
+              },
+              {
+                "ref": "r4",
+                "threadId": "fx-reg-4",
+                "label": "Commencement tickets"
+              },
+              {
+                "ref": "r5",
+                "threadId": "fx-reg-5",
+                "label": "Holiday office hours"
+              }
+            ],
+            "total": 5,
+            "hasMore": false,
+            "confident": false,
+            "mode": "queue"
+          }
+        },
+        {
+          "type": "focus",
+          "focus": {
+            "subject": "email",
+            "threadId": "fx-reg-1",
+            "queue": [
+              "fx-reg-1",
+              "fx-reg-2",
+              "fx-reg-3",
+              "fx-reg-4",
+              "fx-reg-5"
+            ],
+            "index": 0,
+            "queueSource": "results",
+            "stack": [
+              {
+                "folder": "inbox",
+                "threadId": "fx-parth",
+                "queue": [
+                  "fx-parth",
+                  "fx-dana"
+                ],
+                "index": 0,
+                "queueSource": "voice",
+                "handled": []
+              },
+              {
+                "subject": "results",
+                "queue": [
+                  "fx-reg-1",
+                  "fx-reg-2",
+                  "fx-reg-3",
+                  "fx-reg-4",
+                  "fx-reg-5"
+                ],
+                "index": -1,
+                "queueSource": "results"
+              }
+            ]
+          }
+        },
+        {
+          "type": "navigate",
+          "target": {
+            "kind": "thread",
+            "threadId": "fx-reg-1"
+          }
+        },
+        {
+          "type": "item",
+          "header": {
+            "threadId": "fx-reg-1",
+            "position": {
+              "index": 1,
+              "total": 5
+            }
+          }
+        },
+        {
+          "type": "tool_finished",
+          "name": "search_mail",
+          "ok": true,
+          "callId": "toolu_fx_search_queue",
+          "trace": "Searched all mail: from Registrar → 5 results"
+        },
+        {
+          "type": "speak",
+          "kind": "canned",
+          "text": "Five from the registrar — best match first."
+        },
+        {
+          "type": "speak",
+          "kind": "intro",
+          "ref": {
+            "threadId": "fx-reg-1"
+          }
+        },
+        {
+          "type": "turn_metrics"
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    },
+    {
+      "request": {
+        "sessionId": "voice:fx-search-queue",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "text": "Next.",
+        "voice": {
+          "attention": "eyes-free",
+          "turnId": "fx-search-queue-2",
+          "displayedThreadId": "fx-reg-1"
+        }
+      },
+      "events": [
+        {
+          "type": "tool_started",
+          "name": "navigate",
+          "action": "next",
+          "threadId": "fx-reg-1"
+        },
+        {
+          "type": "focus",
+          "focus": {
+            "subject": "email",
+            "threadId": "fx-reg-2",
+            "queue": [
+              "fx-reg-1",
+              "fx-reg-2",
+              "fx-reg-3",
+              "fx-reg-4",
+              "fx-reg-5"
+            ],
+            "index": 1,
+            "queueSource": "results"
+          }
+        },
+        {
+          "type": "navigate",
+          "target": {
+            "kind": "thread",
+            "threadId": "fx-reg-2"
+          }
+        },
+        {
+          "type": "item",
+          "header": {
+            "threadId": "fx-reg-2",
+            "position": {
+              "index": 2,
+              "total": 5
+            }
+          }
+        },
+        {
+          "type": "tool_finished",
+          "name": "navigate",
+          "action": "next",
+          "ok": true
+        },
+        {
+          "type": "speak",
+          "kind": "intro",
+          "ref": {
+            "threadId": "fx-reg-2"
+          }
+        },
+        {
+          "type": "turn_metrics"
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    },
+    {
+      "request": {
+        "sessionId": "voice:fx-search-queue",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "text": "Back.",
+        "voice": {
+          "attention": "eyes-free",
+          "turnId": "fx-search-queue-3",
+          "displayedThreadId": "fx-reg-2"
+        }
+      },
+      "events": [
+        {
+          "type": "tool_started",
+          "name": "navigate",
+          "action": "back"
+        },
+        {
+          "type": "focus",
+          "focus": {
+            "subject": "results",
+            "queue": [
+              "fx-reg-1",
+              "fx-reg-2",
+              "fx-reg-3",
+              "fx-reg-4",
+              "fx-reg-5"
+            ],
+            "index": -1,
+            "queueSource": "results",
+            "stack": [
+              {
+                "folder": "inbox",
+                "threadId": "fx-parth",
+                "queue": [
+                  "fx-parth",
+                  "fx-dana"
+                ],
+                "index": 0,
+                "queueSource": "voice",
+                "handled": []
+              }
+            ]
+          }
+        },
+        {
+          "type": "tool_finished",
+          "name": "navigate",
+          "action": "back",
+          "ok": true
+        },
+        {
+          "type": "speak",
+          "kind": "canned",
+          "text": "Back to the five results — say next or narrow it."
+        },
+        {
+          "type": "turn_metrics"
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    }
+  ]
+}

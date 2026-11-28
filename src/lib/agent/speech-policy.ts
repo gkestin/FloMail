@@ -100,6 +100,12 @@ const DONE_VERB: Record<AckKind, string> = {
   move_to_inbox: 'Moved to inbox',
   snooze: 'Snoozed',
   unsnooze: 'Back in your inbox',
+  label: 'Filed',
+  unlabel: 'Label removed',
+  follow_up: 'Reminder set',
+  mark_read: 'Marked read',
+  mark_unread: 'Marked unread',
+  unsubscribe: 'Unsubscribing',
 };
 
 export interface ActionAckInput {
@@ -231,6 +237,18 @@ function undoneFull(input: UndoAckInput): string {
       return `Snoozed ${email} again.`;
     case 'batch':
       return `Undid the batch — ${numberWord(input.count ?? 0)} emails are back.`;
+    case 'label':
+      return `Took the label off ${email}.`;
+    case 'unlabel':
+      return `Put the label back on ${email}.`;
+    case 'follow_up':
+      return `Removed the reminder on ${email}.`;
+    case 'mark_read':
+      return `Marked ${email} unread again.`;
+    case 'mark_unread':
+      return `Marked ${email} read again.`;
+    case 'unsubscribe':
+      return `Stopped the unsubscribe — ${email} is back.`;
   }
 }
 

@@ -78,7 +78,7 @@ function leavesCurrentList(ctx: AgentContext, key: keyof typeof SIMPLE_ACTIONS):
   return false;
 }
 
-const INVERSE: Record<Exclude<UndoableActionKind, 'snooze' | 'unsnooze' | 'batch'>, (token: string, threadId: string) => Promise<void>> = {
+const INVERSE: Partial<Record<UndoableActionKind, (token: string, threadId: string) => Promise<void>>> = {
   archive: moveToInbox,
   move_to_inbox: archiveThread,
   star: unstarThread,

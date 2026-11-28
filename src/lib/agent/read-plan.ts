@@ -23,7 +23,8 @@ export const READ_PLAN_VERSION = 1 as const;
 export const MAX_SENTENCE_CHARS = 200;
 
 export interface ReadBlock {
-  kind: 'paragraph' | 'attachment';
+  /** 'heading' / 'list_item': pages (docs/VOICE-TOOLS.md §13.24); mail plans use paragraph and attachment. */
+  kind: 'paragraph' | 'attachment' | 'heading' | 'list_item';
   sentences: string[];
 }
 
@@ -42,7 +43,10 @@ export type ReadWhich = 'latest' | 'all' | 'message';
 
 export interface ReadPlan {
   version: typeof READ_PLAN_VERSION;
+  /** The email read — or, for a page, the page id `page:<ref>`. */
   threadId: string;
+  /** What is read (absent = 'email'). */
+  source?: 'email' | 'page';
   /** 'all' = the whole thread, oldest to newest; 'message' = one message by id. */
   which: ReadWhich;
   messages: ReadMessagePlan[];

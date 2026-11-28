@@ -1,0 +1,292 @@
+{
+  "$schema": "FloMail voice contract fixture v2 — tools layer (docs/VOICE-TOOLS.md §14). match \"partial\": types and order exact; given fields must match; others unchecked.",
+  "name": "tools-unsubscribe-cancel",
+  "milestone": "S5",
+  "match": "partial",
+  "description": "Brief: \"Unsubscribe from these.\" then \"Undo.\" within the 10 s: pending items come first (§14.1) — pending_cancelled, nothing was posted; the email was the one just left, so it comes back into focus (undone kind \"unsubscribe\", refocused true). No unsubscribe request is ever sent.",
+  "volatile": [
+    "undoUntil",
+    "undo.id",
+    "undo.expiresAt",
+    "undoId",
+    "summary",
+    "metrics",
+    "callId"
+  ],
+  "setup": {
+    "now": "2026-11-27T15:38:00.000Z",
+    "tz": "America/New_York",
+    "userEmail": "greg@example.com",
+    "toolset": "v2",
+    "threads": [
+      {
+        "id": "fx-klarna",
+        "from": "Klarna <news@klarna.com>",
+        "subject": "Use Klarna everywhere",
+        "labels": [
+          "INBOX"
+        ],
+        "date": "2026-11-27T13:00:00.000Z",
+        "headers": {
+          "List-Unsubscribe": "<https://klarna.example/unsub?u=1>, <mailto:unsub@klarna.example>",
+          "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"
+        },
+        "body": "Shop now and pay later at millions of stores. Split any purchase into four interest-free payments."
+      },
+      {
+        "id": "fx-maya",
+        "from": "Maya Chen <maya@example.edu>",
+        "subject": "December lab schedule + room change",
+        "labels": [
+          "INBOX"
+        ],
+        "date": "2026-11-27T12:00:00.000Z",
+        "body": "Hi all,\n\nThe Thursday section moves to SC 304 starting next week. Writeups for the final lab are due on December 12th.\n\nThanks,\nMaya"
+      }
+    ],
+    "http": {
+      "POST https://klarna.example/unsub?u=1": 200
+    },
+    "dns": {
+      "klarna.example": "93.184.216.34"
+    },
+    "search": [
+      {
+        "q": "in:inbox from:(news@klarna.com)",
+        "threadIds": [
+          "fx-klarna"
+        ]
+      }
+    ],
+    "intros": {
+      "fx-maya": "From Maya: the Thursday section moves to SC 304.",
+      "fx-klarna": "From Klarna: pay later everywhere."
+    }
+  },
+  "turns": [
+    {
+      "request": {
+        "sessionId": "voice:fx-unsub-cancel",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "event": "open",
+        "focus": {
+          "folder": "inbox",
+          "threadId": "fx-klarna",
+          "queue": [
+            "fx-klarna",
+            "fx-maya"
+          ],
+          "index": 0,
+          "queueSource": "folder"
+        },
+        "voice": {
+          "attention": "screen",
+          "turnId": "fx-unsub-cancel-open"
+        }
+      },
+      "events": [
+        {
+          "type": "focus",
+          "focus": {
+            "folder": "inbox",
+            "threadId": "fx-klarna",
+            "queue": [
+              "fx-klarna",
+              "fx-maya"
+            ],
+            "index": 0,
+            "queueSource": "voice",
+            "handled": []
+          }
+        },
+        {
+          "type": "item",
+          "header": {
+            "threadId": "fx-klarna"
+          }
+        },
+        {
+          "type": "speak",
+          "kind": "intro",
+          "ref": {
+            "threadId": "fx-klarna"
+          }
+        },
+        {
+          "type": "turn_metrics"
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    },
+    {
+      "request": {
+        "sessionId": "voice:fx-unsub-cancel",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "text": "Unsubscribe from these.",
+        "voice": {
+          "attention": "screen",
+          "turnId": "fx-unsub-cancel-1",
+          "displayedThreadId": "fx-klarna"
+        }
+      },
+      "script": [
+        {
+          "toolCalls": [
+            {
+              "id": "toolu_fx_unsub_cancel_unsub",
+              "name": "unsubscribe",
+              "args": {}
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "type": "tool_started",
+          "name": "unsubscribe",
+          "threadId": "fx-klarna",
+          "callId": "toolu_fx_unsub_cancel_unsub"
+        },
+        {
+          "type": "pending_action",
+          "pending": {
+            "kind": "unsubscribe",
+            "threadId": "fx-klarna",
+            "label": "Unsubscribing from Klarna"
+          }
+        },
+        {
+          "type": "speak",
+          "kind": "ack",
+          "text": "",
+          "earcon": "done",
+          "ref": {
+            "threadId": "fx-klarna"
+          }
+        },
+        {
+          "type": "focus",
+          "focus": {
+            "threadId": "fx-maya",
+            "queue": [
+              "fx-klarna",
+              "fx-maya"
+            ],
+            "handled": [
+              "fx-klarna"
+            ],
+            "queueSource": "voice"
+          }
+        },
+        {
+          "type": "navigate",
+          "target": {
+            "kind": "thread",
+            "threadId": "fx-maya"
+          }
+        },
+        {
+          "type": "item",
+          "header": {
+            "threadId": "fx-maya"
+          }
+        },
+        {
+          "type": "tool_finished",
+          "name": "unsubscribe",
+          "ok": true,
+          "threadId": "fx-klarna"
+        },
+        {
+          "type": "speak",
+          "kind": "intro",
+          "ref": {
+            "threadId": "fx-maya"
+          }
+        },
+        {
+          "type": "turn_metrics"
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    },
+    {
+      "request": {
+        "sessionId": "voice:fx-unsub-cancel",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "text": "Undo.",
+        "voice": {
+          "attention": "screen",
+          "turnId": "fx-unsub-cancel-2",
+          "displayedThreadId": "fx-maya"
+        }
+      },
+      "events": [
+        {
+          "type": "tool_started",
+          "name": "undo"
+        },
+        {
+          "type": "pending_cancelled",
+          "kind": "unsubscribe"
+        },
+        {
+          "type": "undone",
+          "kind": "unsubscribe",
+          "threadIds": [
+            "fx-klarna"
+          ],
+          "refocused": true
+        },
+        {
+          "type": "speak",
+          "kind": "ack",
+          "text": "Undone.",
+          "earcon": "undo",
+          "ref": {
+            "threadId": "fx-klarna"
+          }
+        },
+        {
+          "type": "focus",
+          "focus": {
+            "threadId": "fx-klarna",
+            "handled": []
+          }
+        },
+        {
+          "type": "navigate",
+          "target": {
+            "kind": "thread",
+            "threadId": "fx-klarna"
+          }
+        },
+        {
+          "type": "item",
+          "header": {
+            "threadId": "fx-klarna",
+            "inInbox": true
+          }
+        },
+        {
+          "type": "tool_finished",
+          "name": "undo",
+          "ok": true
+        },
+        {
+          "type": "turn_metrics"
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    }
+  ]
+}

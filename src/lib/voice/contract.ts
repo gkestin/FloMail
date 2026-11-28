@@ -185,21 +185,35 @@ export type VoiceTurnEvent = 'open' | 'focus_changed' | 'card_action';
 /** A tap or key on a card, run as a `card_action` event turn (docs/VOICE-UX.md §16.6a). */
 export interface CardAction {
   kind: CardActionKind;
-  /** The card's email. Acted on even when it is no longer the focus (the speech then names it). */
-  threadId: string;
+  /**
+   * The card's email. Acted on even when it is no longer the focus (the speech then names it).
+   * Absent only for kinds that are not about one email: results_more, close_results,
+   * accept_offer, back, open_result (which names `resultsId` + `ref`), and undo of a
+   * pending item (`undoId` = the pending id).
+   */
+  threadId?: string;
+  /** open_result: the row ('r2') or web source ('w2'); accept_offer: the offer id. */
+  ref?: string;
+  /** open_result / results_more / close_results: the results set (`MailResults.id`). */
+  resultsId?: string;
   /** kind 'snooze': the preset (lib/snooze-options.ts); 'custom' needs `customDate`. */
   option?: SnoozeOptionId;
   /** ISO 8601 with offset, for option 'custom'. */
   customDate?: string;
-  /** kind 'undo': the undo-stack entry (from `action.undo.id`); absent = the latest. */
+  /** kind 'undo': the undo-stack entry (from `action.undo.id`) or a pending item (`pending_action.pending.id`); absent = the newest (pending items first). */
   undoId?: string;
   /** A re-send of a failed card action (automatic after 3 s, or the Retry button). */
   retry?: boolean;
 }
 
-/** The client reader's place, sent as `voice.reading` with every turn while a read of that email has a place. */
+/** The client reader's place, sent as `voice.reading` with every turn while a read of that email (or page) has a place. */
 export interface ReadingReport {
+  /** The plan's threadId (for a page: `page:<ref>`). */
   threadId: string;
+  /** What is being read (absent = 'email'). */
+  source?: 'email' | 'page';
+  /** source 'page': the web source ref the page was opened from ('w2'). */
+  pageRef?: string;
   /** The plan's selection and, for 'latest' / 'message', the message read (so "go on" continues the same text). */
   which?: 'latest' | 'all' | 'message';
   messageId?: string;

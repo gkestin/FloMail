@@ -1,0 +1,214 @@
+{
+  "$schema": "FloMail voice contract fixture v2 — tools layer (docs/VOICE-TOOLS.md §14). match \"partial\": types and order exact; given fields must match; others unchecked.",
+  "name": "tools-cancelled-read-only",
+  "milestone": "S2",
+  "match": "partial",
+  "description": "Brief: a search is running when the turn is aborted (an admitted, addressed new turn — here the request's signal, raised while Gmail is listing messages). tool_started carried readOnly: the client did not wait for it; after the abort the server sends NO tool_finished, says nothing, and leaves the session unchanged (no results, no lastList). The turn still ends turn_metrics → turn_done.",
+  "volatile": [
+    "undoUntil",
+    "undo.id",
+    "undo.expiresAt",
+    "undoId",
+    "summary",
+    "metrics",
+    "callId"
+  ],
+  "setup": {
+    "now": "2026-11-27T15:38:00.000Z",
+    "tz": "America/New_York",
+    "userEmail": "greg@example.com",
+    "toolset": "v2",
+    "threads": [
+      {
+        "id": "fx-parth",
+        "from": "Parth Nikumbh <parth@example.edu>",
+        "subject": "Thanks for the class",
+        "labels": [
+          "INBOX",
+          "UNREAD"
+        ],
+        "date": "2026-11-26T22:00:00.000Z",
+        "body": "Hi Greg,\n\nThanks for a great class today. Could we talk about my final project during office hours on Thursday?\n\nBest,\nParth"
+      },
+      {
+        "id": "fx-dana",
+        "from": "Dana Wu <dana@corp.com>",
+        "subject": "Quarterly numbers",
+        "labels": [
+          "INBOX",
+          "UNREAD"
+        ],
+        "date": "2026-11-27T14:30:00.000Z",
+        "body": "Hello Greg,\n\nThe quarterly numbers are in and revenue is up three percent. Can you look at the summary before Monday?\n\nDana"
+      },
+      {
+        "id": "fx-maya-lab",
+        "from": "Maya Chen <maya@example.edu>",
+        "subject": "December lab schedule + room change",
+        "labels": [
+          "INBOX"
+        ],
+        "date": "2026-11-24T14:00:00.000Z",
+        "body": "Hi all,\n\nThe Thursday section moves to SC 304 starting next week. Writeups for the final lab are due on December 12th.\n\nThanks,\nMaya"
+      },
+      {
+        "id": "fx-maya-rubric",
+        "from": "Maya Chen <maya@example.edu>",
+        "subject": "Re: Lab report rubric",
+        "labels": [],
+        "date": "2026-11-03T15:00:00.000Z",
+        "body": "Here is the rubric for the lab reports. Ten points for the analysis section.\n\nMaya"
+      },
+      {
+        "id": "fx-maya-safety",
+        "from": "Maya Chen <maya@example.edu>",
+        "subject": "[Physics 101] Lab safety training",
+        "labels": [],
+        "date": "2026-09-15T15:00:00.000Z",
+        "body": "Everyone must finish the lab safety training before the first lab.\n\nMaya"
+      }
+    ],
+    "people": [
+      {
+        "name": "Maya Chen",
+        "email": "maya@example.edu",
+        "count": 12
+      },
+      {
+        "name": "Registrar",
+        "email": "registrar@college.edu",
+        "count": 3
+      },
+      {
+        "name": "Parth Nikumbh",
+        "email": "parth@example.edu",
+        "count": 4
+      },
+      {
+        "name": "Dana Wu",
+        "email": "dana@corp.com",
+        "count": 6
+      }
+    ],
+    "search": [
+      {
+        "q": "from:(maya@example.edu) lab",
+        "threadIds": [
+          "fx-maya-lab",
+          "fx-maya-rubric",
+          "fx-maya-safety"
+        ]
+      }
+    ],
+    "intros": {
+      "fx-maya-rubric": "From Maya: the rubric gives ten points for the analysis section.",
+      "fx-parth": "From Parth: he wants to talk about his final project on Thursday."
+    },
+    "abortOn": "messages.list"
+  },
+  "turns": [
+    {
+      "request": {
+        "sessionId": "voice:fx-cancel",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "event": "open",
+        "focus": {
+          "folder": "inbox",
+          "threadId": "fx-parth",
+          "queue": [
+            "fx-parth",
+            "fx-dana"
+          ],
+          "index": 0,
+          "queueSource": "folder"
+        },
+        "voice": {
+          "attention": "screen",
+          "turnId": "fx-cancel-open"
+        }
+      },
+      "events": [
+        {
+          "type": "focus",
+          "focus": {
+            "folder": "inbox",
+            "threadId": "fx-parth",
+            "queue": [
+              "fx-parth",
+              "fx-dana"
+            ],
+            "index": 0,
+            "queueSource": "voice",
+            "handled": []
+          }
+        },
+        {
+          "type": "item",
+          "header": {
+            "threadId": "fx-parth"
+          }
+        },
+        {
+          "type": "speak",
+          "kind": "intro",
+          "ref": {
+            "threadId": "fx-parth"
+          }
+        },
+        {
+          "type": "turn_metrics"
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    },
+    {
+      "request": {
+        "sessionId": "voice:fx-cancel",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "text": "Find the email from Maya about the lab.",
+        "voice": {
+          "attention": "screen",
+          "displayedThreadId": "fx-parth"
+        }
+      },
+      "script": [
+        {
+          "toolCalls": [
+            {
+              "id": "toolu_fx_cancel",
+              "name": "search_mail",
+              "args": {
+                "person": "Maya",
+                "about": "the lab",
+                "intent": "find"
+              }
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "type": "tool_started",
+          "name": "search_mail",
+          "callId": "toolu_fx_cancel",
+          "readOnly": true
+        },
+        {
+          "type": "tool_status",
+          "callId": "toolu_fx_cancel",
+          "label": "Searching all mail for Maya · lab…"
+        },
+        {
+          "type": "turn_metrics"
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    }
+  ]
+}

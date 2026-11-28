@@ -40,14 +40,36 @@ export interface SessionFocus {
    * 'voice' = the voice session's own queue (docs/VOICE-UX.md §16.6c): taken
    * from the client's list once, on the `open` event, then owned by the server.
    */
-  queueSource: 'folder' | 'priority' | 'voice';
+  queueSource: 'folder' | 'priority' | 'voice' | 'results';
   /**
    * Voice queue only: ids in `queue` that were handled this session (archived,
    * snoozed). They stay in `queue` — flagged, not removed — so "previous" and
    * "undo" can find them; "next" skips them. "N to go" = unhandled entries after `index`.
    */
   handled?: string[];
+  /**
+   * What fills the card area (docs/VOICE-TOOLS.md §3.5, §4.3, §14.2). Absent = derived:
+   * 'email' with a threadId, else 'inbox'. 'results' = a results card (`resultsId`);
+   * 'page' = a page card opened from a web result. Server-owned: client focus
+   * patches cannot set it (§14.16).
+   */
+  subject?: 'inbox' | 'email' | 'results' | 'page';
+  /**
+   * The results set this focus belongs to: the results card itself (subject
+   * 'results'), or a result opened from it (queueSource 'results' — the queue is
+   * that set's thread ids and the stepper reads "2 of 3 results").
+   */
+  resultsId?: string;
+  /**
+   * The levels "back" returns to, oldest first, at most FOCUS_STACK_MAX
+   * (email → results → result → page). "Back" pops the last one; with an empty
+   * stack "back" is the previous email. Server-owned (§14.16).
+   */
+  stack?: Array<Omit<SessionFocus, 'stack'>>;
 }
+
+/** Levels kept on SessionFocus.stack (docs/VOICE-TOOLS.md §14.2). */
+export const FOCUS_STACK_MAX = 4;
 
 export interface PendingSend {
   draftId: string; // Gmail draft id
@@ -63,6 +85,12 @@ export interface PendingSend {
   /** Failed commit attempts so far; the sweeper retries up to a cap before giving up. */
   attempts?: number;
   lastError?: string;
+  /**
+   * "Remind me if no reply" said while the send is pending (docs/VOICE-TOOLS.md §13.18, §14.10):
+   * the pending row reads "Sending to Parth · reminder Mon · Undo". The committer writes the
+   * follow-up after the send succeeds; cancelling the send cancels it; "undo" removes it first.
+   */
+  followUp?: { dueAt: number; label: string; tz?: string };
 }
 
 export type UndoableActionKind =
@@ -72,7 +100,13 @@ export type UndoableActionKind =
   | 'unstar'
   | 'snooze'
   | 'unsnooze'
-  | 'batch';
+  | 'batch'
+  | 'label'
+  | 'unlabel'
+  | 'follow_up'
+  | 'mark_read'
+  | 'mark_unread'
+  | 'unsubscribe';
 
 export interface LastAction {
   kind: UndoableActionKind;
@@ -179,7 +213,19 @@ export interface SessionSegment {
  * not older than a minute (loop.ts standingOffer).
  */
 export interface LastOffer {
-  kind: 'send' | 'read';
+  /**
+   * 'send' / 'read': the app's literal questions. 'action': an offer recorded by
+   * CODE when it was made (docs/VOICE-TOOLS.md §13.4) — "Also archive the other
+   * 6 from Klarna?" — which a bare "yes" (or the offer's button) runs as `action`.
+   * Never inferred from the model's prose.
+   */
+  kind: 'send' | 'read' | 'action';
+  /** kind 'action': what "yes" runs (exactly what the `offer` event's button sends). */
+  action?: CardAction;
+  /** kind 'action': the `offer` event's id (an `accept_offer` card action names it). */
+  id?: string;
+  /** kind 'action': the offer's words ("Archive the other 6 from Klarna"). */
+  label?: string;
   threadId?: string;
   /** Signature of the draft the question was about (memory.ts draftSignature). */
   draftSig?: string;
@@ -303,7 +349,28 @@ export type UIEvent =
    * (the focus thread when the tool call / model step started); `null` = inbox level;
    * absent = unknown (legacy) — the client attaches it to the current card.
    */
-  | { type: 'tool_started'; name: string; label: string; threadId?: string | null }
+  /**
+   * A tool run began (docs/VOICE-TOOLS.md T1, §13.16, §14.11). Emitted as soon as the
+   * model STARTS writing the call (content_block_start), before its arguments are
+   * complete — `label` is then the tool's generic label; a `tool_status` may refine it.
+   * `callId` matches every later event of this run (tool_status / tool_finished).
+   */
+  | {
+      type: 'tool_started';
+      name: string;
+      label: string;
+      threadId?: string | null;
+      /** The tool_use id (reflex and card actions get a generated one). Always set by this server. */
+      callId?: string;
+      /** The tool's `action` argument when it has one (mail_act archive, navigate open …). */
+      action?: string;
+      /** Full mode: the status as a spoken line ("One sec — searching the web."); the client speaks it at 3 s if nothing is playing (§13.15). */
+      spokenLabel?: string;
+      /** Changes nothing: the client need not wait for it, and a new turn cancels it (§14.11). */
+      readOnly?: boolean;
+    }
+  /** Optional refinement of a running tool's label from its streamed arguments (§14.12). */
+  | { type: 'tool_status'; callId: string; label: string }
   | {
       type: 'tool_finished';
       name: string;
@@ -317,8 +384,17 @@ export type UIEvent =
        * (with `retry: true`) once automatically after 3 s and on a Retry tap.
        */
       retry?: CardAction;
+      callId?: string;
+      action?: string;
+      /** A failure in words: what was not done ("archive Parth's email"); the client's "Couldn't …" line. */
+      what?: string;
+      /** T8: the run in human words for the Done list / Transcript ("Searched all mail: from Maya Chen, about “lab” → 3 results"). */
+      trace?: string;
+      /** The call was started (tool_started went out) but never ran: an earlier call of the step ended the turn or moved the focus. */
+      skipped?: true;
     }
-  | { type: 'assistant_text'; text: string; final: boolean; threadId?: string | null } // streamed spoken/written reply
+  /** `webId`: the answer is about that `web_results` set (the client shows it in the answer sheet with its sources). */
+  | { type: 'assistant_text'; text: string; final: boolean; threadId?: string | null; webId?: string } // streamed spoken/written reply
   | { type: 'draft'; draft: EmailDraft } // show/update the draft card
   | { type: 'draft_cleared'; reason: 'discarded' | 'sent' | 'replaced' | 'deleted' }
   | { type: 'send_pending'; pending: PendingSend }
@@ -398,6 +474,35 @@ export type UIEvent =
    * a `speak` event, and read audio is never the agent's interrupted reply.
    */
   | { type: 'reading'; plan: ReadPlan; startAt: ReadPlace; reason: 'tool' | 'resume' }
+  /** Mail search results / a catch-up (docs/VOICE-TOOLS.md §3.5, §14.8): the results card, or a queue walked one email at a time. */
+  | { type: 'results'; results: MailResults }
+  /** The results card `id` closed ("✕ Close search", back past it, a new search replaced it). */
+  | { type: 'results_closed'; id: string }
+  /**
+   * A web search (§4.3, §13.24, §14.14): `results` = the top 2–3 sources by rank (the
+   * sources row). `aboutThreadId` = the email the question was about (a note in its
+   * card), null = unrelated (the answer sheet). The answer follows as assistant_text with `webId: id`.
+   */
+  | { type: 'web_results'; id: string; query: string; aboutThreadId: string | null; results: WebSource[] }
+  /** A web page opened from a source (focus subject 'page'): read it with the reader (`reading` with plan.source 'page'). */
+  | { type: 'page'; page: PageView }
+  /**
+   * The offer primary (§13.4, §14.9): "Also archive 6 from Klarna". A tap sends
+   * `cardAction` exactly as given; a bare "yes" next turn runs the same thing.
+   * `null` withdraws the standing offer.
+   */
+  | { type: 'offer'; offer: { id: string; label: string; cardAction: CardAction } | null }
+  /**
+   * A delayed action shown pinned in the outcome slot like a pending send (§13.2, §14.9):
+   * "Unsubscribing from Klarna · Undo" (+ "Also archive 6"). Undo = card_action
+   * {kind:'undo', undoId: pending.id} (or voice "undo": pending items first, §14.1).
+   * The send_* events stay as they are for sends.
+   */
+  | { type: 'pending_action'; pending: PendingActionView }
+  /** It went through (silently: no speech, §14.9). */
+  | { type: 'pending_committed'; id: string; kind: PendingActionKind }
+  /** It was stopped (undo) — nothing happened. */
+  | { type: 'pending_cancelled'; id: string; kind: PendingActionKind }
   /** Server timings of this turn (Settings → Agent activity; the client adds its own). */
   | { type: 'turn_metrics'; metrics: ServerTurnMetrics }
   | { type: 'turn_done' };
@@ -453,6 +558,117 @@ export interface ItemHeader {
   imageCount?: number;
 }
 
+// ---------------------------------------------------------------------------
+// Tools layer (docs/VOICE-TOOLS.md §14 "Final contract")
+// ---------------------------------------------------------------------------
+
+/** `search_mail`'s input (structured: the model never writes Gmail syntax, §3.1). */
+export interface MailQuery {
+  /** A name or address as the user said it ("Maya", "the dean"); resolved by the server. */
+  person?: string;
+  direction?: 'from' | 'to' | 'any';
+  /** Topic words ("the lab", "rubric"). */
+  about?: string;
+  /** A spoken span ("last month", "since Monday") or explicit dates (YYYY-MM-DD, the user's time zone). */
+  when?: { phrase: string } | { after?: string; before?: string };
+  where?: 'inbox' | 'all' | 'sent' | 'archive' | 'spam_trash' | `label:${string}`;
+  has?: Array<'attachment' | 'pdf' | 'link'>;
+  unread?: boolean;
+  starred?: boolean;
+  /** Only when the user dictates Gmail operators. */
+  raw_query?: string;
+  /** 'find' ends the turn with the code-written line; 'answer' lets the model answer over the rows (§13.12). */
+  intent?: 'find' | 'answer';
+}
+
+/** Where a result lives; 'this' = it is the email on screen (§9.8). */
+export type ResultBadge = 'inbox' | 'archived' | 'sent' | 'spam' | 'trash' | 'this';
+
+export interface ResultRow {
+  /** Short handle the model and the user use: 'r1', 'r2' … */
+  ref: string;
+  threadId: string;
+  /** The matching message (what the row shows). */
+  messageId: string;
+  from: { name?: string; email: string };
+  /** Epoch ms of the matching message. */
+  date: number;
+  subject: string;
+  /** Code-written short label from the subject (Re:/Fwd:/[tags] stripped, ~5 words) — Full mode speaks it (§14.6). */
+  label: string;
+  snippet: string;
+  messageCount: number;
+  unread: boolean;
+  hasAttachments: boolean;
+  badges: ResultBadge[];
+}
+
+export interface MailResults {
+  id: string;
+  /** 'catch_up' = "what's new since …" (§14.8): same card, `since` set, needs-you first. */
+  kind: 'search' | 'catch_up';
+  /** kind 'catch_up': epoch ms of the start of the span. */
+  since?: number;
+  /** Human filter line: "Maya Chen · “lab” · all mail · 3". */
+  filterLine: string;
+  query: MailQuery;
+  /** ≤ 8 rows on screen (≤ 20 refs kept for a queue). */
+  rows: ResultRow[];
+  /** Gmail's estimate of all matches ("About 40"). */
+  total: number;
+  hasMore: boolean;
+  /** The top row is a clear winner (it was opened; the card's primary is Open). */
+  confident: boolean;
+  /** The one relaxation applied to find these, in words ("dropped “last month”"). */
+  relaxed?: string;
+  /** 'card' = the results card is shown; 'queue' = the rows are walked one email at a time (Full, ≥ 4 hits; catch-up). */
+  mode: 'card' | 'queue';
+  /** Epoch ms. */
+  at: number;
+}
+
+export interface WebSource {
+  /** 'w1', 'w2' … ("open the second one"). */
+  ref: string;
+  title: string;
+  /** Display host ("nws.gov"). */
+  host: string;
+  url: string;
+  /** Published / updated, ISO date when the provider gives one. */
+  date?: string;
+}
+
+export interface PageView {
+  /** The web source it was opened from ('w2'). */
+  ref: string;
+  url: string;
+  host: string;
+  title: string;
+  date?: string;
+  /** Reading time at normal speed. */
+  minutes: number;
+  /** The reader text (plan.source 'page'; plan.threadId is the page id `page:<ref>`). */
+  plan: ReadPlan;
+  /** The page could not be read (paywall, empty extract): the card shows the search snippet instead. */
+  extractFailed?: boolean;
+}
+
+export type PendingActionKind = 'unsubscribe';
+
+/** A delayed action as the outcome slot shows it. */
+export interface PendingActionView {
+  id: string;
+  kind: PendingActionKind;
+  /** The email it came from. */
+  threadId: string;
+  /** "Unsubscribing from Klarna". */
+  label: string;
+  /** Epoch ms when it commits (the client commits then; a cron job is the backstop). */
+  commitAt: number;
+  /** "Also archive 6": the other inbox emails from that sender (the offer made at command time). */
+  alsoArchive?: number;
+}
+
 /**
  * Standing preferences about how the voice agent talks (users/{uid}/settings/voiceStyle).
  * Written by the `set_voice_preference` tool or the settings UI; read by the code that
@@ -485,7 +701,33 @@ export const DEFAULT_VOICE_STYLE: VoiceStyle = { confirmations: 'auto', intros: 
  * user's own decision: the send gate is open). undo_send keeps its fast path
  * (/api/agent/action).
  */
-export type CardActionKind = 'archive' | 'snooze' | 'star' | 'unstar' | 'move_to_inbox' | 'skip' | 'previous' | 'read' | 'read_draft' | 'undo' | 'send' | 'discard_draft';
+export type CardActionKind =
+  | 'archive'
+  | 'snooze'
+  | 'star'
+  | 'unstar'
+  | 'move_to_inbox'
+  | 'skip'
+  | 'previous'
+  | 'read'
+  | 'read_draft'
+  | 'undo'
+  | 'send'
+  | 'discard_draft'
+  /** A results row (`resultsId` + `ref`), or a web source (`ref` 'w2': opens the page). */
+  | 'open_result'
+  /** "More" on the results card (`resultsId`). */
+  | 'results_more'
+  /** "✕ Close search" (`resultsId`): back to where the user was. */
+  | 'close_results'
+  /** The card's Unsubscribe (a tap passes the word gate: it is the user's own decision). */
+  | 'unsubscribe'
+  /** "Remind me if no reply" (`option` / `customDate` = when). */
+  | 'follow_up'
+  /** The offer primary when it has no card action of its own (`ref` = the offer id). */
+  | 'accept_offer'
+  /** Up one level (the focus stack), else the previous email. */
+  | 'back';
 
 export interface SpeakRef {
   threadId?: string;

@@ -1,0 +1,397 @@
+{
+  "$schema": "FloMail voice contract fixture v2 — tools layer (docs/VOICE-TOOLS.md §14). match \"partial\": types and order exact; given fields must match; others unchecked.",
+  "name": "tools-web-page",
+  "milestone": "S7",
+  "match": "partial",
+  "description": "Brief: \"What's the weather in Boston tomorrow?\" → web (Tavily fast, include_answer off): web_results with the top three sources (aboutThreadId null: the answer sheet), the model's answer as assistant_text with webId = web_results.id. \"Open the second one.\" (the most recent list is the web list) → the page from the Tavily extract parsed into heading / paragraph / list_item blocks (page event, focus subject \"page\"). \"Read it.\" → read_aloud page: a reading plan with source \"page\".",
+  "volatile": [
+    "undoUntil",
+    "undo.id",
+    "undo.expiresAt",
+    "undoId",
+    "summary",
+    "metrics",
+    "callId"
+  ],
+  "setup": {
+    "now": "2026-11-27T15:38:00.000Z",
+    "tz": "America/New_York",
+    "userEmail": "greg@example.com",
+    "toolset": "v2",
+    "threads": [
+      {
+        "id": "fx-parth",
+        "from": "Parth Nikumbh <parth@example.edu>",
+        "subject": "Thanks for the class",
+        "labels": [
+          "INBOX",
+          "UNREAD"
+        ],
+        "date": "2026-11-26T22:00:00.000Z",
+        "body": "Hi Greg,\n\nThanks for a great class today. Could we talk about my final project during office hours on Thursday?\n\nBest,\nParth"
+      },
+      {
+        "id": "fx-dana",
+        "from": "Dana Wu <dana@corp.com>",
+        "subject": "Quarterly numbers",
+        "labels": [
+          "INBOX",
+          "UNREAD"
+        ],
+        "date": "2026-11-27T14:30:00.000Z",
+        "body": "Hello Greg,\n\nThe quarterly numbers are in and revenue is up three percent. Can you look at the summary before Monday?\n\nDana"
+      }
+    ],
+    "web": {
+      "Boston weather tomorrow": [
+        {
+          "title": "Boston, MA Forecast",
+          "url": "https://forecast.weather.gov/boston",
+          "content": "Tomorrow: Rain likely, mainly before 3pm. High near 41. Breezy.",
+          "published_date": "2026-11-27"
+        },
+        {
+          "title": "Boston, MA 10-Day Weather Forecast",
+          "url": "https://weather.com/weather/tenday/boston",
+          "content": "Wed 41°/33° rain. Thu 45°/35° partly cloudy.",
+          "published_date": "2026-11-27"
+        },
+        {
+          "title": "Boston Weather - AccuWeather",
+          "url": "https://www.accuweather.com/en/us/boston/02108/weather-forecast",
+          "content": "Rain tomorrow, clearing by evening."
+        },
+        {
+          "title": "Boston weather | WCVB",
+          "url": "https://www.wcvb.com/weather",
+          "content": "Soaking rain for the morning commute."
+        },
+        {
+          "title": "Weather Underground Boston",
+          "url": "https://www.wunderground.com/boston",
+          "content": "Hourly forecast for Boston."
+        }
+      ]
+    },
+    "pages": {
+      "https://weather.com/weather/tenday/boston": {
+        "raw_content": "# Boston, MA 10-Day Weather Forecast\n\nTomorrow brings rain through the afternoon, with a high of 41 degrees.\n\n## Next days\n\n- Thursday: partly cloudy, 45 degrees.\n- Friday: sunny, 47 degrees.\n\nForecast updated this morning."
+      }
+    },
+    "intros": {
+      "fx-parth": "From Parth: he wants to talk about his final project on Thursday."
+    }
+  },
+  "turns": [
+    {
+      "request": {
+        "sessionId": "voice:fx-web",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "event": "open",
+        "focus": {
+          "folder": "inbox",
+          "threadId": "fx-parth",
+          "queue": [
+            "fx-parth",
+            "fx-dana"
+          ],
+          "index": 0,
+          "queueSource": "folder"
+        },
+        "voice": {
+          "attention": "screen",
+          "turnId": "fx-web-open"
+        }
+      },
+      "events": [
+        {
+          "type": "focus",
+          "focus": {
+            "folder": "inbox",
+            "threadId": "fx-parth",
+            "queue": [
+              "fx-parth",
+              "fx-dana"
+            ],
+            "index": 0,
+            "queueSource": "voice",
+            "handled": []
+          }
+        },
+        {
+          "type": "item",
+          "header": {
+            "threadId": "fx-parth"
+          }
+        },
+        {
+          "type": "speak",
+          "kind": "intro",
+          "ref": {
+            "threadId": "fx-parth"
+          }
+        },
+        {
+          "type": "turn_metrics"
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    },
+    {
+      "request": {
+        "sessionId": "voice:fx-web",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "text": "What's the weather in Boston tomorrow?",
+        "voice": {
+          "attention": "screen",
+          "turnId": "fx-web-1",
+          "displayedThreadId": "fx-parth"
+        }
+      },
+      "script": [
+        {
+          "toolCalls": [
+            {
+              "id": "toolu_fx_web",
+              "name": "web",
+              "args": {
+                "query": "Boston weather tomorrow"
+              }
+            }
+          ]
+        },
+        {
+          "text": "Tomorrow in Boston: rain until mid-afternoon and a high near 41."
+        }
+      ],
+      "events": [
+        {
+          "type": "tool_started",
+          "name": "web",
+          "label": "Searching the web…",
+          "callId": "toolu_fx_web",
+          "readOnly": true,
+          "spokenLabel": "One sec — searching the web."
+        },
+        {
+          "type": "tool_status",
+          "callId": "toolu_fx_web",
+          "label": "Searching the web for “Boston weather tomorrow”…"
+        },
+        {
+          "type": "web_results",
+          "query": "Boston weather tomorrow",
+          "aboutThreadId": null,
+          "results": [
+            {
+              "ref": "w1",
+              "host": "forecast.weather.gov",
+              "url": "https://forecast.weather.gov/boston",
+              "title": "Boston, MA Forecast",
+              "date": "2026-11-27"
+            },
+            {
+              "ref": "w2",
+              "host": "weather.com",
+              "url": "https://weather.com/weather/tenday/boston",
+              "title": "Boston, MA 10-Day Weather Forecast",
+              "date": "2026-11-27"
+            },
+            {
+              "ref": "w3",
+              "host": "accuweather.com",
+              "url": "https://www.accuweather.com/en/us/boston/02108/weather-forecast",
+              "title": "Boston Weather - AccuWeather"
+            }
+          ]
+        },
+        {
+          "type": "tool_finished",
+          "name": "web",
+          "ok": true,
+          "callId": "toolu_fx_web",
+          "trace": "Searched the web: “Boston weather tomorrow” → 5 results"
+        },
+        {
+          "type": "assistant_text",
+          "final": false,
+          "text": "Tomorrow in Boston: rain until mid-afternoon and a high near 41."
+        },
+        {
+          "type": "assistant_text",
+          "final": true,
+          "text": "Tomorrow in Boston: rain until mid-afternoon and a high near 41."
+        },
+        {
+          "type": "turn_metrics"
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    },
+    {
+      "request": {
+        "sessionId": "voice:fx-web",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "text": "Open the second one.",
+        "voice": {
+          "attention": "screen",
+          "turnId": "fx-web-2",
+          "displayedThreadId": "fx-parth"
+        }
+      },
+      "events": [
+        {
+          "type": "tool_started",
+          "name": "navigate",
+          "action": "open"
+        },
+        {
+          "type": "page",
+          "page": {
+            "ref": "w2",
+            "url": "https://weather.com/weather/tenday/boston",
+            "host": "weather.com",
+            "title": "Boston, MA 10-Day Weather Forecast",
+            "minutes": 1,
+            "plan": {
+              "source": "page",
+              "threadId": "page:w2",
+              "which": "all"
+            }
+          }
+        },
+        {
+          "type": "focus",
+          "focus": {
+            "subject": "page",
+            "stack": [
+              {
+                "folder": "inbox",
+                "threadId": "fx-parth",
+                "queue": [
+                  "fx-parth",
+                  "fx-dana"
+                ],
+                "index": 0,
+                "queueSource": "voice",
+                "handled": []
+              }
+            ]
+          }
+        },
+        {
+          "type": "tool_finished",
+          "name": "navigate",
+          "action": "open",
+          "ok": true
+        },
+        {
+          "type": "speak",
+          "kind": "canned",
+          "text": "Opened weather.com."
+        },
+        {
+          "type": "turn_metrics"
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    },
+    {
+      "request": {
+        "sessionId": "voice:fx-web",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "text": "Read it.",
+        "voice": {
+          "attention": "screen",
+          "turnId": "fx-web-3"
+        }
+      },
+      "events": [
+        {
+          "type": "tool_started",
+          "name": "read_aloud",
+          "action": "page"
+        },
+        {
+          "type": "reading",
+          "reason": "tool",
+          "plan": {
+            "source": "page",
+            "threadId": "page:w2",
+            "which": "all",
+            "messages": [
+              {
+                "messageId": "page:w2",
+                "from": "weather.com",
+                "blocks": [
+                  {
+                    "kind": "heading",
+                    "sentences": [
+                      "Boston, MA 10-Day Weather Forecast"
+                    ]
+                  },
+                  {
+                    "kind": "paragraph",
+                    "sentences": [
+                      "Tomorrow brings rain through the afternoon, with a high of 41 degrees."
+                    ]
+                  },
+                  {
+                    "kind": "heading",
+                    "sentences": [
+                      "Next days"
+                    ]
+                  },
+                  {
+                    "kind": "list_item",
+                    "sentences": [
+                      "Thursday: partly cloudy, 45 degrees."
+                    ]
+                  },
+                  {
+                    "kind": "list_item",
+                    "sentences": [
+                      "Friday: sunny, 47 degrees."
+                    ]
+                  },
+                  {
+                    "kind": "paragraph",
+                    "sentences": [
+                      "Forecast updated this morning."
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          "startAt": {
+            "message": 0,
+            "block": 0,
+            "sentence": 0
+          }
+        },
+        {
+          "type": "tool_finished",
+          "name": "read_aloud",
+          "ok": true
+        },
+        {
+          "type": "turn_metrics"
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    }
+  ]
+}
