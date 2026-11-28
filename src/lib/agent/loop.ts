@@ -26,7 +26,7 @@ import { topUpPeople } from './people';
 import { lastListOf, listLines } from './tools/results';
 import { pendingView } from './tools/unsubscribe';
 import { isClaimed, newestPending, pendingUnsubscribesOf } from './pending';
-import { buildPagePlan } from './read-plan';
+import { buildPagePlan, buildReadPlan, firstPlace, type ReadPlace, type ReadPlan } from './read-plan';
 import { getCachedBrief } from '@/lib/intelligence/brief';
 import { briefToSpoken } from '@/lib/intelligence/brief-text';
 import { getAccessTokenForUser } from '@/lib/server/google-tokens';
@@ -67,7 +67,8 @@ import { cardCall, cardNote, failureWords, retryFor } from './card-actions';
 import { gateCall, gateKindOf } from './gate';
 import { emailLinks } from './links';
 import { offerRun } from './offers';
-import { failureLine } from './speech-policy';
+import { failureLine, INTRO_VERBATIM_MAX_WORDS } from './speech-policy';
+import { introFacts } from './item';
 import { asData, plainLabel } from './text';
 import { describeThread, spokenFirstName } from './tools/helpers';
 import { findRun, joinRun, replayRun, runInterrupted, runKey, runSink, startRun, supersedeOrphans, type TurnRun } from './turn-runs';
@@ -782,10 +783,47 @@ function cannedOf(result: ToolResult): CannedLine[] {
  * now in focus. Lines without a ref are one segment (as always); a line tied to a results set or
  * row is its own segment, so the screen can follow it.
  */
-function sayToolEnding(state: TurnState, spoken: CannedLine[], intro: ToolResult['intro']): void {
+async function sayToolEnding(state: TurnState, spoken: CannedLine[], intro: ToolResult['intro']): Promise<void> {
   if (spoken.length && spoken.every((l) => !l.ref)) say(state, spoken.map((l) => l.text).join(' '));
   else for (const l of spoken) say(state, l.text, 'canned', l.ref);
-  if (intro) say(state, intro.text, 'intro', { threadId: intro.threadId });
+  if (intro) await sayIntro(state, intro.threadId, intro.text);
+}
+
+/**
+ * A short email's intro is the email itself, read (VOICE-UX-V2 §10.12, §11.2): when the intro
+ * line is "<prefix> — <the latest message's body verbatim>" (≤ 60 words, speech-policy.ts
+ * introLine), the read plan of that message with the prefix as the reader's lead ("From
+ * Parth —"). Null for any other line (a summary, "Ready when you are."). Pure.
+ */
+export function introReadOf(thread: EmailThread, userEmail: string, text: string): { plan: ReadPlan; startAt: ReadPlace; lead?: string } | null {
+  const facts = introFacts(thread, userEmail);
+  if (!facts || facts.words === 0 || facts.words > INTRO_VERBATIM_MAX_WORDS) return null;
+  const body = facts.body.trim();
+  const cut = text.indexOf(' — ');
+  const content = (cut >= 0 ? text.slice(cut + 3) : text).trim();
+  if (!body || content !== body) return null;
+  const plan = buildReadPlan(thread, { which: 'latest' });
+  const startAt = firstPlace(plan);
+  if (!startAt) return null;
+  return { plan, startAt, ...(cut >= 0 ? { lead: `${text.slice(0, cut).trim()} —` } : {}) };
+}
+
+/**
+ * Speaks the intro of `threadId`. Voice on a v2 screen, a short email: a `reading` (reason 'intro', the lead
+ * "From Parth —") instead of a `speak` — the reader says the lead, then the email, tinted in
+ * place; the lane gets "Read Parth’s email" (the client's note). Otherwise a `speak intro`.
+ */
+async function sayIntro(state: TurnState, threadId: string, text: string): Promise<void> {
+  const { ctx } = state;
+  // Only a v2 screen reads the email in place (C0.1 voice.ui); the v1 screen keeps the speak intro.
+  const thread = ctx.mode === 'voice' && state.params.voice?.ui === 'v2' ? await ctx.getThread(threadId).catch(() => null) : null;
+  const read = thread ? introReadOf(thread, ctx.userEmail, text) : null;
+  if (!read) return say(state, text, 'intro', { threadId });
+  ctx.emit({ type: 'reading', plan: read.plan, startAt: read.startAt, reason: 'intro', ...(read.lead ? { lead: read.lead } : {}) });
+  const messageId = read.plan.messages[0]?.messageId;
+  ctx.patchSession({ readCursor: { threadId, which: read.plan.which, ...(messageId ? { messageId } : {}), hash: read.plan.hash, place: read.startAt, at: Date.now(), state: 'reading' } });
+  // What the user heard is the agent's words of this turn (the conversation remembers the email was read out).
+  state.spoken.push(text.trim());
 }
 
 // ---------------------------------------------------------------------------
@@ -1145,7 +1183,7 @@ async function runToolCalls(state: TurnState, calls: HistoryToolCall[], early: R
     finish(call, run);
   }
   // Speak first: the canned line and the intro must not wait for bookkeeping.
-  if (endTurn) sayToolEnding(state, canned, intro);
+  if (endTurn) await sayToolEnding(state, canned, intro);
   // The focus moved and no tool introduced the new email: the model's next words do (purpose 'intro').
   const focusNow = ctx.session.focus.threadId;
   state.introDue = !endTurn && !interrupted && focusNow && focusNow !== focusBefore ? focusNow : undefined;
@@ -1323,13 +1361,13 @@ async function runReflexTool(state: TurnState, call: HistoryToolCall, run: Inter
     const failure = await failureSpeech(state, internal, result, about);
     say(state, failure.text, 'canned', failure.ref, failure.earcon);
   } else {
-    sayToolEnding(state, cannedOf(result), result.intro);
+    await sayToolEnding(state, cannedOf(result), result.intro);
   }
   const focusNow = ctx.session.focus.threadId;
   if (!result.intro && !result.endTurn && focusNow && focusNow !== focusBefore) {
     // No model here to introduce the email that came on screen: its intro is written now (fast model, or code).
     const intro = await introNow(ctx, focusNow, internal.name === 'go_to_previous_email' || internal.name === 'go_back' ? 'back' : true);
-    if (intro) say(state, intro, 'intro', { threadId: focusNow });
+    if (intro) await sayIntro(state, focusNow, intro);
   }
   return result;
 }
@@ -1448,7 +1486,7 @@ async function runEventTurn(state: TurnState, event: VoiceTurnEvent): Promise<vo
   const arrival = threadId ? await arriveAt(ctx, threadId) : undefined;
   if (!threadId) say(state, await briefLine(ctx.uid, ctx.now.getTime()));
   else if (event === 'open' && alreadyCovered) say(state, READY_LINE);
-  else say(state, introLineFor(ctx, arrival, false) ?? (await introNow(ctx, threadId, false)) ?? READY_LINE, 'intro', { threadId });
+  else await sayIntro(state, threadId, introLineFor(ctx, arrival, false) ?? (await introNow(ctx, threadId, false)) ?? READY_LINE);
   const lead = await ensureOpened(state);
   appendUserBlocks(seg, [...lead, textBlock(EVENT_NOTES[event])]);
   appendAssistant(seg, state.spoken.join(' '));

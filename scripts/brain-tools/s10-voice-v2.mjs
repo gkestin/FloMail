@@ -1,8 +1,12 @@
 /** S10 — voice mode v2 (docs/VOICE-UX-V2.md §10–12): intro / ack purposes, lane notes, short-email reads, triage summaries with pointers, "where does it say that?", AI-added draft phrases. */
 import path from 'node:path';
+import { makeRunner } from './fixtures.mjs';
 
 export async function run(h) {
-  const { test, testAsync, assert, jiti, root, turn, doc, store, gmail, addThread, focusOn, replyDraft } = h;
+  const { test, testAsync, assert, jiti, root, turn, doc, store, gmail, addThread, focusOn, replyDraft, toolsFixtures } = h;
+  const people = await jiti.import(path.join(root, 'src/lib/agent/people.ts'));
+  const runFixture = makeRunner({ ...h, forgetPeople: people.forgetPeople });
+  const { fetchThread } = await jiti.import(path.join(root, 'src/lib/gmail.ts'));
   const notes = await jiti.import(path.join(root, 'src/lib/agent/notes.ts'));
   const loop = await jiti.import(path.join(root, 'src/lib/agent/loop.ts'));
   void store;
@@ -49,5 +53,37 @@ export async function run(h) {
     assert.deepEqual(asked.of('assistant_text').map((e) => e.purpose), [undefined, undefined]);
     const read = await turn({ sessionId: sid, toolset: 'v2', userText: 'What does it say?', voice: { attention: 'screen', reflex: false } }, [{ toolCalls: [{ id: 'toolu_v10e', name: 'get_email', args: {} }] }, { text: 'The numbers are in.' }]);
     assert.deepEqual(read.of('assistant_text').map((e) => e.purpose), [undefined, undefined], 'nothing changed: an answer');
+  });
+
+  // ── 2: a short email's intro is the email read (v2 screen) ──
+  await testAsync('S10 · introReadOf: "From Parth — <the body verbatim>" → the read plan of the latest message with the lead; a gist, a long email or another line → none', async () => {
+    addThread('v10s', 'Parth Nikumbh <parth@example.edu>', 'Project', 'Can we meet Thursday about my project?');
+    addThread('v10l', 'Maya Chen <maya@example.edu>', 'Lab', Array.from({ length: 80 }, (_, i) => `word${i}`).join(' '));
+    const short = await fetchThread('tok', 'v10s');
+    const long = await fetchThread('tok', 'v10l');
+    const read = loop.introReadOf(short, 'greg@example.com', 'From Parth Nikumbh — Can we meet Thursday about my project?');
+    assert.deepEqual([read.lead, read.plan.threadId, read.plan.which, read.startAt], ['From Parth Nikumbh —', 'v10s', 'latest', { message: 0, block: 0, sentence: 0 }]);
+    assert.equal(loop.introReadOf(short, 'greg@example.com', 'Next, from Parth Nikumbh — Can we meet Thursday about my project?').lead, 'Next, from Parth Nikumbh —');
+    assert.equal(loop.introReadOf(short, 'greg@example.com', 'Can we meet Thursday about my project?').lead, undefined, 'intros "short": no prefix, no lead');
+    assert.equal(loop.introReadOf(short, 'greg@example.com', 'From Parth Nikumbh — wants to meet Thursday.'), null, 'a gist is a summary, not the email');
+    assert.equal(loop.introReadOf(short, 'greg@example.com', 'Ready when you are.'), null);
+    assert.equal(loop.introReadOf(long, 'greg@example.com', `From Maya Chen — ${long.messages[0].body}`), null, '> 60 words');
+  });
+
+  for (const f of toolsFixtures.filter((x) => x.milestone === 'S10')) {
+    await testAsync(`S10 · contract fixture "${f.name}": the real loop emits the contract's events`, async () => {
+      const out = await runFixture(f, { file: f.file });
+      if (f.name === 'tools-v2-short-intro') {
+        assert.ok(out.every((events) => !events.some((e) => e.type === 'speak' && e.kind === 'intro')), 'no speak intro holding the body');
+        const cursor = store.get('users/ufx/agentSessions/voice:fx-v2-short').readCursor;
+        assert.deepEqual([cursor.threadId, cursor.state], ['fx-bob', 'reading'], 'the read cursor follows the intro read');
+      }
+    });
+  }
+
+  await testAsync('S10 · without voice.ui "v2" (the v1 screen) a short email keeps its speak intro', async () => {
+    addThread('v10v', 'Bob Stone <bob@corp.com>', 'Lunch', 'Lunch on Friday?');
+    const t = await turn({ sessionId: 'voice:s10-v1', toolset: 'v2', event: 'open', focusPatch: focusOn('v10v'), voice: { attention: 'screen' } });
+    assert.deepEqual([t.of('reading').length, t.of('speak').map((e) => [e.kind, e.text])], [0, [['intro', 'From Bob Stone — Lunch on Friday?']]]);
   });
 }

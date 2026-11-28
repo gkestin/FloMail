@@ -161,6 +161,10 @@ export function parseVoiceExtras(value: unknown): VoiceTurnExtras | undefined {
   if (displayed) extras.displayedThreadId = displayed;
   const reading = parseReadingReport(v.reading);
   if (reading) extras.reading = reading;
+  if (v.ui === 'v2') extras.ui = 'v2';
+  const heard = asRecord(v.summarySentence);
+  const heardThread = threadIdOf(heard.threadId);
+  if (heardThread && Number.isInteger(heard.sentence) && (heard.sentence as number) >= 0 && (heard.sentence as number) < 10) extras.summarySentence = { threadId: heardThread, sentence: heard.sentence as number };
   return extras;
 }
 

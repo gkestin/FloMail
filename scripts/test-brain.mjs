@@ -746,10 +746,10 @@ test('contract fixtures: the ten scenarios, well-formed, every turn ends turn_me
 });
 
 test('tools contract fixtures (C0): one per new flow, well-formed partial contracts on the v2 tool set', () => {
-  assert.deepEqual(toolsFixtures.map((f) => f.name), ['tools-back-stack', 'tools-cancelled-read-only', 'tools-catch-up-archive-fyi', 'tools-catch-up', 'tools-commit-busy-gone', 'tools-follow-up', 'tools-label', 'tools-offer-accept', 'tools-ordinal-open', 'tools-search-card', 'tools-search-queue', 'tools-send-and-unsubscribe-pending', 'tools-send-remind-undo', 'tools-unresolvable-ref', 'tools-unsubscribe-archive-undo', 'tools-unsubscribe-cancel', 'tools-unsubscribe-commit', 'tools-web-page']);
+  assert.deepEqual(toolsFixtures.map((f) => f.name), ['tools-back-stack', 'tools-cancelled-read-only', 'tools-catch-up-archive-fyi', 'tools-catch-up', 'tools-commit-busy-gone', 'tools-follow-up', 'tools-label', 'tools-offer-accept', 'tools-ordinal-open', 'tools-search-card', 'tools-search-queue', 'tools-send-and-unsubscribe-pending', 'tools-send-remind-undo', 'tools-unresolvable-ref', 'tools-unsubscribe-archive-undo', 'tools-unsubscribe-cancel', 'tools-unsubscribe-commit', 'tools-v2-short-intro', 'tools-web-page']);
   const seen = new Set();
   for (const f of toolsFixtures) {
-    assert.match(f.milestone, /^S[1-9]$/, f.name); // S8: the integration follow-ups (C0.1); S9: the review fix round (C0.2)
+    assert.match(f.milestone, /^S([1-9]|10)$/, f.name); // S8: the integration follow-ups (C0.1); S9: the review fix round (C0.2); S10: voice v2
     assert.ok(f.match === 'partial' || f.match === 'exact', 'partial until its milestone fills it with the exact events (FX_UPDATE=1)');
     assert.equal(f.setup.toolset, 'v2');
     assert.ok(f.volatile.includes('callId') && f.volatile.includes('metrics'));
