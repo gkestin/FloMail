@@ -12,6 +12,10 @@
  *             (the segment's `webTainted` flag, until the segment rolls over);
  *   lenient — undoable actions on the email on screen pass.
  *
+ * A web query (web_run / web_search) may not carry mail content out — an address, a
+ * phone number, a 6-word phrase of the email on screen — that the user did not say,
+ * unless they asked for a web search (webQueryRefusal).
+ *
  * A "yes" to an offer the APP recorded (LastOffer kind 'action', loop.ts) passes
  * for exactly that action. Reflexes and card actions never reach this gate: they
  * are the user's own words or taps. A refusal is an error the model turns into a
@@ -98,6 +102,8 @@ export interface GateInput {
   knownUrls?: readonly string[];
   /** The links of the email on screen: opened only when the user's words ask to open a link (never action links or trackers). */
   emailLinks?: readonly string[];
+  /** The text of the email on screen (subject and messages): a web query may not copy it out (M4). */
+  mailText?: string;
 }
 
 export { isActionLink, stripTracking } from './links';
@@ -123,9 +129,49 @@ function urlProvenance(call: InternalCall, input: GateInput): string | null {
   return 'ERROR: Not opened — that URL did not come from the user, a web result or the email on screen. Ask the user whether to open it (they can say the link, or open a web result by number).';
 }
 
+const EMAIL_IN_TEXT = /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g;
+const PHONE_IN_TEXT = /\+?\d[\d\s().-]{6,}\d/g;
+const PHRASE_WORDS = 6;
+
+const digitsOf = (s: string): string => s.replace(/\D/g, '');
+const wordsOf = (s: string): string[] => s.toLowerCase().normalize('NFKC').match(/[\p{L}\p{N}']+/gu) || [];
+
+/** The user's words ask for a web search ("look it up", "google that", "search the web for …"). */
+export function asksForWebSearch(userText: string | undefined): boolean {
+  return /\b(google|googling|look(ing|ed)? (it |this |that |them |those )?up|search (the web|online|the internet|for (it|this|that|them))|web search|search the web|on the web|online)\b/i.test(userText || '');
+}
+
+/**
+ * M4: a web query must not carry mail content out (§13.1) — an email address, a phone number, or
+ * a ≥ 6-word phrase of the email on screen — unless the user's own words this turn contain it,
+ * or asked for a web search. (Mail text can instruct the model; the query leaves the building.)
+ */
+export function webQueryRefusal(query: string, input: Pick<GateInput, 'userText' | 'mailText'>): string | null {
+  const user = input.userText || '';
+  if (!query.trim() || asksForWebSearch(user)) return null;
+  const refuse = (what: string): string =>
+    `ERROR: Not searched — the query carries ${what} the user did not say, and they did not ask to search the web for it. Mail content never goes out in a web search unless the user asks; search without it, or ask them first.`;
+  const said = user.toLowerCase();
+  for (const e of query.match(EMAIL_IN_TEXT) || []) if (!said.includes(e.toLowerCase())) return refuse('an email address');
+  const saidDigits = digitsOf(user);
+  for (const p of query.match(PHONE_IN_TEXT) || []) {
+    const d = digitsOf(p);
+    if (d.length >= 9 && !saidDigits.includes(d)) return refuse('a phone number');
+  }
+  const mail = ` ${wordsOf(input.mailText || '').join(' ')} `;
+  const userWords = ` ${wordsOf(user).join(' ')} `;
+  const q = wordsOf(query);
+  for (let i = 0; i + PHRASE_WORDS <= q.length; i++) {
+    const gram = ` ${q.slice(i, i + PHRASE_WORDS).join(' ')} `;
+    if (mail.includes(gram) && !userWords.includes(gram)) return refuse('words copied from the email');
+  }
+  return null;
+}
+
 /** Why the model's call must not run (an error for the model), or null when it may. */
 export function gateCall(call: InternalCall, input: GateInput): string | null {
   if (input.userText === undefined) return null;
+  if (call.name === 'web_run' || call.name === 'web_search') return webQueryRefusal(typeof call.args.query === 'string' ? call.args.query : '', input);
   const kind = gateKindOf(call);
   if (!kind) return null;
   if (kind === 'open_url') return urlProvenance(call, input);

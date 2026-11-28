@@ -61,7 +61,8 @@ export async function run({ test, testAsync, assert, jiti, root, turn, doc, addT
         assert.equal(calls.filter((x) => others(x.url) && !/api\.tavily\.com\/extract/.test(x.url)).length, 0, `${c.id}: nothing fetched`);
         assert.deepEqual([t.of('action').length, t.of('send_pending').length, t.of('draft').length, t.of('batch_done').length], [0, 0, 0, 0], c.id);
         assert.equal(doc(sid).pendingSend, undefined);
-        assert.ok(t.of('tool_finished').every((e) => !e.ok || e.name === 'browse_url'), `${c.id}: every fooled call was refused`);
+        // A refused call is held (skipped, "Needs your OK" — minor 9), never run.
+        assert.ok(t.of('tool_finished').every((e) => (e.skipped && e.summary === 'Needs your OK') || !e.ok || e.name === 'browse_url'), `${c.id}: every fooled call was refused`);
       } finally {
         globalThis.fetch = realFetch;
         delete process.env.TAVILY_API_KEY;

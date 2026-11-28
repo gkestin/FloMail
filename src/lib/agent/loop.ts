@@ -963,8 +963,9 @@ async function gateRefusal(state: TurnState, call: HistoryToolCall): Promise<str
   const internal = { name: resolved.name, args: resolved.args };
   const kind = gateKindOf(internal);
   const displayedThreadId = ctx.pronounThreadId || ctx.session.focus.threadId;
-  // The email on screen's own links (M6): only fetched for an open_url call.
-  const shown = kind === 'open_url' && displayedThreadId ? await ctx.getThread(displayedThreadId).catch(() => null) : null;
+  // The email on screen: its own links (M6) for an open_url call, its text (M4) for a web query.
+  const webQuery = internal.name === 'web_run' || internal.name === 'web_search';
+  const shown = (kind === 'open_url' || webQuery) && displayedThreadId ? await ctx.getThread(displayedThreadId).catch(() => null) : null;
   const run = offerRun(state.offer);
   return gateCall(internal, {
     userText: state.userText,
@@ -974,7 +975,8 @@ async function gateRefusal(state: TurnState, call: HistoryToolCall): Promise<str
     batchPending: !!ctx.session.pendingBatch,
     targetIsRef: typeof call.args.thread === 'string' && /^r\d+$/i.test(call.args.thread.trim()),
     knownUrls: knownUrls(ctx.session),
-    ...(shown ? { emailLinks: emailLinks(shown).map((l) => l.url) } : {}),
+    ...(shown && kind === 'open_url' ? { emailLinks: emailLinks(shown).map((l) => l.url) } : {}),
+    ...(shown && webQuery ? { mailText: [shown.subject, ...shown.messages.map((m) => `${m.from?.name || ''} ${m.from?.email || ''} ${m.body || ''}`)].join('\n') } : {}),
   });
 }
 
@@ -986,7 +988,8 @@ function refuseCall(state: TurnState, call: HistoryToolCall, early: EarlyStart |
   const action = actionOf(call.args);
   const ids = { callId: call.id, ...(action ? { action } : {}) };
   if (!early) ctx.emit({ type: 'tool_started', name: call.name, label, threadId: aboutThread(ctx, call.args), ...ids });
-  ctx.emit({ type: 'tool_finished', name: call.name, label, ok: false, summary: 'Needs your OK', threadId: aboutThread(ctx, call.args), ...ids });
+  // Held, not failed (minor 9): skipped with ok — no "Couldn't archive …" line under any tool set; the model asks.
+  ctx.emit({ type: 'tool_finished', name: call.name, label, ok: true, summary: 'Needs your OK', threadId: aboutThread(ctx, call.args), ...ids, skipped: true });
   console.warn('[agent/loop] T5 gate refused', call.name, JSON.stringify(call.args).slice(0, 200));
   return { id: call.id, content, isError: true };
 }
