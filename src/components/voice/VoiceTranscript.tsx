@@ -14,6 +14,7 @@ import type { TranscriptItem } from '@/lib/agent-client';
 import { captionKey } from '@/lib/agent/view-model';
 import { useReveal } from '@/lib/voice/session';
 import type { RevealStore } from '@/lib/voice/store';
+import { latestAnnouncement } from './announce';
 import { useCountdown } from './useCountdown';
 
 type Item<K extends TranscriptItem['kind']> = Extract<TranscriptItem, { kind: K }>;
@@ -127,11 +128,20 @@ function ReadingBlock({ item, reveals }: { item: Item<'reading'>; reveals: Revea
   const speaking = statuses.indexOf('speaking');
   const partial = statuses.includes('interrupted');
   const interrupted = partial || statuses.includes('cut');
-  const total = item.total ?? item.parts.length;
+  // A long message is read in batches ("say 'keep reading' for the rest"): a later batch starts at ref.part, not at 1.
+  const first = item.firstPart ?? 0;
+  const total = Math.max(item.total ?? 0, first + item.parts.length);
   const finished = !interrupted && speaking < 0 && done > 0 && done === item.parts.length;
   if (speaking < 0 && done === 0 && !partial) return null; // nothing of it has been heard
   const title = item.source === 'draft' ? 'Reading your draft' : `Reading${item.label ? ` · ${item.label}` : ''}`;
-  const progress = finished ? `${total} ${total === 1 ? 'paragraph' : 'paragraphs'}` : interrupted ? `stopped at ${Math.max(1, done + (partial ? 1 : 0))} of ${total}` : `${Math.max(done, speaking) + 1} of ${total}`;
+  const whole = first === 0 && item.parts.length >= total;
+  const progress = finished
+    ? whole
+      ? `${total} ${total === 1 ? 'paragraph' : 'paragraphs'}`
+      : `${first + done} of ${total}`
+    : interrupted
+      ? `stopped at ${first + Math.max(1, done + (partial ? 1 : 0))} of ${total}`
+      : `${first + Math.max(done, speaking) + 1} of ${total}`;
   return (
     <div className="flex justify-start">
       <section className="max-w-[92%] w-full rounded-xl px-3 py-2 space-y-1.5" style={{ background: 'rgba(168,85,247,0.06)', border: '1px solid rgba(168,85,247,0.2)' }} data-voice-item="reading" aria-label={title}>
@@ -252,10 +262,26 @@ function TranscriptRow({ item, reveals, lastAction, onUndoAction, onOpenThread }
   }
 }
 
+/**
+ * The only live region of the transcript: the newest FINAL item that the voice
+ * is not already saying (a receipt, a notice, a typed reply). Interim words and
+ * word-by-word captions never reach it.
+ */
+function Announcer({ items, reveals, from }: { items: TranscriptItem[]; reveals: RevealStore; from: number }) {
+  const latest = latestAnnouncement(items, from, (id) => reveals.get(id) !== undefined);
+  return (
+    <div className="sr-only" aria-live="polite" aria-atomic="true" data-testid="voice-announcer" data-item-id={latest?.id}>
+      {latest?.text ?? ''}
+    </div>
+  );
+}
+
 function VoiceTranscriptImpl({ items, reveals, historyCount = 0, lastAction, onUndoAction, onOpenThread }: VoiceTranscriptProps) {
   const dividerAt = historyCount > 0 && items.length > historyCount ? historyCount : -1;
   return (
-    <div className="space-y-2.5" role="log" aria-live="polite" aria-relevant="additions text" data-testid="voice-transcript">
+    <>
+    <Announcer items={items} reveals={reveals} from={historyCount} />
+    <div className="space-y-2.5" role="log" aria-live="off" data-testid="voice-transcript">
       {items.map((item, index) => (
         <div key={item.id} className={`empty:hidden ${dividerAt > 0 && index < dividerAt ? 'opacity-60' : ''}`}>
           {index === dividerAt && (
@@ -269,6 +295,7 @@ function VoiceTranscriptImpl({ items, reveals, historyCount = 0, lastAction, onU
         </div>
       ))}
     </div>
+    </>
   );
 }
 
