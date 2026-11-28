@@ -862,7 +862,7 @@ test('turn metrics ring buffer: client timings join their turn; cache-hit ratio'
 
 delete process.env.ANTHROPIC_API_KEY; // intro generation must fall back, never reach the network
 const b64url = (s) => Buffer.from(s, 'utf8').toString('base64url');
-const gmail = { threads: new Map(), drafts: [], calls: [], seq: 0, hook: null, heard: '', fail: null, search: new Map() };
+const gmail = { threads: new Map(), drafts: [], calls: [], seq: 0, hook: null, heard: '', fail: null, search: new Map(), http: new Map(), labels: null, posts: [] };
 /** threads.list / messages.list: an exact query from gmail.search (fixtures pin the compiled query), else a naive match. */
 function gmailSearch(q) {
   if (gmail.search.has(q)) return gmail.search.get(q);
@@ -911,8 +911,14 @@ globalThis.fetch = async (url, init = {}) => {
     return json({});
   }
   if (/\/drafts\?maxResults/.test(u)) return json({ drafts: gmail.drafts.map((d) => ({ id: d.id, message: { id: d.message.id, threadId: d.message.threadId } })) });
-  if (method === 'GET' && /\/labels$/.test(u)) return json({ labels: [{ id: 'Label_snoozed', name: 'FloMail/Snoozed' }, { id: 'Label_unsnoozed', name: 'FloMail/Unsnoozed' }] });
+  if (method === 'GET' && /\/labels$/.test(u)) return json({ labels: [{ id: 'Label_snoozed', name: 'FloMail/Snoozed' }, { id: 'Label_unsnoozed', name: 'FloMail/Unsnoozed' }, ...(gmail.labels || [])] });
   if ((m = u.match(/\/drafts\/([^/?]+)\?format=full/))) return json(gmail.drafts.find((d) => d.id === m[1]));
+  // Other hosts (one-click unsubscribe endpoints …): only what a test declared.
+  if (gmail.http.has(`${method} ${u}`)) {
+    gmail.posts.push({ url: u, method, body: init.body, headers: init.headers, redirect: init.redirect, credentials: init.credentials });
+    const status = gmail.http.get(`${method} ${u}`);
+    return new Response(status === 302 ? null : 'ok', { status, headers: status === 302 ? { location: 'https://elsewhere.example/' } : {} });
+  }
   return new Response(`unexpected ${method} ${u}`, { status: 500 });
 };
 const modifyCalls = () => gmail.calls.filter((c) => /\/modify$/.test(c.url)).length;

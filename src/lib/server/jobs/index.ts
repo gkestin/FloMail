@@ -14,6 +14,7 @@ import 'server-only';
 import { runExpiredSnoozesJob } from './expired-snoozes';
 import { runPendingSendsJob } from './pending-sends';
 import { runPeopleIndexJob } from './people-index';
+import { runPendingUnsubscribesJob } from './pending-unsubscribes';
 import { runWatchRenewalJob } from './watch-renewal';
 
 export interface JobContext {
@@ -34,6 +35,8 @@ export const JOBS: Job[] = [
   { name: 'pending-sends', run: async (ctx) => ({ ...(await runPendingSendsJob(ctx.now.getTime())) }) },
   // Gmail users.watch renewal (watches expiring within 2 days). Safe every tick.
   { name: 'watch-renewal', run: async (ctx) => ({ ...(await runWatchRenewalJob(ctx.now.getTime())) }) },
+  // overdue pendingUnsubscribe → the guarded one-click POST (same code as the client's commit).
+  { name: 'pending-unsubscribes', run: async (ctx) => ({ ...(await runPendingUnsubscribesJob(ctx.now.getTime())) }) },
   // The voice agent's person index (who "Maya" is): refreshed daily per user, two users per tick.
   { name: 'people-index', run: async (ctx) => ({ ...(await runPeopleIndexJob(ctx)) }) },
 ];

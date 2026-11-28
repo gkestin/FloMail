@@ -29,7 +29,10 @@ function partial(assert, actual, expected, where) {
   assert.deepEqual(actual, expected, where);
 }
 
-function normalized(events, volatile) {
+/** Volatile times as fixed offsets from the fixture's clock (so a refill does not churn). */
+const VOLATILE_TIME = { 'results.at': 0, 'pending.createdAt': 0, 'pending.commitAt': 10_000, undoUntil: 5_000, 'undo.expiresAt': 600_000 };
+
+function normalized(events, volatile, T) {
   return JSON.parse(JSON.stringify(events)).map((ev) => {
     for (const p of volatile) {
       const parts = p.split('.');
@@ -37,6 +40,7 @@ function normalized(events, volatile) {
       const key = parts[parts.length - 1];
       if (!parent || typeof parent !== 'object' || !(key in parent)) continue;
       if (p in VOLATILE_PLACEHOLDER) parent[key] = VOLATILE_PLACEHOLDER[p];
+      else if (T !== undefined && p in VOLATILE_TIME && typeof parent[key] === 'number') parent[key] = T + VOLATILE_TIME[p];
       else if (p === 'callId' && String(parent[key]).startsWith('toolu_reflex_')) parent[key] = 'toolu_reflex_volatile';
       else if (p === 'callId' && String(parent[key]).startsWith('toolu_action_')) parent[key] = 'toolu_action_volatile';
     }
@@ -118,7 +122,7 @@ export function makeRunner(h) {
         }
         if (process.env.FX_DEBUG) console.error(where, JSON.stringify(sink.events.map((e) => (e.type === 'speak' ? `speak:${e.kind}:${e.text}` : e.type))));
         outputs.push(sink.events);
-        if (process.env.FX_UPDATE === '1') t.events = normalized(sink.events, f.volatile);
+        if (process.env.FX_UPDATE === '1') t.events = normalized(sink.events, f.volatile, T + offset);
         else assertEvents(assert, sink.events, t.events, f.volatile, f.match, where);
       }
     } finally {

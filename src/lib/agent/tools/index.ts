@@ -16,6 +16,7 @@ import { sendEmailTool, undoSendTool } from './send';
 import { snoozeEmailTool, unsnoozeEmailTool } from './snooze';
 import { V2_TOOLS, type ToolsetId } from './v2';
 import { catchUpTool, closeResultsTool, goBackTool, openRefTool, resultsMoreTool, searchMailRunTool } from './results';
+import { archiveThreadsTool, unsubscribeEmailTool } from './unsubscribe';
 
 /** Core brain tools (mail actions, drafts, navigation, search). */
 const BRAIN_TOOLS: AgentTool[] = [
@@ -63,7 +64,7 @@ function dedupeByName(...lists: AgentTool[][]): AgentTool[] {
 }
 
 /** Code-only tools of the tools layer (reflexes, card actions, offers, v2 routes); never offered as themselves. */
-const INTERNAL_TOOLS: AgentTool[] = [searchMailRunTool, catchUpTool, openRefTool, goBackTool, resultsMoreTool, closeResultsTool];
+const INTERNAL_TOOLS: AgentTool[] = [searchMailRunTool, catchUpTool, openRefTool, goBackTool, resultsMoreTool, closeResultsTool, unsubscribeEmailTool, archiveThreadsTool];
 
 /** The v1 set, exactly as before the consolidation (the bake-off baseline). */
 export const ALL_TOOLS: AgentTool[] = dedupeByName(BRAIN_TOOLS, INTELLIGENCE_TOOLS);

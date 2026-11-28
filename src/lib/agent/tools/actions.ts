@@ -155,6 +155,14 @@ async function undoFromStack(ctx: AgentContext, args: Record<string, unknown>): 
   const now = Date.now();
   const stack = pruneUndoStack(live?.undoStack ?? ctx.session.undoStack, now);
   const undoId = stringArg(args, 'undo_id');
+  // Pending items first (docs/VOICE-TOOLS.md §14.1): the newest of a pending unsubscribe and a pending send.
+  const unsub = live?.pendingUnsubscribe ?? ctx.session.pendingUnsubscribe;
+  const send = live?.pendingSend ?? ctx.session.pendingSend;
+  // (One a committer holds is answered truthfully: "too late".)
+  if (unsub && (undoId === unsub.id || (!undoId && (!sendIsPending(send) || unsub.createdAt > send.createdAt)))) {
+    const { cancelUnsubscribe } = await import('./unsubscribe');
+    return cancelUnsubscribe(ctx, unsub, stack);
+  }
   // While a send is pending, a bare "undo" — spoken, typed, the model's, or a tap that names no
   // action — always cancels the SEND, never another action (VOICE-UX §7.7, §11). A claimed send
   // still goes to cancelSend, which answers truthfully ("too late").

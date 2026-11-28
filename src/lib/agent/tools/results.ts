@@ -198,7 +198,7 @@ function toRow(r: Ranked, i: number, userEmail: string, displayed: string | unde
 }
 
 /** The turn this context runs (its id when the client sent one): ids made from it are stable when a turn is replayed. */
-function turnSeed(ctx: AgentContext): string {
+export function turnSeed(ctx: AgentContext): string {
   const turns = ctx.session.recentTurns || [];
   return turns.length ? turns[turns.length - 1].turnId : String(ctx.now.getTime());
 }

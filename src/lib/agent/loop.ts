@@ -24,6 +24,7 @@ import { mailOf, restMailBackend, type MailBackend } from './mail-backend';
 import { adminDb } from '@/lib/server/firebase-admin';
 import { topUpPeople } from './people';
 import { lastListOf, listLines } from './tools/results';
+import { pendingView } from './tools/unsubscribe';
 import { getCachedBrief } from '@/lib/intelligence/brief';
 import { briefToSpoken } from '@/lib/intelligence/brief-text';
 import { getAccessTokenForUser } from '@/lib/server/google-tokens';
@@ -335,6 +336,7 @@ export function mergeForSave(mine: AgentSession, fresh: AgentSession | null, liv
   // The turn-id list is claimed by transaction (session.ts claimTurn): the document is the truth; this turn only closes its own entry.
   next.recentTurns = (fresh.recentTurns || []).map((t) => (t.turnId === live.turnId ? { ...t, status: 'done' as const, spoken: (live.turnSpoken || '').slice(0, MAX_STORED_SPOKEN_CHARS) } : t));
   next.pendingSend = fresh.pendingSend;
+  next.pendingUnsubscribe = fresh.pendingUnsubscribe;
   next.lastAction = fresh.lastAction;
   next.undoStack = fresh.undoStack;
   const target = next as unknown as Record<string, unknown>;
@@ -1140,7 +1142,7 @@ function reflexFor(state: TurnState, text: string): ReflexAction | null {
     queueAhead: session.focus.queueSource === 'voice' && session.focus.queue.some((id) => !handled.has(id)),
     hasDraft: !!session.draft,
     // Pending until a committer claims it — never a clock test (the client may hold the commit while the agent speaks).
-    sendPending: sendIsPending(pendingSend),
+    sendPending: sendIsPending(pendingSend) && !unsubscribeNewer(session),
     sendArmedAt: pendingSend?.createdAt,
     sendCommitting: !!pendingSend?.committing,
     lastActionAt: lastAction && lastAction.undoUntil > Date.now() ? lastAction.at : undefined,
@@ -1150,6 +1152,13 @@ function reflexFor(state: TurnState, text: string): ReflexAction | null {
     offerCall: offerRun(state.offer) ?? undefined,
     list: lastListOf(session, Date.now()) ? { kind: lastListOf(session, Date.now())!.kind, size: session.results?.refs.length ?? 0 } : undefined,
   });
+}
+
+/** A pending unsubscribe is the newest pending item ("undo" cancels it first, §14.1). */
+function unsubscribeNewer(session: AgentSession): boolean {
+  const u = session.pendingUnsubscribe;
+  if (!u || u.committing) return false;
+  return !sendIsPending(session.pendingSend) || u.createdAt > session.pendingSend.createdAt;
 }
 
 function reflexCallId(): string {
@@ -1332,7 +1341,8 @@ async function runCardActionTurn(state: TurnState): Promise<void> {
     return runReflexTurn(state, note, { kind: 'tool', tool: run.tool, args: run.args });
   }
   // An Undo that names no action while a send is pending cancels the send (VOICE-UX §7.7).
-  const call = action.kind === 'undo' && !action.undoId && state.ctx.session.pendingSend ? { tool: 'undo_send', args: {} } : cardCall(action);
+  const pendingFirst = action.kind === 'undo' && !action.undoId && state.ctx.session.pendingSend && !unsubscribeNewer(state.ctx.session);
+  const call = pendingFirst ? { tool: 'undo_send', args: {} } : cardCall(action);
   if ('error' in call) return runReflexTurn(state, note, { kind: 'say', text: call.error });
   return runReflexTurn(state, note, { kind: 'tool', tool: call.tool, args: call.args });
 }
@@ -1385,8 +1395,8 @@ function answerStillWorking(params: RunTurnParams, timer: TurnTimer): TurnResult
  * where the focus is now, the draft, a pending send (with its real commitAt),
  * the last action while it can still be undone. Pure.
  */
-export function resyncEvents(session: Pick<AgentSession, 'focus' | 'draft' | 'pendingSend' | 'lastAction'>, now: number): UIEvent[] {
-  const { focus, draft, pendingSend, lastAction } = session;
+export function resyncEvents(session: Pick<AgentSession, 'focus' | 'draft' | 'pendingSend' | 'lastAction' | 'pendingUnsubscribe'>, now: number): UIEvent[] {
+  const { focus, draft, pendingSend, lastAction, pendingUnsubscribe } = session;
   const events: UIEvent[] = [
     { type: 'focus', focus },
     { type: 'navigate', target: focus.threadId ? { kind: 'thread', threadId: focus.threadId } : { kind: 'inbox', folder: focus.folder } },
@@ -1397,6 +1407,7 @@ export function resyncEvents(session: Pick<AgentSession, 'focus' | 'draft' | 'pe
   if (lastAction && lastAction.undoUntil > now) {
     events.push({ type: 'action', action: lastAction.kind, threadIds: lastAction.threadIds, label: lastAction.label, undoUntil: lastAction.undoUntil });
   }
+  if (pendingUnsubscribe && !pendingUnsubscribe.committing) events.push({ type: 'pending_action', pending: pendingView(pendingUnsubscribe) });
   return events;
 }
 

@@ -109,7 +109,12 @@ export const undoTool: AgentTool = {
   input_schema: schema({}, [], true),
   strict: true,
   statusLabel: 'Undoing…',
-  route: (_args, ctx) => ({ name: ctx?.session && sendIsPending(ctx.session.pendingSend) ? 'undo_send' : 'undo_last_action', args: {} }),
+  // Pending items first (§14.1): the newest of a pending unsubscribe / send, else the undo stack (undo_last_action orders them).
+  route: (_args, ctx) => {
+    const s = ctx?.session;
+    const unsubNewer = !!s?.pendingUnsubscribe && !s.pendingUnsubscribe.committing && (!sendIsPending(s.pendingSend) || s.pendingUnsubscribe.createdAt > s.pendingSend.createdAt);
+    return { name: s && sendIsPending(s.pendingSend) && !unsubNewer ? 'undo_send' : 'undo_last_action', args: {} };
+  },
   execute: routedOnly,
 };
 

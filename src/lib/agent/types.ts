@@ -305,6 +305,11 @@ export interface AgentSession {
   incognito?: boolean;
   /** Short notes the client or background jobs inject before the next turn ("new mail from X"). */
   pendingContext?: string[];
+  /**
+   * A one-click unsubscribe waiting its 10 s (docs/VOICE-TOOLS.md §13.2, §14.9). Written through
+   * like pendingSend; the client commits it, a cron job is the backstop, "undo" cancels it first.
+   */
+  pendingUnsubscribe?: import('./tools/unsubscribe').PendingUnsubscribe;
   /** The most recent mail results (docs/VOICE-TOOLS.md §3.3): refs for "the second one", "more", "back". */
   results?: import('./tools/results').StoredResults;
   /** The most recently shown list (§14.4): ordinals and "open" mean it. */

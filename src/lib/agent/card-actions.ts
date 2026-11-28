@@ -55,6 +55,9 @@ export function cardCall(action: CardAction): CardCall | { error: string } {
       return { tool: 'close_results', args: action.resultsId ? { results_id: action.resultsId } : {} };
     case 'back':
       return { tool: 'go_back', args: {} };
+    case 'unsubscribe':
+      // A tap is the user's own decision (no T5 gate for card actions).
+      return action.threadId ? { tool: 'unsubscribe_email', args: { thread_id: action.threadId } } : { error: 'Which email?' };
     default:
       return { error: 'That button does nothing here.' };
   }
