@@ -13,7 +13,7 @@
 
 import type { AIDraftingPreferences, EmailDraft, EmailMessage, EmailThread } from '@/types';
 import { OPENED_PREFIX, STATE_PREFIX } from './memory';
-import { asData, extractTextFromHtml } from './text';
+import { asData, isDraftMessage, messageBodyText } from './text';
 import { sendIsPending, type AgentMode, type AgentSession, type MailFolderId, type SessionFocus } from './types';
 
 export interface ContactNote {
@@ -202,23 +202,11 @@ function isUserEmail(email: string, userEmail?: string): boolean {
   return !!userEmail && email.toLowerCase() === userEmail.toLowerCase();
 }
 
-/** Best readable body for a message (HTML-extracted when the plain text is thin). */
-export function messageBodyText(msg: EmailMessage): string {
-  let body = msg.body || '';
-  if (msg.bodyHtml) {
-    const fromHtml = extractTextFromHtml(msg.bodyHtml);
-    if (fromHtml.length > body.length * 1.5 || body.length < 50) body = fromHtml;
-  }
-  return body;
-}
+/** Moved to text.ts (shared with the client through read-plan.ts); re-exported for existing importers. */
+export { isDraftMessage, messageBodyText };
 
 function clip(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max)}\n[… truncated]` : text;
-}
-
-/** Gmail keeps unsent drafts inside the thread; they must never read as sent mail. */
-export function isDraftMessage(msg: Pick<EmailMessage, 'labels'>): boolean {
-  return (msg.labels || []).includes('DRAFT');
 }
 
 /**

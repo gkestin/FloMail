@@ -3,11 +3,13 @@
  * Pure: the prompt for the fast model, parsing/cleaning of its answer, and the
  * code-written fallbacks. I/O (cache, Gmail, model call) is in intros.ts.
  */
-import type { EmailMessage, EmailThread } from '@/types';
+import type { EmailThread } from '@/types';
 import { cleanSubject, displayName, sameEmail, spokenSubject } from '@/lib/intelligence/heuristics';
-import { isDraftMessage, messageBodyText } from './prompt';
-import { clipText, plainLabel, stripQuotedAndSignature } from './text';
+import { clipText, messageBodyText, plainLabel, sentMessages, stripQuotedAndSignature } from './text';
 import type { BriefItem } from './types';
+
+/** Moved to text.ts (shared with the client through read-plan.ts); re-exported for existing importers. */
+export { sentMessages };
 
 export const MAX_INTRO_WORDS = 22;
 export const MAX_INTRO_THREADS = 3;
@@ -27,11 +29,6 @@ export interface IntroRow {
   messageCount: number;
   /** Latest message, quotes and signature stripped, at most 600 characters. */
   excerpt: string;
-}
-
-/** Messages that were actually sent or received (Gmail keeps unsent drafts inside the thread). */
-export function sentMessages(thread: EmailThread): EmailMessage[] {
-  return thread.messages.filter((m) => !isDraftMessage(m));
 }
 
 /** Id of the newest real message: the key an intro is cached under. */

@@ -8,7 +8,8 @@
  */
 
 import type { EmailDraft, EmailThread } from '@/types';
-import type { ServerTurnMetrics } from '@/lib/voice/contract';
+import type { CardAction, ServerTurnMetrics } from '@/lib/voice/contract';
+import type { ReadPlace, ReadPlan } from './read-plan';
 
 export type AgentMode = 'voice' | 'text';
 
@@ -34,8 +35,18 @@ export interface SessionFocus {
   queue: string[];
   /** Index of `threadId` in `queue` (-1 when not in queue). */
   index: number;
-  /** 'folder' = list order as shown; 'priority' = Phase 3 triage order. */
-  queueSource: 'folder' | 'priority';
+  /**
+   * 'folder' = list order as shown; 'priority' = Phase 3 triage order;
+   * 'voice' = the voice session's own queue (docs/VOICE-UX.md §16.6c): taken
+   * from the client's list once, on the `open` event, then owned by the server.
+   */
+  queueSource: 'folder' | 'priority' | 'voice';
+  /**
+   * Voice queue only: ids in `queue` that were handled this session (archived,
+   * snoozed). They stay in `queue` — flagged, not removed — so "previous" and
+   * "undo" can find them; "next" skips them. "N to go" = unhandled entries after `index`.
+   */
+  handled?: string[];
 }
 
 export interface PendingSend {
@@ -263,15 +274,55 @@ export type UIEvent =
    * absent = unknown (legacy) — the client attaches it to the current card.
    */
   | { type: 'tool_started'; name: string; label: string; threadId?: string | null }
-  | { type: 'tool_finished'; name: string; label: string; summary?: string; ok: boolean; threadId?: string | null }
+  | {
+      type: 'tool_finished';
+      name: string;
+      label: string;
+      summary?: string;
+      ok: boolean;
+      threadId?: string | null;
+      /**
+       * Voice, failed card-able action only: the card action that repeats it. The
+       * outcome slot shows "Couldn't archive <who> · Retry"; the client re-sends it
+       * (with `retry: true`) once automatically after 3 s and on a Retry tap.
+       */
+      retry?: CardAction;
+    }
   | { type: 'assistant_text'; text: string; final: boolean; threadId?: string | null } // streamed spoken/written reply
   | { type: 'draft'; draft: EmailDraft } // show/update the draft card
   | { type: 'draft_cleared'; reason: 'discarded' | 'sent' | 'replaced' | 'deleted' }
   | { type: 'send_pending'; pending: PendingSend }
   | { type: 'send_committed'; draftId: string; to: string[] }
   | { type: 'send_cancelled'; draftId: string }
-  | { type: 'action'; action: UndoableActionKind | 'unsubscribe'; threadIds: string[]; label: string; undoUntil?: number }
-  | { type: 'undone'; label: string }
+  | {
+      type: 'action';
+      action: UndoableActionKind | 'unsubscribe';
+      threadIds: string[];
+      label: string;
+      /** Text mode's undo banner: until when undo_last_action reverses it (ACTION_UNDO_WINDOW_MS). Meaning unchanged. */
+      undoUntil?: number;
+      /**
+       * Voice: the action's entry on the session's undo stack (docs/VOICE-UX.md §11).
+       * The receipt's Undo sends card_action {kind:'undo', undoId: id}; voice "undo"
+       * pops the latest entry. Valid until `expiresAt` (at + UNDO_STACK_MAX_AGE_MS)
+       * unless pushed out by UNDO_STACK_MAX newer entries.
+       */
+      undo?: { id: string; expiresAt: number };
+    }
+  | {
+      type: 'undone';
+      label: string;
+      /** Voice: the undo-stack entry that was reversed. */
+      undoId?: string;
+      /** The emails that came back. */
+      threadIds?: string[];
+      /**
+       * true: it was the email just left, and it is in focus again (focus / navigate /
+       * item follow; the card re-enters from the top). false: it went back into the
+       * queue right after the current email; the focus did not move.
+       */
+      refocused?: boolean;
+    }
   | {
       type: 'navigate';
       target:
@@ -307,14 +358,26 @@ export type UIEvent =
   | { type: 'preference_saved'; label: string; style: VoiceStyle }
   /** The user said "I'm not looking" / "I'm looking": switch the client's attention mode (§9.4). */
   | { type: 'attention'; mode: AttentionMode }
+  /**
+   * Start reading (docs/VOICE-UX.md §9, §16.5): the client plays `plan` from
+   * `startAt` and owns playback from here (pause, resume, repeat, skip, speed),
+   * reporting its place in `voice.reading` on every turn. 'tool' = a new read;
+   * 'resume' = continue from a reported place. Nothing about the read is ever
+   * a `speak` event, and read audio is never the agent's interrupted reply.
+   */
+  | { type: 'reading'; plan: ReadPlan; startAt: ReadPlace; reason: 'tool' | 'resume' }
   /** Server timings of this turn (Settings → Agent activity; the client adds its own). */
   | { type: 'turn_metrics'; metrics: ServerTurnMetrics }
   | { type: 'turn_done' };
 
 /**
- * `ack`: the confirmation of a completed action, ABOUT the thread acted on (ref.threadId).
- * Its text may be '' — sound only (earcon). Always its own segment: never shares a
- * caption or a TTS utterance with the next email's `intro` (§9.2).
+ * `ack`: the confirmation of a completed action, ABOUT the thread acted on (ref.threadId),
+ * emitted right after the action is recorded. Its text may be '' when `earcon` is set
+ * (sound only — Brief mode). Always its own segment: never shares a caption or a TTS
+ * utterance with the next email's `intro` (§9.2). Ephemeral (dock caption), like `canned`.
+ * `intro`: the line that introduces the email in ref.threadId ("From Maya Chen — …");
+ * for a latest message of ≤ 60 words the text after the first " — " is its body verbatim.
+ * `email`: legacy read-aloud paragraphs (voice reads now arrive as a `reading` plan).
  */
 export type SpeakKind = 'email' | 'draft' | 'intro' | 'canned' | 'ack';
 
@@ -327,17 +390,35 @@ export type AttentionMode = 'screen' | 'eyes-free';
 /** What a card needs to render an email before (or without) the full thread. */
 export interface ItemHeader {
   threadId: string;
+  /** Sender of the latest sent/received message (drafts excluded). */
   from: { name?: string; email: string };
   subject: string;
   /** Epoch ms of the latest message. */
   date: number;
   snippet: string;
+  /** Sent/received messages (unsent drafts not counted). */
   messageCount: number;
   unread: boolean;
   starred: boolean;
   hasAttachments: boolean;
   /** Position in the queue being walked (1-based index), when there is one. */
   position?: { index: number; total: number };
+  /** Id of the latest sent/received message (what "read it" reads; what the intro is about). */
+  latestMessageId: string;
+  /** Has the INBOX label (false: archived or snoozed → "Archived · Move to inbox"). */
+  inInbox: boolean;
+  /** Words of the latest message as reader text. ≤ 60: no gist line, the intro reads it verbatim. */
+  wordCount?: number;
+  /** One-line gist of the latest message (cached intro without its "From …" prefix), when known. */
+  gist?: string;
+  /** Inbox brief category, when the brief covers this thread. */
+  category?: 'needs_you' | 'fyi' | 'noise';
+  /** The latest message has a List-Unsubscribe header. */
+  hasUnsubscribe?: boolean;
+  /** An unsent draft exists for this thread (in Gmail or on screen). */
+  hasDraft?: boolean;
+  /** Images in the latest message; with wordCount 0 the card shows "N images · Original" instead of Read. */
+  imageCount?: number;
 }
 
 /**
@@ -363,8 +444,13 @@ export interface VoiceStyle {
 
 export const DEFAULT_VOICE_STYLE: VoiceStyle = { confirmations: 'auto', intros: 'auto', instructions: [] };
 
-/** Buttons on a voice card (POST /api/agent/action) — deterministic, same tools as the brain (§9.5). */
-export type CardActionKind = 'archive' | 'snooze' | 'star' | 'unstar' | 'move_to_inbox' | 'skip' | 'previous' | 'read' | 'read_draft';
+/**
+ * Buttons and keys on a voice card — deterministic, the same tools as the brain. They
+ * arrive as `card_action` event turns through /api/agent/turn under the session lock
+ * (docs/VOICE-UX.md §16.6a), each with its explicit threadId; `undo` reverses the
+ * undo-stack entry `undoId` (the latest when absent).
+ */
+export type CardActionKind = 'archive' | 'snooze' | 'star' | 'unstar' | 'move_to_inbox' | 'skip' | 'previous' | 'read' | 'read_draft' | 'undo';
 
 export interface SpeakRef {
   threadId?: string;
@@ -452,4 +538,9 @@ export function sendIsPending(pending: PendingSend | undefined | null): pending 
 }
 
 export const SEND_UNDO_WINDOW_MS = 5_000;
+/** Text mode's undo window for archive / star / snooze / move / batch (the banner). Voice uses the undo stack below. */
 export const ACTION_UNDO_WINDOW_MS = 5_000;
+/** Voice undo stack (docs/VOICE-UX.md §11): at most this many reversible actions … */
+export const UNDO_STACK_MAX = 10;
+/** … each at most this old. */
+export const UNDO_STACK_MAX_AGE_MS = 600_000;

@@ -1,9 +1,32 @@
 /**
  * Plain-text helpers owned by the brain (pure, isomorphic): HTML → text,
- * quote/signature stripping, paragraph splitting for read-aloud.
- * `extractTextFromHtml` and `stripQuotedAndSignature` are the v1 functions
- * moved out of lib/voice-agent.ts so the brain no longer depends on that file.
+ * quote/signature stripping, paragraph splitting for read-aloud, the readable
+ * body of a message. `extractTextFromHtml` and `stripQuotedAndSignature` are
+ * the v1 functions moved out of lib/voice-agent.ts so the brain no longer
+ * depends on that file. Shared with the client through read-plan.ts, so
+ * nothing here may import server code.
  */
+import type { EmailMessage, EmailThread } from '@/types';
+
+/** Gmail keeps unsent drafts inside the thread; they must never read as sent mail. */
+export function isDraftMessage(msg: Pick<EmailMessage, 'labels'>): boolean {
+  return (msg.labels || []).includes('DRAFT');
+}
+
+/** Messages that were actually sent or received (Gmail keeps unsent drafts inside the thread). */
+export function sentMessages(thread: Pick<EmailThread, 'messages'>): EmailMessage[] {
+  return thread.messages.filter((m) => !isDraftMessage(m));
+}
+
+/** Best readable body for a message (HTML-extracted when the plain text is thin). */
+export function messageBodyText(msg: Pick<EmailMessage, 'body' | 'bodyHtml'>): string {
+  let body = msg.body || '';
+  if (msg.bodyHtml) {
+    const fromHtml = extractTextFromHtml(msg.bodyHtml);
+    if (fromHtml.length > body.length * 1.5 || body.length < 50) body = fromHtml;
+  }
+  return body;
+}
 
 export function extractTextFromHtml(html: string): string {
   if (!html) return '';
