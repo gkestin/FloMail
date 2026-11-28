@@ -8,7 +8,7 @@
  * charDurationsMs}, contextId}; alignment times are cumulative per context (measured).
  * `{"error":"payment_required"|"quota_exceeded"}` or close 1008 = unavailable.
  */
-import { TTS_SAMPLE_RATE, type TtsGrant } from '../contract';
+import { NATIVE_SPEED_RANGE, TTS_SAMPLE_RATE, type TtsGrant } from '../contract';
 import { Emitter, SOCKET_OPEN, VoiceProviderError, browserSocket, type SocketFactory, type SocketLike } from '../emitter';
 import { base64ToInt16, pcmDurationMs } from '../pcm';
 import type { TtsAdapter, TtsAlignment, TtsEvents } from './types';
@@ -96,6 +96,7 @@ export class ElevenLabsTts implements TtsAdapter {
   private current: Context | null = null;
   private contexts = new Map<string, Context>();
   private cancelled = new Set<string>();
+  private speed: number | null = null;
 
   constructor(private readonly createSocket: SocketFactory = browserSocket) {}
 
@@ -176,7 +177,13 @@ export class ElevenLabsTts implements TtsAdapter {
     this.current = ctx;
     this.contexts.set(id, ctx);
     // The first message of a context carries the voice settings.
-    this.send({ text: ' ', context_id: id, voice_settings: { ...ELEVENLABS_VOICE_SETTINGS, speed: this.grant?.speed ?? 1 } });
+    this.send({ text: ' ', context_id: id, voice_settings: { ...ELEVENLABS_VOICE_SETTINGS, speed: this.speed ?? this.grant?.speed ?? 1 } });
+  }
+
+  /** Native speed is per context: the next utterance opens one at this speed (no reconnect). */
+  setSpeed(speed: number): number {
+    this.speed = Math.min(NATIVE_SPEED_RANGE.elevenlabs.max, Math.max(NATIVE_SPEED_RANGE.elevenlabs.min, speed));
+    return this.speed;
   }
 
   speak(text: string): void {

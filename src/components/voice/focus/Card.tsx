@@ -6,7 +6,7 @@
  * notes, a short email's body is what the intro reads. T1 (cyan side bar) is
  * the one thing being spoken right now; at most one at a time.
  */
-import { memo, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { EmailDraft, EmailMessage } from '@/types';
 import type { InboxBrief } from '@/lib/agent/types';
 import { FLASH_MS, visibleNotes, type VoiceCard, type VoiceNote } from '@/lib/agent/view-model';
@@ -182,13 +182,17 @@ export interface EmailCardProps {
   reveals: RevealStore;
   speed: number;
   onRead: () => void;
+  /** Body tap (setting "Tap opens and reads aloud"). */
+  onBodyTap?: () => void;
+  /** "Continue · 1:10 left" when the email has a reading place. */
+  continueLabel?: string | null;
   onMoveToInbox: () => void;
   /** Rendered after the body (the reading controller's tint lives on these paragraphs). */
   bodyRef?: (el: HTMLDivElement | null) => void;
 }
 
 /** The focus card's scroll content (header → gist → body → read row → notes → draft). */
-export const EmailCardContent = memo(function EmailCardContent({ model, card, draft, sending, reveals, speed, onRead, onMoveToInbox, bodyRef }: EmailCardProps) {
+export const EmailCardContent = memo(function EmailCardContent({ model, card, draft, sending, reveals, speed, onRead, onBodyTap, continueLabel, onMoveToInbox, bodyRef }: EmailCardProps) {
   const [earlierOpen, setEarlierOpen] = useState(false);
   const previewRef = useRef<HTMLDivElement | null>(null);
   const introSpeaking = useSpeaking(reveals, card?.introKey);
@@ -205,6 +209,40 @@ export const EmailCardContent = memo(function EmailCardContent({ model, card, dr
     return () => window.removeEventListener('resize', measure);
   });
   const imagesOnly = model.wordCount === 0 && model.images > 0;
+  // Short email (§4.2): the intro is "From <who> —" + the body verbatim; the sentence being heard is tinted
+  // in the body itself (DOM attributes from the audio clock, no React state per word).
+  const sentenceBody = !model.showGist && !!model.plan && !!card?.introKey;
+  const paragraphs = sentenceBody && model.plan ? model.plan.messages[0]?.blocks.filter((b) => b.kind === 'paragraph').map((b) => b.sentences) ?? [] : null;
+  const introKey = card?.introKey;
+  const introPrefix = card?.introPrefix ?? 0;
+  useEffect(() => {
+    const el = previewRef.current;
+    if (!paragraphs || !introKey || !el) return;
+    const flat = paragraphs.flat();
+    const starts: number[] = [];
+    let at = 0;
+    for (const sentence of flat) {
+      starts.push(at);
+      at += sentence.length + 1;
+    }
+    let lit = -1;
+    const apply = (): void => {
+      const r = reveals.get(introKey);
+      let index = -1;
+      if (r?.status === 'speaking') {
+        const chars = r.chars - introPrefix;
+        for (let i = 0; i < starts.length; i++) if (chars > starts[i]) index = i;
+      }
+      if (index === lit) return;
+      if (lit >= 0) el.querySelector(`[data-s="b.${lit}"]`)?.removeAttribute('data-on');
+      if (index >= 0) el.querySelector(`[data-s="b.${index}"]`)?.setAttribute('data-on', '1');
+      lit = index;
+    };
+    apply();
+    return reveals.subscribe(apply);
+    // paragraphs is derived from the plan (stable per email)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [introKey, introPrefix, reveals, model.plan]);
   return (
     <>
       <Header model={model} flash={card?.flash} inInbox={model.inInbox} onMoveToInbox={onMoveToInbox} />
@@ -216,15 +254,31 @@ export const EmailCardContent = memo(function EmailCardContent({ model, card, dr
           bodyRef?.(el);
         }}
         className={[s.preview, bodySpoken ? `${s.t1} ${s.previewSpk}` : ''].join(' ')}
-        onClick={onRead}
+        onClick={onBodyTap}
         data-testid="vf-body"
         data-t1={bodySpoken ? '1' : '0'}
       >
-        {model.paragraphs.map((p, i) => (
-          <p key={i} data-para={i}>
-            {p}
-          </p>
-        ))}
+        {paragraphs
+          ? (() => {
+              let n = 0;
+              return paragraphs.map((sentences, i) => (
+                <p key={i} data-para={i}>
+                  {sentences.map((sentence, j) => (
+                    <span key={j}>
+                      <span className={s.s} data-s={`b.${n++}`}>
+                        {sentence}
+                      </span>
+                      {j < sentences.length - 1 ? ' ' : ''}
+                    </span>
+                  ))}
+                </p>
+              ));
+            })()
+          : model.paragraphs.map((p, i) => (
+              <p key={i} data-para={i}>
+                {p}
+              </p>
+            ))}
       </div>
       <div className={s.readrow}>
         {imagesOnly ? (
@@ -234,7 +288,7 @@ export const EmailCardContent = memo(function EmailCardContent({ model, card, dr
         ) : (
           <button className={s.tbtn} onClick={onRead} data-testid="vf-read">
             <Icon name="play" small />
-            Read · {readDuration(model.wordCount, speed)}
+            {continueLabel ?? `Read · ${readDuration(model.wordCount, speed)}`}
           </button>
         )}
         {model.earlier.length > 0 && (

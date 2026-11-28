@@ -159,8 +159,9 @@ export function VoiceMode({ thread, folder = 'inbox', navQueue, onPreviousEmail,
       focus: focusOf(),
       draft: draftRef.current,
       threadId: propsRef.current.thread?.id,
-      ...(focusScreen ? { serverOwnedFocus: true, attention: attention.get(), displayedThreadId: displayedRef.current ?? undefined } : {}),
+      ...(focusScreen ? { serverOwnedFocus: true, attention: attention.get(), displayedThreadId: displayedRef.current ?? undefined, reading: feed.readingReport?.() ?? undefined } : {}),
     }),
+    localCommand: (text) => (focusScreen ? feed.localCommand?.(text) ?? false : false),
     prefs,
     // A spoken "undo" inside the send window must win over the client commit timer.
     onUserSpeech: () => agentRef.current.extendCommit(SPEECH_UNDO_GRACE_MS),
@@ -288,6 +289,7 @@ export function VoiceMode({ thread, folder = 'inbox', navQueue, onPreviousEmail,
         list={listThreads ?? []}
         speed={voiceSettings.speed}
         desktop={desktop}
+        tapReads={voiceSettings.tapReads}
         onOpenThread={(id) => onNavigateToThread?.(id)}
         onExit={exit}
         onDraftAction={(kind) => {

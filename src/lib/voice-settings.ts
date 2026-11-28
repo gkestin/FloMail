@@ -68,7 +68,7 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   instantCommands: true,
   showTimings: false,
   autoPauseMinutes: 5,
-  focusScreen: false,
+  focusScreen: true,
   tapReads: true,
 };
 

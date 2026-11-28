@@ -56,6 +56,11 @@ export interface TtsAdapter {
   endUtterance(): void;
   /** Barge-in: stop generating; audio that still arrives for the utterance is dropped. */
   cancel(): void;
+  /**
+   * Native speed for the NEXT utterance, when the vendor takes it per utterance
+   * (ElevenLabs: per context, VOICE-UX §8.5). Returns the speed it will use.
+   */
+  setSpeed?(speed: number): number;
   close(): void;
   on<K extends keyof TtsEvents>(type: K, fn: (payload: TtsEvents[K]) => void): () => void;
 }

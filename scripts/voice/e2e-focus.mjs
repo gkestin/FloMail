@@ -21,7 +21,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { buildTimeline } from './e2e-audio.mjs';
-import { MOCK_URLS, installAura, installElevenLabsTts, installFlux, installScribe } from './e2e-mocks.mjs';
+import { MOCK_URLS, installAura, installElevenLabsTts, installFlux, installScribe, voiceTiming } from './e2e-mocks.mjs';
 import { startNextDev } from './e2e-server.mjs';
 
 const require = createRequire(import.meta.url);
@@ -73,7 +73,7 @@ function mailFrom(fx, extra = true) {
 }
 
 /** Runs in the page: replays the fixture turn that matches each request. */
-function installBrain({ turns, delays }) {
+function installBrain({ turns, delays, planOverride }) {
   const norm = (t) => (t || '').toLowerCase().replace(/[^a-z0-9 ]/g, '').replace(/\s+/g, ' ').trim();
   const used = new Set();
   window.__requests = [];
@@ -96,6 +96,7 @@ function installBrain({ turns, delays }) {
     }
     if (e.type === 'undone' && e.undoId) e.undoId = window.__lastUndoId ?? e.undoId;
     if (e.type === 'item') e.header.date = now - 2 * 3_600_000;
+    if (e.type === 'reading' && planOverride) e.plan = { ...planOverride, threadId: e.plan.threadId };
     return e;
   };
   window.__mockTurn = (request) => {
@@ -132,6 +133,20 @@ function installSampler() {
       gistT1: root.querySelector('[data-testid="vf-gist"]')?.getAttribute('data-t1') === '1',
       bodyT1: root.querySelector('[data-testid="vf-body"]')?.getAttribute('data-t1') === '1',
       sentenceOn: root.querySelectorAll('[data-on="1"]').length,
+      onText: root.querySelector('[data-on="1"]')?.textContent ?? null,
+      paraActive: root.querySelector('p[data-state="active"]')?.getAttribute('data-block') ?? null,
+      marked: root.querySelector('[data-mk="1"]')?.textContent ?? null,
+      reading: root.querySelector('[data-testid="vf-reading"]')?.getAttribute('data-state') ?? null,
+      aside: root.querySelector('[data-testid="vf-aside"]') ? 'open' : root.querySelector('[data-testid="vf-aside-chip"]') ? 'chip' : null,
+      pill: !!root.querySelector('[data-testid="vf-back-to-reading"]'),
+      onPos: (() => {
+        const on = root.querySelector('[data-on="1"]');
+        const box = root.querySelector('[data-testid="vf-reading"]');
+        if (!on || !box) return null;
+        const a = on.getBoundingClientRect();
+        const b = box.getBoundingClientRect();
+        return { y: (a.top - b.top) / b.height, scrollable: box.scrollHeight > box.clientHeight + 4 };
+      })(),
       outcome: outcome?.getAttribute('data-kind') ?? null,
       dim: outcome?.getAttribute('data-dim') ?? null,
       status: root.querySelector('[data-testid="vf-status"]')?.textContent ?? null,
@@ -176,7 +191,7 @@ async function openPage(base, sc, viewport) {
   await page.addInitScript((mail) => {
     window.__mockMail = mail;
   }, mailFrom(fx, sc.extraMail !== false));
-  await page.addInitScript(installBrain, { turns: fx.turns, delays: sc.delays });
+  await page.addInitScript(installBrain, { turns: fx.turns, delays: sc.delays, planOverride: sc.plan ?? null });
   await page.addInitScript(installSampler);
   const params = new URLSearchParams({ screen: 'focus', autostart: '1', ...(sc.query ?? {}) });
   if (sc.attention === 'full') params.set('attention', 'full');
@@ -224,6 +239,61 @@ function ackToIntro(tr, schedule, introThread) {
 function framesOk(dom) {
   const bad = dom.filter((d) => d.primaries > 1 || d.t1 > 1);
   return { pass: bad.length === 0, detail: bad.length ? `${bad.length} frames: primaries ${Math.max(...bad.map((d) => d.primaries))}, T1 ${Math.max(...bad.map((d) => d.t1))}` : `${dom.length} frames` };
+}
+
+
+/**
+ * When each read sentence is heard, from independent ground truth: the mock voice's own timing
+ * (voiceTiming per text sent, cumulative per context) placed on the playback schedule.
+ */
+function sentenceHeardTimes(tr, schedule) {
+  const out = new Map();
+  const byUtt = new Map();
+  for (const e of tr) if (e.type === 'tts_feed') (byUtt.get(e.utteranceId) ?? byUtt.set(e.utteranceId, []).get(e.utteranceId)).push(e.text);
+  for (const [u, texts] of byUtt) {
+    const segs = schedule.entries.filter((x) => x.trackId === u).sort((a, b) => a.start - b.start);
+    if (!segs.length) continue;
+    let audioMs = 0;
+    for (const text of texts) {
+      // the segment holding audio offset `audioMs`
+      let acc = 0;
+      let seg = segs[segs.length - 1];
+      for (const x of segs) {
+        if (audioMs < acc + x.ms) {
+          seg = x;
+          break;
+        }
+        acc += x.ms;
+      }
+      const at = heardAt(schedule, seg.start + (audioMs - acc) / 1000);
+      (out.get(text) ?? out.set(text, []).get(text)).push(at);
+      audioMs += voiceTiming(`${text} `).totalMs;
+    }
+  }
+  return out;
+}
+
+function highlightNeverAhead(dom, heard) {
+  const onsets = [];
+  let prev = null;
+  for (const d of dom) {
+    if (d.onText && d.onText !== prev) onsets.push({ t: d.t, text: d.onText });
+    prev = d.onText;
+  }
+  // The same sentence can be scheduled in several stretches (an interrupted one, the resumed one):
+  // a highlight is early when NO occurrence of its sentence was heard by then.
+  const heardBy = (o) => Math.max(...(heard.get(o.text) ?? []).filter((t) => t <= o.t + 5));
+  const measured = onsets.filter((o) => heard.has(o.text));
+  const early = measured.filter((o) => !Number.isFinite(heardBy(o)));
+  const lag = measured.filter((o) => Number.isFinite(heardBy(o))).map((o) => o.t - heardBy(o));
+  return { pass: measured.length > 0 && early.length === 0, detail: measured.length ? `${measured.length} sentences, highlight ${Math.round(Math.min(...lag))}–${Math.round(Math.max(...lag))} ms after the audio${early.length ? `; EARLY: ${early.map((o) => o.text.slice(0, 30)).join(' | ')}` : ''}` : 'no sentence measured' };
+}
+
+/** A long newsletter, as the server would plan it (detach / follow). */
+function longPlan() {
+  const para = (i) => ({ kind: 'paragraph', sentences: [`Section ${i + 1} starts with a short line about the lab.`, 'It goes on with a second sentence that is a little longer, so that the paragraph wraps over several lines on a phone.', 'And it ends here.'] });
+  const blocks = Array.from({ length: 14 }, (_, i) => para(i));
+  return { version: 1, threadId: 'x', which: 'latest', messages: [{ messageId: 'fx-maya-m1', from: 'Maya Chen', blocks, words: 14 * 40, images: 0 }], words: 14 * 40, hash: '9999:long' };
 }
 
 // ── scenarios ──────────────────────────────────────────────────────────────────
@@ -432,6 +502,121 @@ const scenarios = [
       const status = await page.evaluate(() => document.querySelector('[data-testid="vf-status"]')?.textContent);
       results.push({ name: 'status "Muted — tap to talk"', pass: status === 'Muted — tap to talk', detail: status });
       await page.click('[data-testid="vf-mic"]');
+      return results;
+    },
+  },
+  {
+    id: 'reading',
+    fixture: 'read-start-resume',
+    delays: { 2: 1400 },
+    title: '"Read it." → reading view, sentence tint behind the audio; "Who is Maya?" → marker + aside; resume "Back to the email —"; "Stop." local; "Keep reading." from the server',
+    async run({ page, flux, desktop }) {
+      const results = [];
+      await waitTrace(page, turnsDone(1), 30_000);
+      await sleep(400);
+      flux.say('Read it.', 700);
+      const opened = await page.waitForSelector('[data-testid="vf-reading"][data-state="reading"]', { timeout: 15_000 }).then(() => true, () => false);
+      results.push({ name: 'the reading event opens the reading view and reading starts at once', pass: opened });
+      await page.waitForSelector('[data-on="1"]', { timeout: 10_000 }).catch(() => undefined);
+      await sleep(2200);
+      await shot(page, 'reading', desktop);
+      const header = await page.evaluate(() => document.querySelector('[data-testid="vf-reading-header"] [data-testid="vf-sender"]')?.textContent ?? null);
+      results.push({ name: 'identity stays: compact header with sender and count while reading (L14)', pass: !!header && header.includes('Maya Chen'), detail: header });
+      const transport = await page.$('[data-testid="vf-playpause"]');
+      results.push({ name: 'the transport replaces ⌨ in the dock; ⏸ is the one emphasized control', pass: !!transport && (await page.$$('[data-primary="1"]')).length === 1 });
+      const right = await page.evaluate(() => document.querySelector('[data-testid="vf-mic"]')?.getAttribute('data-button'));
+      results.push({ name: 'while the email is read the right button is the mic (not ■)', pass: right === 'mic', detail: right });
+      // A question mid-read.
+      flux.say('Who is Maya?', 900);
+      await page.waitForSelector('[data-mk="1"]', { timeout: 8000 }).catch(() => undefined);
+      await page.waitForSelector('[data-testid="vf-aside"]', { timeout: 8000 }).catch(() => undefined);
+      await sleep(1700);
+      await shot(page, 'interrupt', desktop);
+      const marked = await page.evaluate(() => document.querySelector('[data-mk="1"]')?.textContent ?? null);
+      results.push({ name: 'the interrupted sentence keeps a grey place marker', pass: !!marked, detail: marked ?? 'none' });
+      const requests = () => page.evaluate(() => window.__requests);
+      const q = (await requests()).find((r) => r.request.text && /maya/i.test(r.request.text));
+      results.push({ name: 'the question carries voice.reading {state: paused, place = the marker}', pass: q?.request.voice?.reading?.state === 'paused' && !!q.request.voice.reading.place && q.request.voice.reading.hash === '422:9163ee', detail: JSON.stringify(q?.request.voice?.reading ?? null) });
+      results.push({ name: 'read audio is not the agent\'s interrupted reply (no voice.interrupted)', pass: !q?.request.voice?.interrupted, detail: JSON.stringify(q?.request.voice?.interrupted ?? null) });
+      const resumed = await waitTrace(page, `(t) => t.some((e) => e.type === 'read' && e.lead)`, 15_000);
+      results.push({ name: 'after the answer and 1 s of quiet: "Back to the email —", the read goes on', pass: resumed });
+      await page.waitForSelector('[data-testid="vf-aside-chip"]', { timeout: 4000 }).catch(() => undefined);
+      await sleep(1600);
+      await shot(page, 'resumed', desktop);
+      const tr = await trace(page);
+      const lastRead = tr.filter((e) => e.type === 'read').at(-1);
+      const markerKey = q?.request.voice?.reading?.place;
+      results.push({ name: 'it resumes at the marked sentence', pass: !!lastRead && !!markerKey && lastRead.from.endsWith(`:${markerKey.message}.${markerKey.block}.${markerKey.sentence}`), detail: `${lastRead?.from} vs ${JSON.stringify(markerKey)}` });
+      const chip = await page.$('[data-testid="vf-aside-chip"]');
+      results.push({ name: 'the aside folded into a chip ("You asked: …")', pass: !!chip });
+      // "Stop." is local; "Keep reading." goes to the server, which resumes from the reported place.
+      const n = (await requests()).length;
+      flux.say('Stop.', 500);
+      await page.waitForSelector('[data-testid="vf-reading"][data-state="ended"]', { timeout: 6000 }).catch(() => undefined);
+      await sleep(400);
+      results.push({ name: '"Stop." is client-local: no turn to the brain, the read ends with its marker', pass: (await requests()).length === n && !!(await page.$('[data-testid="vf-reading"][data-state="ended"]')) });
+      flux.say('Keep reading.', 800);
+      await waitTrace(page, `(t) => t.filter((e) => e.type === 'read').length >= 3`, 15_000);
+      const kr = (await requests()).find((r) => r.request.text && /keep reading/i.test(r.request.text));
+      results.push({ name: '"Keep reading." after "stop" goes to the brain with voice.reading {state: ended}', pass: kr?.request.voice?.reading?.state === 'ended', detail: JSON.stringify(kr?.request.voice?.reading ?? null) });
+      await sleep(2500);
+      const dom = await page.evaluate(() => window.__dom);
+      const probe = await page.evaluate(() => window.__voiceProbe());
+      const heard = sentenceHeardTimes(await trace(page), probe.audio.schedule);
+      results.push({ name: 'the sentence highlight is never ahead of the audio', ...highlightNeverAhead(dom, heard) });
+      results.push({ name: '≤ 1 emphasized button and ≤ 1 T1 element in every frame', ...framesOk(dom) });
+      return results;
+    },
+  },
+  {
+    id: 'reading-aura',
+    fixture: 'read-start-resume',
+    tts: 'deepgram-aura',
+    phoneOnly: true,
+    title: 'Aura (no timestamps): paragraph bar + progress line, no sentence tint',
+    async run({ page, flux, desktop }) {
+      const results = [];
+      await waitTrace(page, turnsDone(1), 30_000);
+      await sleep(400);
+      flux.say('Read it.', 700);
+      await page.waitForSelector('p[data-state="active"]', { timeout: 15_000 }).catch(() => undefined);
+      await sleep(2500);
+      await shot(page, 'reading-aura', desktop);
+      const dom = await page.evaluate(() => window.__dom);
+      results.push({ name: 'paragraph highlight while reading', pass: dom.some((d) => d.paraActive) });
+      results.push({ name: 'no sentence tint without timestamps', pass: !dom.some((d) => d.sentenceOn > 0) });
+      return results;
+    },
+  },
+  {
+    id: 'detach',
+    fixture: 'read-start-resume',
+    plan: longPlan(),
+    title: 'A long read: following keeps the sentence in view; a wheel detaches it; "Back to reading" only while it is off screen',
+    async run({ page, flux, desktop }) {
+      const results = [];
+      await waitTrace(page, turnsDone(1), 30_000);
+      await sleep(400);
+      flux.say('Read it.', 700);
+      await page.waitForSelector('[data-on="1"]', { timeout: 15_000 }).catch(() => undefined);
+      // let it read through a few sentences (following)
+      await sleep(desktop ? 9000 : 7000);
+      const box = await page.$('[data-testid="vf-reading"]');
+      const bb = await box.boundingBox();
+      await page.mouse.move(bb.x + bb.width / 2, bb.y + bb.height / 2);
+      await page.mouse.wheel(0, 1800);
+      await sleep(500);
+      await shot(page, 'detached', desktop);
+      const pill = await page.$('[data-testid="vf-back-to-reading"]');
+      results.push({ name: 'scrolled away: the pill appears (the sentence is off screen)', pass: !!pill });
+      const dom1 = await page.evaluate(() => window.__dom);
+      const following = dom1.filter((d) => d.onPos && d.onPos.scrollable && !d.pill);
+      const outOfBand = following.filter((d) => d.onPos.y < -0.02 || d.onPos.y > 0.8);
+      results.push({ name: 'while following, the sentence stays in the view band (≤ 75 % + one line)', pass: following.length > 20 && outOfBand.length <= 3, detail: `${following.length} frames, ${outOfBand.length} out of band` });
+      if (pill) await pill.click();
+      await sleep(700);
+      const gone = !(await page.$('[data-testid="vf-back-to-reading"]'));
+      results.push({ name: '"Back to reading" scrolls back and follows again', pass: gone });
       return results;
     },
   },

@@ -90,6 +90,11 @@ export interface VoiceEngineOptions {
   hiddenPauseMs?: number;
   /** Earcons on (default true). */
   earcons?: () => boolean;
+  /**
+   * A final utterance the screen handles itself (the reader's control words while a
+   * read has a place, VOICE-UX §7.6.2). True = consumed: no turn goes to the brain.
+   */
+  localCommand?: (text: string) => boolean;
   trace?: TraceFn;
   audio?: { context?: () => AudioContext; elementRoute?: boolean; workletUrl?: string };
 }
@@ -187,6 +192,10 @@ export class VoiceEngine {
   private speechDisplayed: string | undefined;
   /** Last tap / key on a card (intros wait INTRO_HOLD_MS after rapid input, §7.1). */
   private lastInputAt = Number.NEGATIVE_INFINITY;
+  /** Read audio was cut (barge-in, a call, a turn replaced it): the reader keeps its place. */
+  private readCutListeners = new Set<(why: InterruptReason) => void>();
+  /** A speed chosen in the session (reading transport / "faster"), over the setting. */
+  private speedOverride: number | null = null;
 
   constructor(private readonly opts: VoiceEngineOptions) {
     this.trace = opts.trace ?? noTrace;
@@ -233,7 +242,7 @@ export class VoiceEngine {
     this.broker = new GrantBroker({
       fetchGrants: (request, attempt) => opts.transport.fetchGrants(request, attempt),
       sessionId: opts.sessionId,
-      prefs: () => opts.prefs(),
+      prefs: () => this.prefs(),
       threadId: () => opts.context().threadId,
       local: () => ({ stt: webSpeechSttSupported(), tts: webSpeechTtsSupported(), lang: typeof navigator !== 'undefined' ? navigator.language || 'en-US' : 'en-US' }),
       now: () => Date.now(),
@@ -268,7 +277,9 @@ export class VoiceEngine {
         ttsReady: (provider, grant) => {
           // Speed is the vendor's own (pitch-safe, VOICE-V3 §9.8): the grant says what it applies.
           // Playback never resamples (`playbackRate` stays 1).
-          this.ttsSpeed = grant.provider === 'webspeech' ? (grant.rate ?? opts.prefs().speed) : (grant.speed ?? 1);
+          this.ttsSpeed = grant.provider === 'webspeech' ? (grant.rate ?? this.prefs().speed) : (grant.speed ?? 1);
+          // A session speed for a voice that takes it per utterance (ElevenLabs).
+          if (this.speedOverride !== null && this.links.tts?.setSpeed) this.ttsSpeed = this.links.tts.setSpeed(this.speedOverride);
           if (this.view.get().tts !== provider) this.queue.resetRate();
           this.queue.setSilent(false);
           this.view.set({ tts: provider });
@@ -509,6 +520,67 @@ export class VoiceEngine {
     if (this.isLive()) void this.links.ensureTts();
   }
 
+  /**
+   * Read-aloud owned by the client (VOICE-UX §9): these sentences go to the
+   * voice as read items (never what the agent "said"), after `lead` if any.
+   * Paused / not connected: nothing plays (the reader keeps its place).
+   */
+  readAloud(items: ReadonlyArray<{ key: string; text: string }>, options: { threadId: string; lead?: string }): boolean {
+    if (this.ended || !this.isLive() || this.view.get().tts === null) return false;
+    this.touch();
+    // One stretch of read audio = one TTS utterance: open a turn unless one is open (a turn in flight).
+    const ownTurn = !this.queue.turnIsOpen;
+    if (ownTurn) this.queue.beginTurn();
+    if (options.lead) this.queue.pushSpeak(`${items[0]?.key ?? 'read'}~lead`, options.lead, { kind: 'read', threadId: options.threadId });
+    for (const item of items) this.queue.pushSpeak(item.key, item.text, { kind: 'read', threadId: options.threadId });
+    if (ownTurn) this.queue.endTurn();
+    this.reveals.apply(this.queue.collectReveals());
+    this.syncSpeech();
+    void this.links.ensureTts();
+    this.trace('read', { from: items[0]?.key, count: items.length, lead: options.lead });
+    return true;
+  }
+
+  /** Stops whatever is being said (the read) without aborting a turn. */
+  stopSpeech(): void {
+    const result = this.queue.interrupt();
+    this.playback?.stop(result.cancelled);
+    if (result.cut) this.pendingInterrupted = { spokenText: result.spokenText };
+    this.reveals.apply(this.queue.collectReveals());
+    this.syncSpeech();
+  }
+
+  /** Read audio was cut by something else than the reader (barge-in, a call, a turn replaced it). */
+  onReadCut(fn: (why: InterruptReason) => void): () => void {
+    this.readCutListeners.add(fn);
+    return () => this.readCutListeners.delete(fn);
+  }
+
+  /**
+   * Speaking speed for this session (reading transport, "faster"): native only
+   * (VOICE-UX §8.5). ElevenLabs takes it per context — the next utterance opens
+   * one at the new speed; Aura takes it per connection — the voice reconnects.
+   * Returns how it applies.
+   */
+  setSpeed(speed: number): 'context' | 'reconnect' | 'later' {
+    this.speedOverride = speed;
+    const tts = this.links.tts;
+    if (tts?.setSpeed) {
+      this.ttsSpeed = tts.setSpeed(speed);
+      this.trace('speed', { speed: this.ttsSpeed, how: 'context' });
+      return 'context';
+    }
+    if (!this.isLive()) return 'later';
+    this.trace('speed', { speed, how: 'reconnect' });
+    this.broker.reset();
+    void this.links.reopenTts();
+    return 'reconnect';
+  }
+
+  get speed(): number {
+    return this.ttsSpeed;
+  }
+
   /** Mute = the mic only (VOICE-UX §6): speech and reading go on. Never pause(), which closes the voice. */
   setMuted(on: boolean): void {
     if (this.view.get().muted === on) return;
@@ -572,6 +644,13 @@ export class VoiceEngine {
           break;
         case 'userFinal': {
           this.touch();
+          if (this.opts.localCommand?.(effect.text)) {
+            // The reader's control word: shown nowhere, sent nowhere (§7.6.2).
+            this.opts.reducer.update(dropLiveUser);
+            this.speechDisplayed = undefined;
+            this.trace('final', { text: effect.text, send: false, source: 'voice', local: true });
+            break;
+          }
           // Commit the bubble first; the request below carries exactly this string.
           const displayed = this.speechDisplayed ?? this.opts.context().displayedThreadId;
           this.opts.reducer.update((s) => commitLiveUser(s, effect.text, displayed));
@@ -829,6 +908,7 @@ export class VoiceEngine {
     }
     this.reveals.apply(this.queue.collectReveals());
     this.syncSpeech();
+    if (result.readCut) this.readCutListeners.forEach((fn) => fn(reason));
   }
 
   // ── playback graph: boundaries, cues, interruptions ────────────────────────
@@ -951,6 +1031,12 @@ export class VoiceEngine {
     this.input({ type: 'speech', pending: this.queue.pending, audible });
   }
 
+  /** The settings, with the session's speed over them. */
+  private prefs(): VoicePrefs {
+    const p = this.opts.prefs();
+    return this.speedOverride === null ? p : { ...p, speed: this.speedOverride };
+  }
+
   /** The mic sends silence when the user muted it, or while the agent talks with "Interrupt by voice" off. */
   private applyMute(): void {
     this.capture?.mute(this.view.get().muted || (this.wasAudible && !this.opts.prefs().voiceInterrupt));
@@ -996,6 +1082,7 @@ export class VoiceEngine {
     // Paused mid-sentence: the next turn still tells the brain how far it got.
     if (result.cut) this.pendingInterrupted = { spokenText: result.spokenText };
     this.reveals.apply(this.queue.collectReveals());
+    if (result.readCut) this.readCutListeners.forEach((fn) => fn('pause'));
     this.runner.abort();
     this.links.close();
     this.capture?.stop();

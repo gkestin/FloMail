@@ -180,6 +180,11 @@ export class SpeechQueue {
     }
   }
 
+  /** A turn's text may still arrive (between beginTurn and endTurn / an interruption). */
+  get turnIsOpen(): boolean {
+    return this.turnOpen;
+  }
+
   /** `assistant_text {final:false}`: more words of the model's reply. */
   pushDelta(key: string, delta: string, meta?: SpeechMeta): void {
     const item = this.item(key, meta);

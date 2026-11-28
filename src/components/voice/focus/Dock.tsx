@@ -38,11 +38,12 @@ export interface DockView {
   hint: string | null;
 }
 
-export function rightButtonFor(v: Pick<DockView, 'state' | 'muted' | 'error' | 'needsGesture'>): RightButton {
+export function rightButtonFor(v: Pick<DockView, 'state' | 'muted' | 'error' | 'needsGesture'>, readingPlays = false): RightButton {
   if (v.error && /microphone|mic/i.test(v.error)) return 'blocked';
   if (v.state === 'paused' || v.state === 'idle' || v.state === 'error' || v.needsGesture) return 'resume';
   if (v.state === 'connecting') return 'connecting';
-  if (v.state === 'thinking' || v.state === 'acting' || v.state === 'speaking') return 'stop';
+  // ■ = the agent is saying anything other than the email being read (§6); the read itself keeps the mic.
+  if (!readingPlays && (v.state === 'thinking' || v.state === 'acting' || v.state === 'speaking')) return 'stop';
   return v.muted ? 'muted' : 'mic';
 }
 
@@ -111,9 +112,11 @@ export interface DockProps {
   transport?: ReactNode;
   /** Reading status ("Reading · 1:10 left") replaces the conversational status. */
   readingStatus?: { text: string; indicator: 'spk' | 'ring' } | null;
+  /** The read is playing: the right button stays the mic. */
+  readingPlays?: boolean;
 }
 
-export function Dock({ view, reveals, onLevel, onRight, onSendText, onTyping, inputOpen, onInputOpen, transport, readingStatus }: DockProps) {
+export function Dock({ view, reveals, onLevel, onRight, onSendText, onTyping, inputOpen, onInputOpen, transport, readingStatus, readingPlays }: DockProps) {
   const slowThinking = useElapsed(view.state, SLOW_MS);
   const slowConnect = useElapsed(view.state, CONNECTING_LABEL_MS);
   const [typed, setTyped] = useState('');
@@ -122,7 +125,7 @@ export function Dock({ view, reveals, onLevel, onRight, onSendText, onTyping, in
     if (inputOpen) inputRef.current?.focus();
   }, [inputOpen]);
 
-  const right = rightButtonFor(view);
+  const right = rightButtonFor(view, readingPlays);
   let indicator: ReactNode = <div className={s.ind}><i className={s.dot} /></div>;
   let status = 'Listening';
   let sweep = false;
@@ -256,5 +259,25 @@ export function Dock({ view, reveals, onLevel, onRight, onSendText, onTyping, in
       )}
       {rightBtn}
     </div>
+  );
+}
+
+/** Reading transport (§6): [1.0×] [⟲ sentence] [⏸/▶] [⟳ paragraph]; ⏸ is the one emphasized control while reading. */
+export function Transport({ speed, playing, onSpeed, onBack, onToggle, onForward }: { speed: number; playing: boolean; onSpeed: () => void; onBack: () => void; onToggle: () => void; onForward: () => void }) {
+  return (
+    <>
+      <button className={[s.tb, s.tbSpd].join(' ')} onClick={onSpeed} aria-label={`Speed ${speed.toFixed(1)}×`} data-testid="vf-speed">
+        {speed.toFixed(1)}×
+      </button>
+      <button className={s.tb} onClick={onBack} aria-label="Repeat the sentence" data-testid="vf-repeat">
+        <Icon name="back" />
+      </button>
+      <button className={[s.tb, s.tbMain].join(' ')} onClick={onToggle} aria-label={playing ? 'Pause' : 'Continue'} data-testid="vf-playpause" data-primary="1">
+        <Icon name={playing ? 'pause' : 'play'} />
+      </button>
+      <button className={s.tb} onClick={onForward} aria-label="Next paragraph" data-testid="vf-next-para">
+        <Icon name="fwd" />
+      </button>
+    </>
   );
 }

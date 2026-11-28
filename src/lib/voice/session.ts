@@ -40,6 +40,8 @@ export interface UseVoiceSessionOptions {
   undoSend?: (apply: (result: UndoSendResult) => void) => Promise<unknown>;
   /** Pause after this long in a hidden tab (default 60 s on the web, never in the native shell). */
   hiddenPauseMs?: number;
+  /** A final utterance the screen handles itself (the reader's control words); true = consumed. */
+  localCommand?: (text: string) => boolean;
   trace?: TraceFn;
   audio?: { elementRoute?: boolean };
 }
@@ -99,6 +101,7 @@ export function useVoiceSession(opts: UseVoiceSessionOptions): VoiceSessionApi {
       // No per-turn sounds (VOICE-UX L19): outcome earcons come with the server's `speak` events.
       onEvent: (event) => optsRef.current.onEvent?.(event),
       earcons: () => optsRef.current.sounds !== false,
+      localCommand: (text) => optsRef.current.localCommand?.(text) ?? false,
       onUserSpeech: () => optsRef.current.onUserSpeech?.(),
       // Only when the screen can undo a send (decided at mount): without it "Stop" / "No" stay ordinary utterances.
       undoSend: opts.undoSend ? (apply) => optsRef.current.undoSend?.(apply) ?? Promise.resolve() : undefined,

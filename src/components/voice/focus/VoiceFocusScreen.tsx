@@ -23,17 +23,27 @@ import { matchReflex } from '@/lib/agent/reflex';
 import { dismissFailure, INBOX_CARD, outcomeSlot, RECEIPT_FULL_MS, toGo, type AgentViewState, type OutcomeView } from '@/lib/agent/view-model';
 import { RECEIPT_MS } from '@/lib/voice/contract';
 import { Choreographer, swapDirection, type CardRef, type Swap, type SwapDirection } from '@/lib/voice/choreographer';
-import type { CardAction } from '@/lib/voice/contract';
+import type { CardAction, ReadingReport } from '@/lib/voice/contract';
 import type { VoiceSessionApi } from '@/lib/voice/session';
 import type { SnoozeOptionId } from '@/lib/snooze-options';
 import { EmailCardContent, InboxCardContent, type InboxRow } from './Card';
 import { ActionBar, DoneSheet, OutcomeSlot, Rail, TopStrip, type RailItem } from './Chrome';
-import { Dock, type DockView, type RightButton } from './Dock';
+import { Dock, Transport, type DockView, type RightButton } from './Dock';
+import { ReadingView } from './ReadingView';
+import { useReading } from './useReading';
 import { actionsFor, cardModel, draftForThread, TOOL_ACTION, type ActionId } from './model';
 import s from './focus.module.css';
 
-/** Events of the live turn, in arrival order, with the reducer state after each. */
+/**
+ * The screen's line to the session that owns it: events of the live turn (arrival
+ * order, with the reducer state after each), and two hooks the engine calls —
+ * the reader's local control words and its place report for the next turn.
+ */
 export class EventFeed {
+  /** Set by the screen: a control word for the reader (true = consumed). */
+  localCommand: ((text: string) => boolean) | null = null;
+  /** Set by the screen: where the reader of the email on screen is (voice.reading). */
+  readingReport: (() => ReadingReport | null) | null = null;
   private listeners = new Set<(event: UIEvent, state: AgentViewState) => void>();
   emit(event: UIEvent, state: AgentViewState): void {
     for (const fn of [...this.listeners]) fn(event, state);
@@ -80,6 +90,8 @@ export interface VoiceFocusScreenProps {
   speed: number;
   /** Desktop layout (≥ 1024 px): rail on, done count only there. */
   desktop: boolean;
+  /** Setting "Tap opens and reads aloud" (§4.3). */
+  tapReads?: boolean;
   /** The user opened an email by hand (rail, inbox row, Done list). */
   onOpenThread: (threadId: string) => void;
   onExit: () => void;
@@ -194,6 +206,11 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
   );
   useEffect(() => session.engine?.onBoundary((b) => choreo.boundary(b)), [session.engine, choreo]);
 
+  // ── reading (§7.5–7.6) ────────────────────────────────────────────────────
+  const reading = useReading({ session, feed, view, displayed: shown ?? null, desktop: props.desktop });
+  const readingRef = useRef(reading);
+  readingRef.current = reading;
+
   // ── receipts (RECEIPT_MS timer), automatic retry ─────────────────────────
   // Receipts are timed by the screen from their ONSET on screen (below), not from the event; `now` re-renders.
   void now;
@@ -259,9 +276,10 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
   const draft = threadId ? draftForThread(view.draft, threadId) : null;
   const sending = !!view.pendingSend && (!view.pendingSend.threadId || view.pendingSend.threadId === threadId);
   const handled = new Set(shownFocus?.handled ?? []);
+  const readerSnap = threadId && reading.openFor === threadId ? reading.snapshot(threadId) : null;
   const actionSet = actionsFor(
     threadId && model
-      ? { kind: 'email', category: model.category, hasUnsubscribe: model.hasUnsubscribe, inInbox: model.inInbox, starred: model.starred, draft: !!draft, sending }
+      ? { kind: 'email', category: model.category, hasUnsubscribe: model.hasUnsubscribe, inInbox: model.inInbox, starred: model.starred, draft: !!draft, sending, reading: !!readerSnap }
       : { kind: 'inbox' },
   );
 
@@ -319,11 +337,17 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
       setPressed({ id, at: Date.now(), threadId: tid });
       const st = stateRef.current;
       switch (id) {
+        case 'read':
+          if (!tid) break;
+          // Open with a place: go on from it (no server turn). Open: pause / go on.
+          if (readingRef.current.openFor === tid) readingRef.current.toggle();
+          else if (readingRef.current.continueLabel(tid)) readingRef.current.continueReading(tid);
+          else session.cardAction({ kind: 'read', threadId: tid });
+          break;
         case 'archive':
         case 'star':
         case 'unstar':
         case 'move_to_inbox':
-        case 'read':
           if (tid) session.cardAction({ kind: id, threadId: tid });
           break;
         case 'reply':
@@ -463,6 +487,18 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
           <div className={s.cardwrap}>
             <div className={s.card} data-testid="vf-card" data-thread-id={threadId ?? ''}>
               <div className={s.stage} ref={scope}>
+                {model && readerSnap && threadId ? (
+                  <ReadingView
+                    model={model}
+                    reader={reading.reader(threadId) as NonNullable<ReturnType<typeof reading.reader>>}
+                    snapshot={readerSnap}
+                    reveals={session.reveals}
+                    exact={session.tts === 'elevenlabs'}
+                    asides={reading.asides(threadId, card?.notes ?? [])}
+                    notesCount={card?.notes.length ?? 0}
+                    onCollapse={reading.collapse}
+                  />
+                ) : (
                 <div className={s.scroll} data-scroll="1">
                   {model ? (
                     <EmailCardContent
@@ -473,12 +509,15 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
                       reveals={session.reveals}
                       speed={props.speed}
                       onRead={() => act('read')}
+                      onBodyTap={props.tapReads === false ? undefined : () => act('read')}
+                      continueLabel={threadId ? reading.continueLabel(threadId) : null}
                       onMoveToInbox={() => act('move_to_inbox')}
                     />
                   ) : (
                     <InboxCardContent brief={view.brief} rows={inboxRows} total={inboxRows.length} onOpen={openThread} />
                   )}
                 </div>
+                )}
               </div>
               <OutcomeSlot
                 outcome={outcome}
@@ -507,6 +546,9 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
             onTyping={session.typing}
             inputOpen={inputOpen}
             onInputOpen={setInputOpen}
+            transport={readerSnap ? <Transport speed={reading.speed} playing={reading.playing} onSpeed={reading.cycleSpeed} onBack={reading.back} onToggle={reading.toggle} onForward={reading.forward} /> : undefined}
+            readingStatus={readerSnap ? reading.status : null}
+            readingPlays={!!readerSnap && reading.playing}
           />
         </div>
       </div>
