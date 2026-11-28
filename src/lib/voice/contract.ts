@@ -194,8 +194,10 @@ export interface CardAction {
   threadId?: string;
   /** open_result: the row ('r2') or web source ('w2'); accept_offer: the offer id. */
   ref?: string;
-  /** open_result / results_more / close_results: the results set (`MailResults.id`). */
+  /** open_result / results_more / close_results / archive_rows: the results set (`MailResults.id`; absent = the most recent). */
   resultsId?: string;
+  /** archive_rows: the rows ('r2', 'r3' …). */
+  refs?: string[];
   /** kind 'snooze': the preset (lib/snooze-options.ts); 'custom' needs `customDate`. */
   option?: SnoozeOptionId;
   /** ISO 8601 with offset, for option 'custom'. */

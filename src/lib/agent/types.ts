@@ -749,7 +749,13 @@ export type CardActionKind =
   /** The offer primary when it has no card action of its own (`ref` = the offer id). */
   | 'accept_offer'
   /** Up one level (the focus stack), else the previous email. */
-  | 'back';
+  | 'back'
+  /**
+   * Archive these rows of a results set at once (`resultsId` + `refs`): the catch-up's FYI row
+   * "Archive all". The tap is the user's decision (the rows on screen are the preview): one
+   * batch on the undo stack, one receipt ("✓ Archived 4 · Undo").
+   */
+  | 'archive_rows';
 
 export interface SpeakRef {
   threadId?: string;
@@ -757,6 +763,14 @@ export interface SpeakRef {
   /** 0-based paragraph index within the message/draft, and the total. */
   part?: number;
   parts?: number;
+  /**
+   * The results set this line speaks about (docs/VOICE-TOOLS.md §3.5): the count line ("Three
+   * from Maya about the lab.", "best match first", "Since 9: …") carries it alone; a line about
+   * one row (a Full label, the intro of the result opened or walked to) also carries `row`.
+   */
+  resultsId?: string;
+  /** That row's ref ('r2'): the client moves the T1 bar to it while the line plays. */
+  row?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -843,6 +857,10 @@ export interface ToolResult {
    * the ack or to `spoken`). Honoured with `endTurn`, like `spoken`.
    */
   intro?: { threadId: string; text: string };
+  /** The `spoken` line is about a results set or one of its rows (SpeakRef.resultsId / row). */
+  spokenRef?: SpeakRef;
+  /** More canned lines after `spoken`, each its own speak segment with its own ref (one per row spoken about). */
+  lines?: Array<{ text: string; ref?: SpeakRef }>;
   /** A failure that may pass on a second try (Gmail refused or timed out); the client may re-send it. */
   retryable?: boolean;
   /** A failure in words: what was not done ("archive Parth's email") — tool_finished.what. */

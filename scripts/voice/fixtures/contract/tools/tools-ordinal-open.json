@@ -353,7 +353,10 @@
         {
           "type": "speak",
           "text": "Three from Maya about the lab.",
-          "kind": "canned"
+          "kind": "canned",
+          "ref": {
+            "resultsId": "res-cjnmf5"
+          }
         },
         {
           "type": "turn_metrics",
@@ -480,7 +483,9 @@
           "text": "From Maya Chen — Here is the rubric for the lab reports. Ten points for the analysis section. Maya",
           "kind": "intro",
           "ref": {
-            "threadId": "fx-maya-rubric"
+            "threadId": "fx-maya-rubric",
+            "resultsId": "res-cjnmf5",
+            "row": "r2"
           }
         },
         {

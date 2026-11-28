@@ -195,6 +195,11 @@ export async function cancelUnsubscribe(ctx: AgentContext, pending: PendingUnsub
 async function archiveThreads(ctx: AgentContext, args: Record<string, unknown>): Promise<ToolResult> {
   const ids = Array.isArray(args.thread_ids) ? (args.thread_ids as unknown[]).filter((t): t is string => typeof t === 'string').slice(0, 50) : [];
   const who = typeof args.who === 'string' ? args.who : 'them';
+  return archiveList(ctx, ids, { label: (n) => `Archived ${n} from ${who}`, full: (n) => `Archived the other ${n} from ${who}.`, failed: `the emails from ${who}` });
+}
+
+/** Archives `ids` as ONE batch (one receipt, one undo-stack entry); the ones in the queue being walked are flagged handled. */
+export async function archiveList(ctx: AgentContext, ids: string[], words: { label: (n: number) => string; full: (count: string) => string; failed: string }): Promise<ToolResult> {
   if (!ids.length) return fail('Nothing to archive.');
   const done: string[] = [];
   for (const id of ids) {
@@ -205,14 +210,14 @@ async function archiveThreads(ctx: AgentContext, args: Record<string, unknown>):
       console.warn('[archive_threads]', id, errorText(e));
     }
   }
-  if (!done.length) return { ...fail(`Could not archive the emails from ${who}.`), retryable: true };
-  await recordAction(ctx, { kind: 'batch', threadIds: done, label: `Archived ${done.length} from ${who}`, undoData: { action: 'archive', threadIds: done } });
+  if (!done.length) return { ...fail(`Could not archive ${words.failed}.`), retryable: true };
+  const label = words.label(done.length);
+  await recordAction(ctx, { kind: 'batch', threadIds: done, label, undoData: { action: 'archive', threadIds: done } });
   const full = !isBrief(ctx.attention);
-  const count = numberWord(done.length);
-  speakAck(ctx, done[0], { text: full ? `Archived the other ${count} from ${who}.` : '', earcon: 'done' });
+  speakAck(ctx, done[0], { text: full ? words.full(numberWord(done.length)) : '', earcon: 'done' });
   const inQueue = done.some((id) => ctx.session.focus.queue.includes(id));
   const advance = inQueue ? await advanceAfterRemoval(ctx, done) : NO_ADVANCE;
-  return { content: `Archived ${done.length} from ${who}.${advance.hint}`, ...continueInVoice(ctx, advance, false) };
+  return { content: `${label}.${done.length < ids.length ? ` ${ids.length - done.length} could not be archived.` : ''}${advance.hint}`, ...continueInVoice(ctx, advance, false) };
 }
 
 export const archiveThreadsTool: AgentTool = {

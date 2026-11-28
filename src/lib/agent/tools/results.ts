@@ -257,6 +257,11 @@ function modelRows(rows: ResultRow[], now: number, tz: string | undefined): stri
     .join('\n');
 }
 
+/** One spoken segment per row (Full labels, the aside): "Tuesday, December lab schedule." with the row's ref (C0.1). */
+function rowLines(stored: Pick<StoredResults, 'id'>, rows: ResultRow[], now: number, tz: string | undefined): Array<{ text: string; ref: { resultsId: string; row: string; threadId: string } }> {
+  return rows.map((r) => ({ text: `${spokenDay(r.date, now, tz)}, ${r.label}.`, ref: { resultsId: stored.id, row: r.ref, threadId: r.threadId } }));
+}
+
 // ---------------------------------------------------------------------------
 // The focus stack (§14.2): email → results → result → page, ≤ FOCUS_STACK_MAX
 // ---------------------------------------------------------------------------
@@ -348,8 +353,12 @@ function threadsOf(page: MailSearchPage): Map<string, string> {
   return hits;
 }
 
+/** A read is in progress of the email or the page on screen (§14.3: reading wins — the focus does not move). */
 function isReading(ctx: AgentContext): boolean {
-  return ctx.mode === 'voice' && !!ctx.reading && ctx.reading.state !== 'ended' && ctx.reading.threadId === ctx.session.focus.threadId;
+  const r = ctx.reading;
+  if (ctx.mode !== 'voice' || !r || r.state === 'ended') return false;
+  if (r.source === 'page') return ctx.session.focus.subject === 'page' && !!ctx.session.page && r.threadId === `page:${ctx.session.page.ref}`;
+  return r.threadId === ctx.session.focus.threadId;
 }
 
 async function searchMailRun(ctx: AgentContext, args: Record<string, unknown>): Promise<ToolResult> {
@@ -428,11 +437,11 @@ async function searchMailRun(ctx: AgentContext, args: Record<string, unknown>): 
   const forModel = rows.length
     ? `${rows.length} result${rows.length === 1 ? '' : 's'} (about ${total})${relaxed ? `; ${relaxed} to find them` : ''}:\n${modelRows(rows, now, tz)}`
     : `No results for ${trace.replace(/ → 0 results.*$/, '')}.`;
-  if (!rows.length) return { content: `${forModel} The app told the user.`, spoken: nothingLine(query, span), endTurn: query.intent !== 'answer', trace };
+  const setRef = { resultsId: stored.id };
+  if (!rows.length) return { content: `${forModel} The app told the user.`, spoken: nothingLine(query, span), spokenRef: setRef, endTurn: query.intent !== 'answer', trace };
   // While a read is in progress the focus never moves: the hits go in the aside (§14.3).
   if (reading) {
-    const labels = rows.slice(0, 3).map((r) => `${spokenDay(r.date, now, tz)}, ${r.label}`).join('; ');
-    return { content: `${forModel}\nShown beside the email being read; the focus did not move.`, spoken: `${countLine(rows.length, total, query)}: ${labels}.`, endTurn: query.intent !== 'answer', trace };
+    return { content: `${forModel}\nShown beside the email being read; the focus did not move.`, spoken: `${countLine(rows.length, total, query)}:`, spokenRef: setRef, lines: rowLines(stored, rows.slice(0, 3), now, tz), endTurn: query.intent !== 'answer', trace };
   }
   if (confident || queueMode) {
     const { threadId, arrival } = await openAt(ctx, stored, 0);
@@ -440,12 +449,16 @@ async function searchMailRun(ctx: AgentContext, args: Record<string, unknown>): 
     const lead = confident ? (full ? `Found it — from ${spokenDay(rows[0].date, now, tz)}.${whereItLives(rows[0])}` : 'Found it.') : `${countLine(rows.length, total, query)} — best match first.`;
     const content = `${forModel}\nOpened ${rows[0].ref} on screen${queueMode ? ` as 1 of ${refs.length} (say next to walk them)` : ''}.`;
     if (query.intent === 'answer') return { content: `${content} Answer the user's question about it (get_email gives its text).`, trace };
-    return { content: `${content} The app said: "${lead}"`, spoken: `${relaxedLine}${lead}`, intro, endTurn: true, trace };
+    // "Found it." is about the row it opens; "best match first" about the set.
+    const leadRef = confident ? { ...setRef, row: rows[0].ref, threadId: rows[0].threadId } : setRef;
+    return { content: `${content} The app said: "${lead}"`, spoken: `${relaxedLine}${lead}`, spokenRef: leadRef, intro, endTurn: true, trace };
   }
   setFocus(ctx, { ...resultsLevel(ctx.session.focus, stored), stack: stackUnder(ctx.session.focus) });
-  const line = full && rows.length <= 3 ? `${countLine(rows.length, total, query)}: ${rows.map((r) => `${spokenDay(r.date, now, tz)}, ${r.label}`).join('; ')}.` : `${countLine(rows.length, total, query)}.`;
+  const labelled = full && rows.length <= 3;
+  const line = labelled ? `${countLine(rows.length, total, query)}:` : `${countLine(rows.length, total, query)}.`;
   if (query.intent === 'answer') return { content: `${forModel}\nShown as the results card. Answer the user's question from these rows (open one with navigate open "r2" for its text).`, trace };
-  return { content: `${forModel}\nShown as the results card. The app said: "${line}"`, spoken: `${relaxedLine}${line}`, endTurn: true, trace };
+  const lines = labelled ? rowLines(stored, rows, now, tz) : [];
+  return { content: `${forModel}\nShown as the results card. The app said: "${[line, ...lines.map((l) => l.text)].join(' ')}"`, spoken: `${relaxedLine}${line}`, spokenRef: setRef, ...(lines.length ? { lines } : {}), endTurn: true, trace };
 }
 
 export const searchMailRunTool: AgentTool = {
@@ -521,13 +534,13 @@ async function catchUp(ctx: AgentContext, args: Record<string, unknown>): Promis
   };
   saveResults(ctx, stored);
   ctx.emit({ type: 'results', results: publicResults(stored) });
-  if (!rows.length) return { content: `Nothing new since ${spokenSince}.`, spoken: `Nothing new since ${spokenSince}.`, endTurn: true, trace };
+  if (!rows.length) return { content: `Nothing new since ${spokenSince}.`, spoken: `Nothing new since ${spokenSince}.`, spokenRef: { resultsId: stored.id }, endTurn: true, trace };
   const names = [...new Set(needs.map((r) => plainLabel(firstName(r.message.from))))].slice(0, 3);
   const who = names.length ? ` — ${names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0]}` : '';
   const line = `Since ${spokenSince}: ${numberWord(rows.length)} new, ${needs.length ? `${numberWord(needs.length)} need${needs.length === 1 ? 's' : ''} you${who}` : 'none that need you'}.`;
   const { threadId, arrival } = await openAt(ctx, stored, 0);
   const intro = await introFor(ctx, threadId, arrival, false); // found / opened, not "next"
-  return { content: `${rows.length} new since ${spokenSince} (needs-you first):\n${modelRows(rows, now, ctx.tz)}\nOpened r1; "next" walks them. The app said: "${line}"`, spoken: line, intro, endTurn: true, trace };
+  return { content: `${rows.length} new since ${spokenSince} (needs-you first):\n${modelRows(rows, now, ctx.tz)}\nOpened r1; "next" walks them. The app said: "${line}"`, spoken: line, spokenRef: { resultsId: stored.id }, intro, endTurn: true, trace };
 }
 
 export const catchUpTool: AgentTool = {
@@ -577,7 +590,7 @@ async function openRef(ctx: AgentContext, args: Record<string, unknown>): Promis
   const intro = await introFor(ctx, threadId, arrival, false); // found / opened, not "next"
   const where = full ? whereItLives(row).trim() : '';
   ctx.log({ kind: 'navigate', label: `Opened result ${ref}${row ? ` — “${row.subject}”` : ''}`, threadId });
-  return { content: `Opened ${ref} (${i + 1} of ${stored.refs.length} results).`, ...(where ? { spoken: where } : {}), intro, endTurn: true };
+  return { content: `Opened ${ref} (${i + 1} of ${stored.refs.length} results).`, ...(where ? { spoken: where, spokenRef: { resultsId: stored.id, row: ref, threadId } } : {}), intro, endTurn: true };
 }
 
 export const openRefTool: AgentTool = {
@@ -629,7 +642,7 @@ async function goBack(ctx: AgentContext, args: Record<string, unknown>): Promise
     const full = ctx.mode === 'voice' && !isBrief(ctx.attention);
     const line = stored?.mode === 'queue' && full ? `Back to the ${numberWord(n)} results — say next or narrow it.` : `Back to the ${numberWord(n)} results.`;
     ctx.log({ kind: 'navigate', label: 'Back to the search results' });
-    return { content: `Back on the results card. The app said: "${line}"`, spoken: line, endTurn: true };
+    return { content: `Back on the results card. The app said: "${line}"`, spoken: line, ...(top.resultsId ? { spokenRef: { resultsId: top.resultsId } } : {}), endTurn: true };
   }
   return backToBase(ctx);
 }
@@ -660,7 +673,7 @@ export async function resultsQueueEnd(ctx: AgentContext): Promise<ToolResult> {
       }
     }
   }
-  return { content: 'That was the last result.', spoken: 'That was the last result.', endTurn: true };
+  return { content: 'That was the last result.', spoken: 'That was the last result.', ...(stored ? { spokenRef: { resultsId: stored.id } } : {}), endTurn: true };
 }
 
 async function resultsMore(ctx: AgentContext, args: Record<string, unknown>): Promise<ToolResult> {
@@ -686,7 +699,7 @@ async function resultsMore(ctx: AgentContext, args: Record<string, unknown>): Pr
   ctx.emit({ type: 'results', results: { ...publicResults(next), rows: next.rows } });
   const focus = ctx.session.focus;
   if (inResults(focus) && focus.resultsId === next.id) setFocus(ctx, { ...focus, queue: next.refs.map((r) => r.threadId) });
-  return { content: `${rows.length} more:\n${modelRows(rows, ctx.now.getTime(), ctx.tz)}`, spoken: rows.length ? `${capitalized(numberWord(rows.length))} more.` : "That's all of them.", endTurn: true };
+  return { content: `${rows.length} more:\n${modelRows(rows, ctx.now.getTime(), ctx.tz)}`, spoken: rows.length ? `${capitalized(numberWord(rows.length))} more.` : "That's all of them.", spokenRef: { resultsId: next.id }, endTurn: true };
 }
 
 export const resultsMoreTool: AgentTool = {
@@ -697,6 +710,30 @@ export const resultsMoreTool: AgentTool = {
   readOnly: true,
   internal: true,
   execute: resultsMore,
+};
+
+/**
+ * archive_rows (C0.1): the catch-up FYI row's "Archive all" — the rows on screen are the
+ * preview, the tap is the confirm: one batch, one receipt ("✓ Archived 4 · Undo").
+ */
+async function archiveRows(ctx: AgentContext, args: Record<string, unknown>): Promise<ToolResult> {
+  const stored = storedOf(ctx);
+  const wanted = stringArg(args, 'results_id');
+  if (!stored || (wanted && wanted !== stored.id)) return fail('Those results are gone — nothing was archived.');
+  const refs = Array.isArray(args.refs) ? (args.refs as unknown[]).filter((r): r is string => typeof r === 'string') : [];
+  const ids = [...new Set(refs.map((ref) => stored.refs.find((r) => r.ref === ref)?.threadId).filter((id): id is string => !!id))];
+  if (!ids.length) return fail('None of those rows are in the results.');
+  const { archiveList } = await import('./unsubscribe');
+  return archiveList(ctx, ids, { label: (n) => `Archived ${n}`, full: (count) => `Archived ${count}.`, failed: 'them' });
+}
+
+export const archiveRowsTool: AgentTool = {
+  name: 'archive_rows',
+  description: 'Archive rows of a results set (internal; the card\'s Archive all).',
+  input_schema: { type: 'object', properties: {} },
+  statusLabel: 'Archiving them…',
+  internal: true,
+  execute: archiveRows,
 };
 
 export const closeResultsTool: AgentTool = {

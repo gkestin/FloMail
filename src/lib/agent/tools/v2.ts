@@ -162,8 +162,10 @@ export const readAloudTool: AgentTool = {
   }, ['what']),
   statusLabel: 'Reading it to you…',
   modes: ['voice'],
-  route(args) {
+  route(args, ctx) {
     const what = str(args, 'what') || 'email';
+    // On the page card "keep reading" continues the page (§14.4: "read it" means what is displayed).
+    if (what === 'resume' && ctx?.session?.focus.subject === 'page') return { name: 'read_page', args: { resume: true } };
     if (what === 'draft') return { name: 'read_draft_aloud', args: args.full === true ? { read: true } : {} };
     if (what === 'page') return { name: 'read_page', args: {} };
     if (what === 'resume') return { name: 'read_email_aloud', args: { resume: true } };
@@ -417,7 +419,7 @@ export const V1_TO_V2: Readonly<Record<string, Alias>> = {
   start_triage: (a) => ({ name: 'navigate', args: { action: 'start_triage', ...pick(a, ['include_fyi']) } }),
   read_email_aloud: (a) => ({ name: 'read_aloud', args: a.resume === true ? { what: 'resume' } : { what: 'email', which: str(a, 'which') === 'all' || str(a, 'which') === 'message' ? str(a, 'which') : 'latest', ...pick(a, ['message_id', 'thread_id']) } }),
   read_draft_aloud: (a) => ({ name: 'read_aloud', args: { what: 'draft', ...(a.read === true ? { full: true } : {}) } }),
-  read_page: () => ({ name: 'read_aloud', args: { what: 'page' } }),
+  read_page: (a) => ({ name: 'read_aloud', args: { what: a.resume === true ? 'resume' : 'page' } }),
   get_email_content: (a) => ({ name: 'get_email', args: str(a, 'message_number') ? { message: str(a, 'message_number') } : {} }),
   show_summary: (a) => ({ name: 'get_email', args: { show: 'summary', summary: str(a, 'summary') || '' } }),
   prepare_draft: (a) => ({ name: 'draft', args: { action: str(a, 'type') === 'new' ? 'new' : str(a, 'type') === 'forward' ? 'forward' : 'reply', ...pick(a, ['to', 'cc', 'bcc', 'subject', 'body']) } }),

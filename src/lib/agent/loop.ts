@@ -25,6 +25,7 @@ import { adminDb } from '@/lib/server/firebase-admin';
 import { topUpPeople } from './people';
 import { lastListOf, listLines } from './tools/results';
 import { pendingView } from './tools/unsubscribe';
+import { buildPagePlan } from './read-plan';
 import { getCachedBrief } from '@/lib/intelligence/brief';
 import { briefToSpoken } from '@/lib/intelligence/brief-text';
 import { getAccessTokenForUser } from '@/lib/server/google-tokens';
@@ -693,6 +694,8 @@ function maybeEmitModelNotice(ctx: AgentContext, notice: string | undefined): vo
  */
 function say(state: TurnState, text: string, kind: SpeakKind = 'canned', ref?: SpeakRef, earcon?: Earcon): void {
   const line = text.trim();
+  // The intro of an email in a results set being walked names its row (the client's T1 bar follows the audio).
+  if (kind === 'intro' && ref?.threadId && !ref.row) ref = withResultsRow(state.ctx.session, ref);
   if (!line && !(earcon && state.ctx.mode === 'voice')) return;
   if (state.ctx.mode === 'voice') {
     state.ctx.emit({ type: 'speak', text: line, kind, ...(ref ? { ref } : {}), ...(earcon ? { earcon } : {}) });
@@ -704,9 +707,30 @@ function say(state: TurnState, text: string, kind: SpeakKind = 'canned', ref?: S
   if (line) state.spoken.push(line);
 }
 
-/** Speaks what a tool left for after tool_finished: its canned line(s), then the intro of the email now in focus. */
-function sayToolEnding(state: TurnState, spoken: string[], intro: ToolResult['intro']): void {
-  if (spoken.length) say(state, spoken.join(' '));
+/** The row of the walked results set that `ref.threadId` is, when there is one. */
+function withResultsRow(session: AgentSession, ref: SpeakRef): SpeakRef {
+  const { focus } = session;
+  const stored = session.results;
+  if (focus.queueSource !== 'results' || !stored || stored.id !== focus.resultsId) return ref;
+  const row = stored.refs.find((r) => r.threadId === ref.threadId);
+  return row ? { ...ref, resultsId: stored.id, row: row.ref } : ref;
+}
+
+type CannedLine = { text: string; ref?: SpeakRef };
+
+/** The canned lines a tool result leaves for after tool_finished. */
+function cannedOf(result: ToolResult): CannedLine[] {
+  return [...(result.spoken ? [{ text: result.spoken, ...(result.spokenRef ? { ref: result.spokenRef } : {}) }] : []), ...(result.lines || [])];
+}
+
+/**
+ * Speaks what a tool left for after tool_finished: its canned line(s), then the intro of the email
+ * now in focus. Lines without a ref are one segment (as always); a line tied to a results set or
+ * row is its own segment, so the screen can follow it.
+ */
+function sayToolEnding(state: TurnState, spoken: CannedLine[], intro: ToolResult['intro']): void {
+  if (spoken.length && spoken.every((l) => !l.ref)) say(state, spoken.map((l) => l.text).join(' '));
+  else for (const l of spoken) say(state, l.text, 'canned', l.ref);
   if (intro) say(state, intro.text, 'intro', { threadId: intro.threadId });
 }
 
@@ -729,9 +753,34 @@ export function standingOffer(session: Pick<AgentSession, 'lastOffer' | 'focus' 
   return offer;
 }
 
-/** The client reader's report moves the session's read cursor (same email, same plan); a report without a cursor starts one. */
+/** The state block's line about a read of the page on screen (the email's own reading line does not cover it). */
+function pageReadingLines(session: AgentSession): string[] {
+  const id = openPageId(session);
+  const cursor = session.readCursor;
+  if (!id || !cursor || cursor.threadId !== id || !session.page) return [];
+  const blocks = buildPagePlan(session.page.ref, session.page.host, session.page.text).messages[0]?.blocks.length ?? 0;
+  const where = `paragraph ${cursor.place.block + 1} of ${blocks}`;
+  if (cursor.state === 'ended') return [`A read-aloud of the page (${asData(session.page.host)}) stopped at ${where}. Only if the user asks to go on, continue it (it resumes there).`];
+  return [`The user is listening to the page (${asData(session.page.host)}) being read aloud — ${cursor.state === 'paused' ? 'paused' : 'now'} at ${where}. Answer briefly; the reader goes on by itself.`];
+}
+
+/** The page on the page card, as the reader names it (`page:<ref>`), when one is open. */
+function openPageId(session: AgentSession): string | undefined {
+  return session.focus.subject === 'page' && session.page ? `page:${session.page.ref}` : undefined;
+}
+
+/**
+ * The client reader's report moves the session's read cursor (same email or page, same plan);
+ * a report without a cursor starts one. A page's cursor has the page id as its threadId.
+ */
 function followReader(ctx: AgentContext): void {
   const report = ctx.reading;
+  const pageId = openPageId(ctx.session);
+  if (report?.source === 'page') {
+    if (!pageId || report.threadId !== pageId) return;
+    ctx.patchSession({ readCursor: { threadId: pageId, which: 'all', hash: report.hash, place: report.place, state: report.state, at: report.at } });
+    return;
+  }
   if (!report || report.threadId !== ctx.session.focus.threadId) return;
   const cursor = ctx.session.readCursor;
   const same = cursor && cursor.threadId === report.threadId && cursor.hash === report.hash ? cursor : undefined;
@@ -764,8 +813,9 @@ function beginTurn(state: TurnState): void {
     if (session.lastOffer.kind === 'action' && ctx.mode === 'voice') ctx.emit({ type: 'offer', offer: null });
     ctx.patchSession({ lastOffer: undefined }); // an offer only stands for the very next turn
   }
-  // A cursor of another email, or one written before reading plans (no place), is gone.
-  if (session.readCursor && (session.readCursor.threadId !== session.focus.threadId || !session.readCursor.place)) ctx.patchSession({ readCursor: undefined });
+  // A cursor of another email (or of a page no longer open), or one written before reading plans (no place), is gone.
+  const cursorOf = session.readCursor?.threadId;
+  if (session.readCursor && ((cursorOf !== session.focus.threadId && cursorOf !== openPageId(session)) || !session.readCursor.place)) ctx.patchSession({ readCursor: undefined });
   followReader(ctx);
   if (session.pendingBatch && now - session.pendingBatch.at > BATCH_PENDING_MS) ctx.patchSession({ pendingBatch: undefined });
   // Written under the other tool set: renamed through the alias table, or turned into text (§13.22).
@@ -840,7 +890,7 @@ function buildStateBlock(state: TurnState, thread: EmailThread | null, displayed
   session.segment.draftSig = sig;
   const shown = ctx.pronounThreadId ? { threadId: ctx.pronounThreadId, label: displayed ? describeThread(displayed) : 'another email' } : undefined;
   const reading = ctx.mode === 'voice' && thread && thread.id === session.focus.threadId ? readingStateOf(ctx, thread) : undefined;
-  const list = listLines(session, ctx.now.getTime(), ctx.tz);
+  const list = [...listLines(session, ctx.now.getTime(), ctx.tz), ...pageReadingLines(session)];
   return textBlock(textForToolset(stateBlock({ now: ctx.now, tz: ctx.tz, session, thread, notes, draftUnchanged, interruption: state.interruption, displayed: shown, reading, list }), state.toolset));
 }
 
@@ -950,7 +1000,7 @@ async function runToolCalls(state: TurnState, calls: HistoryToolCall[], early: R
   const { ctx, timer } = state;
   const focusBefore = ctx.session.focus.threadId;
   const outcomes: ToolOutcome[] = [];
-  const canned: string[] = [];
+  const canned: CannedLine[] = [];
   let intro: ToolResult['intro'];
   let endTurn = false;
   let interrupted = false;
@@ -961,7 +1011,7 @@ async function runToolCalls(state: TurnState, calls: HistoryToolCall[], early: R
     if (WEB_TOOLS.has(internal.name) && !isFailure(result)) ctx.session.segment.webTainted = true;
     if (result.endTurn) {
       endTurn = true;
-      if (result.spoken) canned.push(result.spoken);
+      canned.push(...cannedOf(result));
       if (result.intro) intro = result.intro;
     }
     if (TOOLS_THAT_SHOW_THE_DRAFT.has(internal.name) && !isFailure(result) && ctx.session.draft) {
@@ -1194,7 +1244,7 @@ async function runReflexTool(state: TurnState, call: HistoryToolCall, run: Inter
     const failure = await failureSpeech(state, internal, result, about);
     say(state, failure.text, 'canned', failure.ref, failure.earcon);
   } else {
-    sayToolEnding(state, result.spoken ? [result.spoken] : [], result.intro);
+    sayToolEnding(state, cannedOf(result), result.intro);
   }
   const focusNow = ctx.session.focus.threadId;
   if (!result.intro && !result.endTurn && focusNow && focusNow !== focusBefore) {
