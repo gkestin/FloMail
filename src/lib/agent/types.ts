@@ -923,6 +923,8 @@ export function sendIsPending(pending: PendingSend | undefined | null): pending 
 }
 
 export const SEND_UNDO_WINDOW_MS = 5_000;
+/** How long a pending unsubscribe waits before it commits (VOICE-TOOLS §13.2). */
+export const UNSUBSCRIBE_UNDO_WINDOW_MS = 10_000;
 /** Text mode's undo window for archive / star / snooze / move / batch (the banner). Voice uses the undo stack below. */
 export const ACTION_UNDO_WINDOW_MS = 5_000;
 /** Voice undo stack (docs/VOICE-UX.md §11): at most this many reversible actions … */

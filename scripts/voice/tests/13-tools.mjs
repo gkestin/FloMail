@@ -553,10 +553,19 @@ export async function runReview({ test, load, assert, root }) {
     const sendThenUnsub = [send, unsub].reduce((st, e) => vm.applyUIEvent(st, e), vm.initialAgentView('voice'));
     assert.equal(vm.newerPending(sendThenUnsub)?.id, 'p1', 'the unsubscribe is newer: "undo" is the server\'s (it stops the unsubscribe and names it)');
     assert.equal(vm.outcomeSlot(sendThenUnsub, Date.now()).type, 'pending');
-    let unsubThenSend = [unsub].reduce((st, e) => vm.applyUIEvent(st, e), vm.initialAgentView('voice'));
-    unsubThenSend = { ...unsubThenSend, voice: { ...unsubThenSend.voice, pending: unsubThenSend.voice.pending.map((p) => ({ ...p, at: p.at - 1000 })) } };
-    unsubThenSend = vm.applyUIEvent(unsubThenSend, send);
+    // Server-clock order (the unsubscribe was created 3 s before the send), whatever the arrival order —
+    // a resync can deliver pending_action after send_pending.
+    const older = { ...unsub, pending: { ...unsub.pending, commitAt: send.pending.createdAt - 3_000 + 10_000 } };
+    let unsubThenSend = [older, send].reduce((st, e) => vm.applyUIEvent(st, e), vm.initialAgentView('voice'));
     assert.equal(vm.newerPending(unsubThenSend), null, 'the send is newer: the guard keeps it');
+    const resynced = [send, older].reduce((st, e) => vm.applyUIEvent(st, e), vm.initialAgentView('voice'));
+    assert.equal(vm.newerPending(resynced), null, 'arrival order after a resync does not make the older unsubscribe "newest"');
+    // every row counts, not just the last one; a retry moving commitAt keeps the item's creation time
+    const newer = { type: 'pending_action', pending: { id: 'p2', kind: 'unsubscribe', threadId: 't2', label: 'Unsubscribing from Substack', commitAt: send.pending.createdAt + 2_000 + 10_000 } };
+    let both = [newer, send, older].reduce((st, e) => vm.applyUIEvent(st, e), vm.initialAgentView('voice'));
+    assert.equal(vm.newerPending(both)?.id, 'p2', 'the newest row by server time wins even when it is not last');
+    both = vm.applyUIEvent(both, { ...newer, pending: { ...newer.pending, commitAt: newer.pending.commitAt + 60_000 } });
+    assert.equal(both.voice.pending.find((p) => p.id === 'p2').createdAt, newer.pending.commitAt - 10_000);
     assert.equal(vm.outcomeSlot(unsubThenSend, Date.now()).type, 'sending');
     // a reminder added to the same send keeps its time
     const again = vm.applyUIEvent(unsubThenSend, { ...send, pending: { ...send.pending, followUp: { dueAt: 1, label: 'Reminder Mon' } } });

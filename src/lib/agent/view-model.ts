@@ -26,6 +26,7 @@ import type {
   VoiceStyle,
   WaitingOnItem,
 } from '@/lib/agent/types';
+import { UNSUBSCRIBE_UNDO_WINDOW_MS } from '@/lib/agent/types';
 import type { ReadPlace, ReadPlan } from '@/lib/agent/read-plan';
 import { RECEIPT_MS, type CardAction, type ServerTurnMetrics } from '@/lib/voice/contract';
 
@@ -491,6 +492,8 @@ export interface VoiceSheet {
 /** A delayed action pinned in the outcome slot (§13.2, §14.9): "Unsubscribing from Klarna · Undo". */
 export interface VoicePending extends PendingActionView {
   at: number;
+  /** When the server created it (server clock): its first commitAt − the undo window; kept when commitAt moves. */
+  createdAt: number;
   /** The offer made with it ("Also archive 2"): the row carries it instead of the action bar. */
   offerId?: string;
 }
@@ -885,7 +888,7 @@ function applyVoiceItems(prev: AgentViewState, next: AgentViewState, event: UIEv
     case 'pending_action': {
       const p = event.pending;
       const known = v.pending.find((x) => x.id === p.id);
-      v = { ...v, pending: [...v.pending.filter((x) => x.id !== p.id), { ...p, at: known?.at ?? now, ...(known?.offerId ? { offerId: known.offerId } : {}) }], turn: { ...v.turn, acted: [...v.turn.acted, p.threadId] } };
+      v = { ...v, pending: [...v.pending.filter((x) => x.id !== p.id), { ...p, at: known?.at ?? now, createdAt: known?.createdAt ?? p.commitAt - UNSUBSCRIBE_UNDO_WINDOW_MS, ...(known?.offerId ? { offerId: known.offerId } : {}) }], turn: { ...v.turn, acted: [...v.turn.acted, p.threadId] } };
       if (!known) {
         // The card leaves at once, like an archive (§13.2); the Done list has it while it is pending.
         v = updateCard(v, p.threadId, (c) => ({ ...c, header: c.header ? { ...c.header, inInbox: false } : c.header, handled: { action: 'unsubscribe', at: now } }));
@@ -1135,10 +1138,13 @@ const MAX_ROW_LINES = 40;
  * pending item first). The send guard stands down then, and the screen's undo names the item.
  */
 export function newerPending(state: Pick<AgentViewState, 'voice' | 'pendingSend'>): VoicePending | null {
-  const p = state.voice.pending[state.voice.pending.length - 1];
+  // Server-clock order over every row (arrival order lies after a resync): the newest pending item…
+  let p: VoicePending | null = null;
+  for (const x of state.voice.pending) if (!p || x.createdAt > p.createdAt || (x.createdAt === p.createdAt && x.at >= p.at)) p = x;
   if (!p) return null;
+  // …counts only if it is newer than the pending send (both stamped by the server).
   if (!state.pendingSend) return p;
-  return state.voice.sendAt === null || p.at >= state.voice.sendAt ? p : null;
+  return p.createdAt >= state.pendingSend.createdAt ? p : null;
 }
 
 /**

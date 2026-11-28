@@ -100,7 +100,7 @@ export class PendingCommitter {
     if (!this.items.has(id)) return;
     // Still pending after the answer: when to look again.
     if (result.status === 'retrying') this.later(id, result.commitAt ?? this.deps.now() + COMMIT_RETRY_MS);
-    else if (result.status === 'busy') this.later(id, this.deps.now() + COMMIT_BUSY_MS);
+    else if (result.status === 'busy') this.later(id, result.commitAt ?? this.deps.now() + COMMIT_BUSY_MS);
     else if (result.status === 'not_due') this.later(id, result.commitAt ?? this.deps.now() + COMMIT_BUSY_MS);
   }
 

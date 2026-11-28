@@ -21,13 +21,14 @@ import { armPendingUnsubscribe, cancelPendingUnsubscribeTx } from '../pending-un
 import { isBrief, numberWord, undoAck } from '../speech-policy';
 import { plainLabel } from '../text';
 import type { AgentContext, AgentSession, AgentTool, PendingActionView, ToolResult, UndoEntry } from '../types';
+import { UNSUBSCRIBE_UNDO_WINDOW_MS } from '../types';
 import { advanceAfterRemoval, arriveAt, continueInVoice, NO_ADVANCE, reinsertAfterCurrent, setFocus, unflag } from './focus';
 import { errorText, fail, isToolResult, requireTargetThread, spokenFirstName, spokenFullName } from './helpers';
 import { recordAction, speakAck } from './record';
 import { isJustLeft } from './actions';
 import { turnSeed } from './results';
 
-export const UNSUBSCRIBE_DELAY_MS = 10_000;
+export const UNSUBSCRIBE_DELAY_MS = UNSUBSCRIBE_UNDO_WINDOW_MS;
 
 export interface PendingUnsubscribe {
   id: string;
