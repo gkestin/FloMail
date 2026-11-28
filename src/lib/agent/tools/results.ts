@@ -21,7 +21,7 @@ import type { MessageMeta, ThreadMeta } from '@/lib/intelligence/gmail-lite';
 import { introNow } from '../intros';
 import { mailOf, type MailSearchPage } from '../mail-backend';
 import { catchUpSince, compileWhen, dateOperators, spokenClock, spokenDay, type DateSpan } from '../mail-dates';
-import { loadPeople, resolvePerson, type PersonMatch } from '../people';
+import { loadPeople, nameScore, resolvePerson, type PersonMatch } from '../people';
 import { isBrief, numberWord } from '../speech-policy';
 import { asData, plainLabel } from '../text';
 import { FOCUS_STACK_MAX, type AgentContext, type AgentSession, type AgentTool, type MailQuery, type MailResults, type ResultBadge, type ResultRow, type SessionFocus, type ToolResult } from '../types';
@@ -100,11 +100,14 @@ interface Compiled {
 }
 
 /** The ONE compiled query (§13.10). Spam / trash only when asked. */
-export function compileQuery(query: MailQuery, people: Array<{ email: string }>, span: DateSpan | null): Compiled {
+export function compileQuery(query: MailQuery, people: Array<{ email: string }>, span: DateSpan | null, options: { literal?: boolean } = {}): Compiled {
   if (query.raw_query) return { q: query.raw_query };
   const parts: string[] = [];
   if (query.person) {
-    const who = people.length ? `(${quoteOr(people.map((p) => p.email))})` : `(${query.person.replace(/[()":]/g, ' ').trim()})`;
+    const said = query.person.replace(/[()":{}]/g, ' ').replace(/\s+/g, ' ').trim();
+    // A fuzzy match (score < 1) may be the wrong person: the name as said is searched too (minor 3).
+    const literal = options.literal && said ? [/\s/.test(said) ? `"${said}"` : said] : [];
+    const who = people.length ? `(${quoteOr([...people.map((p) => p.email), ...literal])})` : `(${said})`;
     if (query.direction === 'to') parts.push(`to:${who}`);
     else if (query.direction === 'any') parts.push(`{from:${who} to:${who}}`);
     else parts.push(`from:${who}`);
@@ -192,7 +195,7 @@ function toRow(r: Ranked, i: number, userEmail: string, displayed: string | unde
     snippet: plainLabel(r.message.snippet || '').slice(0, 140),
     messageCount: r.thread.messages.length,
     unread: r.thread.labelIds.includes('UNREAD'),
-    hasAttachments: !!query.has?.includes('attachment') || !!query.has?.includes('pdf'),
+    hasAttachments: r.thread.messages.some((m) => m.hasAttachments) || (!!query.has?.length && (query.has.includes('attachment') || query.has.includes('pdf'))),
     badges: badgesOf(r.thread, userEmail, displayed),
   };
 }
@@ -381,7 +384,8 @@ async function searchMailRun(ctx: AgentContext, args: Record<string, unknown>): 
     people = top ? resolution.matches.filter((m) => m === top || (m.name && top.name && m.name.toLowerCase() === top.name.toLowerCase() && top.score - m.score < 0.1)).slice(0, 3) : [];
   }
   const span = compileWhen(query.when, now, tz);
-  const compiled = compileQuery(query, people, span);
+  const exact = !!people[0] && !!query.person && nameScore(query.person, people[0]) >= 1;
+  const compiled = compileQuery(query, people, span, { literal: !exact });
   let page: MailSearchPage;
   let relaxed: string | undefined;
   try {

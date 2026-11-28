@@ -111,6 +111,8 @@ const SESSION_LOCK_WAIT_MS = 45_000;
 export const STILL_WORKING_LINE = "I'm still working on the previous request — give me a moment.";
 /** An offer stands this long after the user can have heard it. */
 const OFFER_TTL_MS = 60_000;
+/** The web sources row shows this many (tools/web.ts SOURCES_SHOWN). */
+const WEB_SOURCES_SHOWN = 3;
 /** What a turn said, as kept with its id for a duplicate request. */
 const MAX_STORED_SPOKEN_CHARS = 600;
 /** How long a duplicate waits for a turn that is still running on another instance. */
@@ -599,14 +601,25 @@ async function failureWhat(ctx: AgentContext, internal: InternalCall, result: To
  */
 function bufferedContext(ctx: AgentContext): { child: AgentContext; flush: () => void } {
   const ops: Array<() => void> = [];
+  // Its own session copy (minor 1): a read-only run may still move the focus (a search shows its results) — those
+  // writes land in the copy and reach the real session only at flush, so an aborted or parallel run stays whole.
+  const session: AgentSession = { ...ctx.session };
   const child: AgentContext = {
     ...ctx,
+    session,
     // Status goes out at once (T1); what the run produced waits for its turn in call order.
     emit: (event) => (event.type === 'tool_started' || event.type === 'tool_status' ? ctx.emit(event) : ops.push(() => ctx.emit(event))),
-    patchSession: (patch) => ops.push(() => ctx.patchSession(patch)),
+    patchSession: (patch) => {
+      Object.assign(session, patch);
+      ops.push(() => ctx.patchSession(patch));
+    },
     log: (entry) => ops.push(() => ctx.log(entry)),
     say: ctx.say ? (line) => ops.push(() => ctx.say?.(line)) : undefined,
+    getFocusThread: () => (session.focus.threadId ? ctx.getThread(session.focus.threadId) : Promise.resolve(null)),
   };
+  BUFFERED.add(child);
+  const toolset = TOOLSETS.get(ctx);
+  if (toolset) TOOLSETS.set(child, toolset);
   return {
     child,
     flush: () => {
@@ -617,6 +630,9 @@ function bufferedContext(ctx: AgentContext): { child: AgentContext; flush: () =>
     },
   };
 }
+
+/** Contexts that already hold their run's writes back (bufferedContext). */
+const BUFFERED = new WeakSet<AgentContext>();
 
 /**
  * Runs one call as the model (or a reflex, recorded under the active set's names) made it.
@@ -635,7 +651,17 @@ async function executeToolCall(ctx: AgentContext, call: HistoryToolCall, run?: I
   };
   if (!resolved) return unknown(`ERROR: Unknown tool "${plainLabel(call.name).slice(0, 60)}".`);
   const { tool, args } = resolved;
+  // The model names only the tools it is offered: a code-only tool (an offer's archive_threads, a route's
+  // search_mail_run …) is never the model's to call (minor 4). Reflexes, taps and offers pass `run`.
+  if (!run && getTool(call.name)?.internal) return unknown(`ERROR: Unknown tool "${plainLabel(call.name).slice(0, 60)}".`);
   if (tool.modes && !tool.modes.includes(ctx.mode)) return unknown(`ERROR: "${call.name}" is not available in ${ctx.mode} mode.`);
+  // A read-only run holds its session writes back until it ends (minor 1): one the user cancels leaves nothing behind.
+  if (tool.readOnly && !BUFFERED.has(ctx)) {
+    const buffer = bufferedContext(ctx);
+    const out = await executeToolCall(buffer.child, call, run, early);
+    if (!out.aborted) buffer.flush();
+    return out;
+  }
   const label = statusLabelFor(tool, args);
   const threadId = aboutThread(ctx, args);
   const focusBefore = ctx.session.focus.threadId;
@@ -972,6 +998,8 @@ function knownUrls(session: AgentSession): string[] {
 async function gateRefusal(state: TurnState, call: HistoryToolCall): Promise<string | null> {
   const { ctx } = state;
   if (state.userText === undefined) return null;
+  // A code-only name is not the model's to call at all: executeToolCall answers "Unknown tool" (minor 4).
+  if (getTool(call.name)?.internal) return null;
   const resolved = resolveCall(call.name, call.args, ctx.session);
   if (!resolved) return null;
   const internal = { name: resolved.name, args: resolved.args };
@@ -1233,10 +1261,16 @@ function reflexFor(state: TurnState, text: string): ReflexAction | null {
 }
 
 /** The most recent list for ordinals: its kind and size (mail results or web sources). */
-function listState(session: AgentSession): { kind: 'mail' | 'web'; size: number } | undefined {
+function listState(session: AgentSession): { kind: 'mail' | 'web'; size: number; shown: number } | undefined {
   const list = lastListOf(session, Date.now());
   if (!list) return undefined;
-  return { kind: list.kind, size: list.kind === 'web' ? session.web?.refs.length ?? 0 : session.results?.refs.length ?? 0 };
+  // "The last one" is the last row the user SEES (minor 7): the rows on the card (≤ 8), the sources row (≤ 3).
+  if (list.kind === 'web') {
+    const size = session.web?.refs.length ?? 0;
+    return { kind: 'web', size, shown: Math.min(size, WEB_SOURCES_SHOWN) };
+  }
+  const size = session.results?.refs.length ?? 0;
+  return { kind: 'mail', size, shown: session.results?.rows.length ?? size };
 }
 
 /** A pending unsubscribe is the newest pending item ("undo" cancels it first, §14.1). */

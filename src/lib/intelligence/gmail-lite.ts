@@ -28,6 +28,7 @@ const META_HEADERS = [
   'List-Id',
   'Precedence',
   'Auto-Submitted',
+  'Content-Type',
 ];
 
 export interface AddressMeta {
@@ -52,6 +53,8 @@ export interface MessageMeta {
   listId?: string;
   precedence?: string;
   autoSubmitted?: string;
+  /** The message carries files (top-level multipart/mixed). */
+  hasAttachments?: boolean;
 }
 
 export interface ThreadMeta {
@@ -77,7 +80,7 @@ interface GmailMessageResource {
   labelIds?: string[];
   snippet?: string;
   internalDate?: string;
-  payload?: { headers?: GmailHeader[] };
+  payload?: { mimeType?: string; headers?: GmailHeader[] };
 }
 
 interface GmailThreadResource {
@@ -157,6 +160,8 @@ export function parseMessageMeta(msg: GmailMessageResource): MessageMeta {
     listId: optional('List-Id'),
     precedence: optional('Precedence'),
     autoSubmitted: optional('Auto-Submitted'),
+    // A message with files is multipart/mixed at the top (inline images alone are multipart/related).
+    hasAttachments: /^multipart\/mixed/i.test(header(headers, 'Content-Type') || msg.payload?.mimeType || ''),
   };
 }
 
@@ -206,9 +211,12 @@ function metaQuery(): string {
   return `format=metadata&${META_HEADERS.map((h) => `metadataHeaders=${h}`).join('&')}`;
 }
 
+/** Only what toThreadMeta reads (a partial response: smaller and faster to parse, minor 6). */
+const THREAD_META_FIELDS = 'id,historyId,messages(id,threadId,labelIds,snippet,internalDate,payload(mimeType,headers))';
+
 /** threads.get with format=metadata (headers + snippet + labels, no bodies). 10 quota units. */
 export async function fetchThreadMeta(accessToken: string, threadId: string, signal?: AbortSignal): Promise<ThreadMeta> {
-  const data = await gmailGet<GmailThreadResource>(accessToken, `threads/${threadId}?${metaQuery()}`, signal);
+  const data = await gmailGet<GmailThreadResource>(accessToken, `threads/${threadId}?${metaQuery()}&fields=${encodeURIComponent(THREAD_META_FIELDS)}`, signal);
   return toThreadMeta(data);
 }
 

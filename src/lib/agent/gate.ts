@@ -168,6 +168,21 @@ export function webQueryRefusal(query: string, input: Pick<GateInput, 'userText'
   return null;
 }
 
+/** Canonical JSON (keys sorted; `more` is the model's pacing, not the action). */
+function canonical(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
+  if (value && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>).filter(([k, v]) => k !== 'more' && v !== undefined).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonical(v)}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+/** The model's call does what the offer would (an offer of archive_threads [a, b] is not a call on [a, b, c]). */
+export function sameArgs(offered: Record<string, unknown>, called: Record<string, unknown>): boolean {
+  return canonical(offered) === canonical(called);
+}
+
 /** Why the model's call must not run (an error for the model), or null when it may. */
 export function gateCall(call: InternalCall, input: GateInput): string | null {
   if (input.userText === undefined) return null;
@@ -176,8 +191,8 @@ export function gateCall(call: InternalCall, input: GateInput): string | null {
   if (!kind) return null;
   if (kind === 'open_url') return urlProvenance(call, input);
   const words = normalizeUtterance(input.userText);
-  // "Yes" to the app's own offer runs exactly that action.
-  if (input.offerRun && input.offerRun.name === call.name && isAffirmative(input.userText)) return null;
+  // "Yes" to the app's own offer runs exactly that action — the same tool AND the same arguments (minor 4).
+  if (input.offerRun && input.offerRun.name === call.name && sameArgs(input.offerRun.args, call.args) && isAffirmative(input.userText)) return null;
   if (kind === 'batch' && input.batchPending && isAffirmative(input.userText)) return null;
   const target = typeof call.args.thread_id === 'string' ? call.args.thread_id : undefined;
   const otherEmail = !!input.targetIsRef || (!!target && target !== input.displayedThreadId);

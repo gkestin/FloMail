@@ -63,14 +63,31 @@ function orList(names: string[]): string {
   return names.length <= 2 ? names.join(' or ') : `${names.slice(0, -1).join(', ')} or ${names[names.length - 1]}`;
 }
 
+/** The label list, once per session for a few minutes (minor 6: "file it", "and that one too" — one labels.list). */
+const LABELS_FRESH_MS = 5 * 60_000;
+const labelCache = new Map<string, { at: number; labels: MailLabel[] }>();
+
+async function sessionLabels(ctx: AgentContext): Promise<MailLabel[]> {
+  const key = `${ctx.uid}|${ctx.session.id}`;
+  const now = Date.now();
+  const hit = labelCache.get(key);
+  if (hit && now - hit.at < LABELS_FRESH_MS) return hit.labels;
+  const labels = await mailOf(ctx).labels(ctx.signal);
+  if (labelCache.size > 200) labelCache.delete(labelCache.keys().next().value as string);
+  labelCache.set(key, { at: now, labels });
+  return labels;
+}
+
 async function labelEmail(ctx: AgentContext, args: Record<string, unknown>, remove: boolean): Promise<import('../types').ToolResult> {
-  const thread = await requireTargetThread(ctx, args);
+  // The thread and the label list are independent: fetched together.
+  const [thread, listed] = await Promise.all([requireTargetThread(ctx, args), sessionLabels(ctx).then((l) => ({ l }), (e: unknown) => ({ e }))]);
   if (isToolResult(thread)) return thread;
   const said = stringArg(args, 'label')?.trim();
   if (!said) return fail('Which label?');
   let labels: MailLabel[];
   try {
-    labels = userLabels(await mailOf(ctx).labels(ctx.signal));
+    if ('e' in listed) throw listed.e;
+    labels = userLabels(listed.l);
   } catch (e) {
     return { ...fail(`Could not read your labels: ${errorText(e)}.`), retryable: true };
   }

@@ -49,7 +49,7 @@ export interface ReflexState {
   /** "Undo" goes to the undo stack's own ordering first: a newer pending unsubscribe, or a reminder on the pending send (§14.1). */
   undoFirst?: boolean;
   /** The most recently shown list, while fresh (docs/VOICE-TOOLS.md §14.4): ordinals mean it. */
-  list?: { kind: 'mail' | 'web'; size: number };
+  list?: { kind: 'mail' | 'web'; size: number; /** Rows on screen ("the last one" = the last of these). */ shown?: number };
 }
 
 export const MAX_REFLEX_WORDS = 6;
@@ -150,7 +150,7 @@ function ordinalAction(utterance: string, state: ReflexState): ReflexAction | nu
   const m = ORDINAL.exec(utterance);
   if (!m || !state.list) return null;
   const word = m[4] ?? m[3];
-  const n = word === 'last' ? state.list.size : ORDINALS[word];
+  const n = word === 'last' ? state.list.shown ?? state.list.size : ORDINALS[word];
   if (!n || (state.list.kind === 'mail' && n > state.list.size)) return null;
   return tool('open_ref', { ref: `${state.list.kind === 'web' ? 'w' : 'r'}${n}` });
 }

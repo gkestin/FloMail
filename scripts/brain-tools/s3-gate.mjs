@@ -20,7 +20,8 @@ export async function run({ test, testAsync, assert, jiti, root, turn, doc, addT
     assert.equal(gate.gateCall({ name: 'prepare_draft', args: { type: 'reply' } }, on), null, 'a reply draft sends nothing (send has its own gate)');
     assert.match(gate.gateCall({ name: 'confirm_batch', args: {} }, on), /^ERROR/);
     assert.equal(gate.gateCall({ name: 'confirm_batch', args: {} }, { ...on, userText: 'Yes.', batchPending: true }), null, 'yes to the preview');
-    assert.equal(gate.gateCall({ name: 'archive_threads', args: { thread_ids: ['x', 'y'] } }, { ...on, userText: 'Yes.', offerRun: { name: 'archive_threads', args: {} } }), null, 'yes to the app\'s own offer');
+    assert.equal(gate.gateCall({ name: 'archive_threads', args: { thread_ids: ['x', 'y'] } }, { ...on, userText: 'Yes.', offerRun: { name: 'archive_threads', args: { thread_ids: ['x', 'y'] } } }), null, 'yes to the app\'s own offer');
+    assert.match(gate.gateCall({ name: 'archive_threads', args: { thread_ids: ['x', 'y', 'z'] } }, { ...on, userText: 'Yes.', offerRun: { name: 'archive_threads', args: { thread_ids: ['x', 'y'] } } }), /^ERROR/, 'minor 4: the same tool with other arguments is not the offer');
     assert.match(gate.gateCall({ name: 'archive_threads', args: { thread_ids: ['x', 'y'] } }, { ...on, userText: 'Yes.' }), /^ERROR/, 'a yes with no offer of the app');
     assert.equal(gate.gateCall({ name: 'get_email_content', args: {} }, { ...on, webTainted: true }), null, 'reading is never gated');
     assert.equal(gate.gateCall({ name: 'archive_email', args: { thread_id: 'b' } }, { displayedThreadId: 'a' }), null, 'event turns (taps) are the user\'s own decision');

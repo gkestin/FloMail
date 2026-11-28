@@ -429,4 +429,95 @@ export async function run(h) {
     const stale = await turn({ sessionId: sid, toolset: 'v2', event: 'card_action', voice: { attention: 'eyes-free', cardAction: { kind: 'accept_offer', ref: 'off-m8' } } });
     assert.deepEqual(stale.of('speak').map((e) => e.text), ['That offer has expired.']);
   });
+
+  // ── minors ──
+  const results = await jiti.import(path.join(root, 'src/lib/agent/tools/results.ts'));
+  const reflex = await jiti.import(path.join(root, 'src/lib/agent/reflex.ts'));
+  const lite = await jiti.import(path.join(root, 'src/lib/intelligence/gmail-lite.ts'));
+  const { runFollowUpsJob } = await jiti.import(path.join(root, 'src/lib/server/jobs/follow-ups.ts'));
+  const peopleOf = (uid, entries) => {
+    store.set(`users/${uid}/agentIndex/people`, { entries: entries.map((e) => ({ count: 3, last: Date.now() - 86_400_000, ...e })), updatedAt: Date.now() });
+    people.forgetPeople(uid);
+  };
+
+  await testAsync('S9 · minor 1: a read-only run cut off by the user leaves the session as it was — also after an action in the same step (its search had already moved the focus to the results)', async () => {
+    addThread('n1p', 'Parth Nikumbh <parth@example.edu>', 'Project', 'Thursday?');
+    for (let i = 1; i <= 4; i++) addThread(`n1b${i}`, 'Bursar <bursar@college.edu>', `Tuition notice ${i}`, `Your tuition statement number ${i} is ready.`);
+    peopleOf('u1', [{ name: 'Bursar', email: 'bursar@college.edu' }]);
+    gmail.search = new Map([['from:(bursar@college.edu)', ['n1b1', 'n1b2', 'n1b3', 'n1b4']]]);
+    const sid = 'voice:s9-min1';
+    await turn({ sessionId: sid, toolset: 'v2', event: 'open', focusPatch: focusOn('n1p'), voice: { attention: 'eyes-free' } });
+    const ctl = new AbortController();
+    gmail.hook = (u) => (/\/threads\/n1b\d\?format=full/.test(u) ? ctl.abort() : undefined);
+    try {
+      await turn({ sessionId: sid, toolset: 'v2', userText: 'Star this and find the bursar emails.', signal: ctl.signal, voice: { attention: 'eyes-free', reflex: false } }, [{ toolCalls: [{ id: 'toolu_min1_s', name: 'mail_act', args: { action: 'star', more: true } }, { id: 'toolu_min1_q', name: 'search_mail', args: { person: 'the bursar', intent: 'find' } }] }]);
+    } finally {
+      gmail.hook = null;
+      gmail.search = new Map();
+    }
+    assert.ok(ctl.signal.aborted, 'the search reached its queue before the cut');
+    assert.deepEqual([doc(sid).focus.threadId, doc(sid).focus.subject, doc(sid).focus.queueSource, doc(sid).results], ['n1p', undefined, 'voice', undefined], 'nothing of the cancelled search stands');
+    assert.ok(gmail.threads.get('n1p').messages[0].labelIds.includes('STARRED'), 'the action before it stands');
+  });
+
+  await testAsync('S9 · minor 3: a fuzzy person match (score < 1) also searches the name as said — never only the guess', async () => {
+    assert.equal(results.compileQuery({ person: 'Mya' }, [{ email: 'maya@example.edu' }], null, { literal: true }).q, 'from:(maya@example.edu OR Mya)');
+    assert.equal(results.compileQuery({ person: 'Maya Chenn', direction: 'to' }, [{ email: 'maya@example.edu' }], null, { literal: true }).q, 'to:(maya@example.edu OR "Maya Chenn")');
+    assert.equal(results.compileQuery({ person: 'Maya' }, [{ email: 'maya@example.edu' }], null).q, 'from:(maya@example.edu)', 'an exact match is the address alone');
+    peopleOf('u1', [{ name: 'Maya Chen', email: 'maya@example.edu', count: 12 }]);
+    addThread('n3a', 'Parth Nikumbh <parth@example.edu>', 'Project', 'Thursday?');
+    const before = gmail.calls.length;
+    await turn({ sessionId: 'voice:s9-min3', toolset: 'v2', userText: 'Find the email from Mya.', focusPatch: focusOn('n3a'), voice: { attention: 'screen' } }, [{ toolCalls: [{ id: 'toolu_min3', name: 'search_mail', args: { person: 'Mya', intent: 'find' } }] }]);
+    const qs = gmail.calls.slice(before).filter((c) => /\/messages\?/.test(c.url)).map((c) => new URLSearchParams(c.url.split('?')[1]).get('q'));
+    assert.deepEqual(qs, ['from:(maya@example.edu OR Mya)']);
+  });
+
+  await testAsync('S9 · minor 4: the model cannot call a code-only tool by name (an offer\'s archive_threads, a route\'s search_mail_run) — and a "yes" passes the gate only for the offer\'s own arguments', async () => {
+    addThread('n4a', 'Klarna <news@klarna.com>', 'Deal', 'Shop now.');
+    addThread('n4b', 'Klarna <news@klarna.com>', 'Deal 2', 'Shop now.');
+    const sid = 'voice:s9-min4';
+    const t = await turn({ sessionId: sid, toolset: 'v2', userText: 'Yes.', focusPatch: focusOn('n4a', ['n4a', 'n4b']), voice: { attention: 'screen', reflex: false } }, [{ toolCalls: [{ id: 'toolu_min4a', name: 'archive_threads', args: { thread_ids: ['n4a', 'n4b'] } }, { id: 'toolu_min4b', name: 'search_mail_run', args: { person: 'Klarna' } }] }, { text: 'Which ones?' }]);
+    assert.equal(t.of('action').length, 0);
+    assert.match(JSON.stringify(t.calls[1].messages), /Unknown tool \\"archive_threads\\"[\s\S]*Unknown tool \\"search_mail_run\\"/);
+    assert.ok(['n4a', 'n4b'].every((id) => gmail.threads.get(id).messages[0].labelIds.includes('INBOX')));
+  });
+
+  await testAsync('S9 · minor 6: one labels.list per session (cached), the thread and the labels fetched together; thread headers ask only for the fields they read', async () => {
+    addThread('n6a', 'Dana Wu <dana@corp.com>', 'Receipt 1', 'Thanks for your order.');
+    addThread('n6b', 'Dana Wu <dana@corp.com>', 'Receipt 2', 'Thanks for your order.');
+    gmail.labels = [{ id: 'Label_r6', name: 'Receipts' }];
+    const sid = 'voice:s9-min6';
+    const before = gmail.calls.length;
+    await turn({ sessionId: sid, toolset: 'v2', userText: 'File it under receipts.', focusPatch: focusOn('n6a', ['n6a', 'n6b']), voice: { attention: 'screen' } }, [{ toolCalls: [{ id: 'toolu_min6a', name: 'mail_act', args: { action: 'label', label: 'receipts' } }] }]);
+    await turn({ sessionId: sid, toolset: 'v2', userText: 'That one too.', focusPatch: focusOn('n6b', ['n6a', 'n6b']), voice: { attention: 'screen' } }, [{ toolCalls: [{ id: 'toolu_min6b', name: 'mail_act', args: { action: 'label', label: 'receipts' } }] }]);
+    gmail.labels = null;
+    assert.equal(gmail.calls.slice(before).filter((c) => /\/labels$/.test(c.url)).length, 1, 'labels.list once');
+    assert.ok(['n6a', 'n6b'].every((id) => gmail.threads.get(id).messages[0].labelIds.includes('Label_r6')));
+    const metaCall = [...gmail.calls].reverse().find((c) => /\/threads\/[^/?]+\?format=metadata.*metadataHeaders=Content-Type/.test(c.url));
+    assert.match(decodeURIComponent(metaCall.url), /&fields=id,historyId,messages\(id,threadId,labelIds,snippet,internalDate,payload\(mimeType,headers\)\)$/);
+  });
+
+  test('S9 · minor 7: a row has attachments when its thread does (multipart/mixed), not only when the query asked; "the last one" is the last row SHOWN', () => {
+    const msg = (ct) => lite.parseMessageMeta({ id: 'm', threadId: 't', internalDate: '1', payload: { mimeType: ct, headers: [{ name: 'From', value: 'A <a@x.example>' }, ...(ct ? [{ name: 'Content-Type', value: `${ct}; boundary="b"` }] : [])] } });
+    assert.deepEqual([msg('multipart/mixed').hasAttachments, msg('multipart/alternative').hasAttachments, msg('multipart/related').hasAttachments, msg(undefined).hasAttachments], [true, false, false, false]);
+    const list = { kind: 'mail', size: 14, shown: 8 };
+    assert.deepEqual(reflex.matchReflex('open the last one', { hasThread: true, list }), { kind: 'tool', tool: 'open_ref', args: { ref: 'r8' } });
+    assert.deepEqual(reflex.matchReflex('the second one', { hasThread: true, list }), { kind: 'tool', tool: 'open_ref', args: { ref: 'r2' } });
+  });
+
+  await testAsync('S9 · minor 8: a reminder whose thread is gone is dropped (not retried on every run); a blip retries later; one failing again and again is dropped after five', async () => {
+    const uid = 'u9f';
+    const now = Date.now();
+    const rec = (id, extra = {}) => store.set(`users/${uid}/followUps/${id}`, { threadId: id, dueAt: now - 1, since: now - 5000, label: 'Reminder', createdAt: now - 9000, ...extra });
+    rec('gone');
+    rec('blip');
+    rec('tired', { attempts: 4 });
+    const err = (status) => Object.assign(new Error(`Gmail threads failed: ${status}`), { status });
+    const backend = { threadHeaders: async ([id]) => Promise.reject(err(id === 'gone' ? 404 : 503)), modify: async () => undefined };
+    const out = await runFollowUpsJob(now, { backendFor: async () => backend, userEmailOf: async () => 'greg@example.com', noReplyLabelOf: async () => 'Label_noreply' });
+    assert.deepEqual([out.scanned, out.dropped, out.errors.length], [3, 2, 1]);
+    assert.deepEqual([store.has(`users/${uid}/followUps/gone`), store.has(`users/${uid}/followUps/tired`)], [false, false]);
+    const blip = store.get(`users/${uid}/followUps/blip`);
+    assert.ok(blip.attempts === 1 && blip.dueAt > now + 60_000, 'a blip waits before the next try');
+  });
 }
