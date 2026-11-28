@@ -4,7 +4,7 @@
  * Isomorphic: types and constants only. See docs/VOICE-V3.md.
  */
 
-import type { AttentionMode, CardActionKind } from '@/lib/agent/types';
+import type { AttentionMode, CardActionKind, UIEvent } from '@/lib/agent/types';
 import type { ReadPlace } from '@/lib/agent/read-plan';
 import type { SnoozeOptionId } from '@/lib/snooze-options';
 
@@ -225,6 +225,43 @@ export interface ReadingReport {
   state: 'reading' | 'paused' | 'ended';
   /** Epoch ms of the report (when the place was last current). */
   at: number;
+}
+
+/**
+ * POST /api/agent/commit-pending (docs/VOICE-TOOLS.md §13.2): commit ONE pending item now — the
+ * client calls it at the item's commitAt (or at once when the tab closes, by sendBeacon). Several
+ * unsubscribes may be pending at once (newsletter triage), each with its own id; a request names one.
+ */
+export interface PendingCommitRequest {
+  sessionId: string;
+  kind: 'unsubscribe';
+  /**
+   * The pending item (`pending_action.pending.id`). Required for an early commit; a request
+   * without it (older clients) commits only the session's items that are already due.
+   */
+  id: string;
+  /** sendBeacon (no Authorization header): the Firebase ID token in the body. */
+  idToken?: string;
+}
+
+export interface PendingCommitResponse {
+  /**
+   * done — committed now · retrying — a transient failure: still pending (undo still works) with a
+   * new commitAt · failed — given up (the email is back in the inbox) · busy — another commit holds
+   * it right now · not_due — commitAt is still ahead (requests without an id) · gone — not pending
+   * any more (committed, undone or failed earlier: the events say which, when the server still knows).
+   */
+  status: 'done' | 'retrying' | 'failed' | 'busy' | 'not_due' | 'gone';
+  /**
+   * Through the same reducer as a turn's: done → pending_committed · retrying → pending_action with
+   * the new commitAt · failed → pending_cancelled + tool_finished (Retry) · gone → pending_committed
+   * or pending_cancelled (what became of it), or none · busy / not_due → none.
+   */
+  events: UIEvent[];
+  /** Said only on a failure (the commit itself is silent, §14.9). */
+  spoken?: string;
+  /** busy / not_due / retrying: ask again after this long (a busy commit usually ends within seconds). */
+  retryAfterMs?: number;
 }
 
 /** How long a receipt stays in the outcome slot (client). Voice "undo" outlives it (UNDO_STACK_MAX_AGE_MS). */

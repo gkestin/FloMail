@@ -412,7 +412,11 @@ export type UIEvent =
       what?: string;
       /** T8: the run in human words for the Done list / Transcript ("Searched all mail: from Maya Chen, about “lab” → 3 results"). */
       trace?: string;
-      /** The call was started (tool_started went out) but never ran: an earlier call of the step ended the turn or moved the focus. */
+      /**
+       * The call never ran and that is no failure: an earlier call of the step ended the turn or moved
+       * the focus ("Not run"), or the T5 gate held it for the user's OK (summary "Needs your OK";
+       * the model asks). With `ok: true` — the client shows no "Couldn't …" line for it.
+       */
       skipped?: true;
     }
   /** `webId`: the answer is about that `web_results` set (the client shows it in the answer sheet with its sources). */
@@ -520,6 +524,7 @@ export type UIEvent =
    * {kind:'undo', undoId: pending.id} (or voice "undo": pending items first, §14.1).
    * The send_* events stay as they are for sends.
    */
+  /** A pending item, or the same id again with a new commitAt (a commit that will be retried); several may be pending at once. */
   | { type: 'pending_action'; pending: PendingActionView }
   /** It went through (silently: no speech, §14.9). */
   | { type: 'pending_committed'; id: string; kind: PendingActionKind }

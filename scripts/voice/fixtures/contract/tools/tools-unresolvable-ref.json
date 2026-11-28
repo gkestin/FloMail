@@ -1,0 +1,288 @@
+{
+  "$schema": "FloMail voice contract fixture v2 — tools layer (docs/VOICE-TOOLS.md §14). match \"partial\": types and order exact; given fields must match; others unchecked.",
+  "name": "tools-unresolvable-ref",
+  "milestone": "S9",
+  "match": "partial",
+  "description": "Two results on the card; \"Unsubscribe from the third one.\" → the model calls unsubscribe {thread: \"r3\"}. A ref that names no row FAILS (\"There's no r3 in these results\") — it never falls back to the email on screen (the one the user left, which has a one-click list): no pending_action, nothing archived, nothing posted; the model asks which one. (The T5 gate also treats every ref target as another email — strict.)",
+  "volatile": [
+    "undoUntil",
+    "undo.id",
+    "undo.expiresAt",
+    "undoId",
+    "summary",
+    "metrics",
+    "callId",
+    "results.at",
+    "pending.commitAt",
+    "pending.createdAt"
+  ],
+  "setup": {
+    "now": "2026-11-27T15:38:00.000Z",
+    "tz": "America/New_York",
+    "userEmail": "greg@example.com",
+    "toolset": "v2",
+    "threads": [
+      {
+        "id": "fx-parth",
+        "from": "Parth Nikumbh <parth@example.edu>",
+        "subject": "Thanks for the class",
+        "labels": [
+          "INBOX",
+          "UNREAD"
+        ],
+        "date": "2026-11-26T22:00:00.000Z",
+        "body": "Hi Greg,\n\nThanks for a great class today. Could we talk about my final project during office hours on Thursday?\n\nBest,\nParth",
+        "headers": {
+          "List-Unsubscribe": "<https://parth.example/u>",
+          "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"
+        }
+      },
+      {
+        "id": "fx-maya-lab",
+        "from": "Maya Chen <maya@example.edu>",
+        "subject": "December lab schedule + room change",
+        "labels": [
+          "INBOX"
+        ],
+        "date": "2026-11-24T14:00:00.000Z",
+        "headers": {
+          "List-Unsubscribe": "<https://lists.example.edu/u?m=1>",
+          "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"
+        },
+        "body": "Hi all,\n\nThe Thursday section moves to SC 304 starting next week. Writeups for the final lab are due on December 12th.\n\nThanks,\nMaya"
+      },
+      {
+        "id": "fx-maya-rubric",
+        "from": "Maya Chen <maya@example.edu>",
+        "subject": "Re: Lab report rubric",
+        "labels": [],
+        "date": "2026-11-03T15:00:00.000Z",
+        "body": "Here is the rubric for the lab reports. Ten points for the analysis section.\n\nMaya"
+      }
+    ],
+    "people": [
+      {
+        "name": "Maya Chen",
+        "email": "maya@example.edu",
+        "count": 12
+      },
+      {
+        "name": "Parth Nikumbh",
+        "email": "parth@example.edu",
+        "count": 4
+      }
+    ],
+    "search": [
+      {
+        "q": "from:(maya@example.edu) lab",
+        "threadIds": [
+          "fx-maya-lab",
+          "fx-maya-rubric"
+        ]
+      }
+    ],
+    "http": {
+      "POST https://parth.example/u": 200,
+      "POST https://lists.example.edu/u?m=1": 200
+    },
+    "dns": {
+      "parth.example": "93.184.216.41",
+      "lists.example.edu": "93.184.216.42"
+    },
+    "intros": {
+      "fx-parth": "From Parth: he wants to talk about his final project on Thursday."
+    }
+  },
+  "turns": [
+    {
+      "request": {
+        "sessionId": "voice:fx-bad-ref",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "event": "open",
+        "focus": {
+          "folder": "inbox",
+          "threadId": "fx-parth",
+          "queue": [
+            "fx-parth"
+          ],
+          "index": 0,
+          "queueSource": "folder"
+        },
+        "voice": {
+          "attention": "screen",
+          "turnId": "fx-bad-ref-open"
+        }
+      },
+      "events": [
+        {
+          "type": "focus",
+          "focus": {
+            "threadId": "fx-parth",
+            "queueSource": "voice"
+          }
+        },
+        {
+          "type": "item",
+          "header": {
+            "threadId": "fx-parth"
+          }
+        },
+        {
+          "type": "speak",
+          "kind": "intro",
+          "ref": {
+            "threadId": "fx-parth"
+          }
+        },
+        {
+          "type": "turn_metrics"
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    },
+    {
+      "request": {
+        "sessionId": "voice:fx-bad-ref",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "text": "Find the email from Maya about the lab.",
+        "voice": {
+          "attention": "screen",
+          "turnId": "fx-bad-ref-1",
+          "displayedThreadId": "fx-parth"
+        }
+      },
+      "script": [
+        {
+          "toolCalls": [
+            {
+              "id": "toolu_fx_bad_ref_search",
+              "name": "search_mail",
+              "args": {
+                "person": "Maya",
+                "about": "the lab",
+                "intent": "find"
+              }
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "type": "tool_started",
+          "name": "search_mail",
+          "readOnly": true,
+          "callId": "toolu_fx_bad_ref_search"
+        },
+        {
+          "type": "tool_status",
+          "callId": "toolu_fx_bad_ref_search",
+          "label": "Searching all mail for Maya · lab…"
+        },
+        {
+          "type": "results",
+          "results": {
+            "kind": "search",
+            "total": 2,
+            "mode": "card",
+            "rows": [
+              {
+                "ref": "r1",
+                "threadId": "fx-maya-lab"
+              },
+              {
+                "ref": "r2",
+                "threadId": "fx-maya-rubric"
+              }
+            ]
+          }
+        },
+        {
+          "type": "focus",
+          "focus": {
+            "subject": "results",
+            "queueSource": "results"
+          }
+        },
+        {
+          "type": "tool_finished",
+          "name": "search_mail",
+          "ok": true
+        },
+        {
+          "type": "speak",
+          "kind": "canned",
+          "text": "Two from Maya about the lab."
+        },
+        {
+          "type": "turn_metrics"
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    },
+    {
+      "request": {
+        "sessionId": "voice:fx-bad-ref",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "text": "Unsubscribe from the third one.",
+        "voice": {
+          "attention": "screen",
+          "turnId": "fx-bad-ref-2",
+          "displayedThreadId": "fx-parth"
+        }
+      },
+      "script": [
+        {
+          "toolCalls": [
+            {
+              "id": "toolu_fx_bad_ref_unsub",
+              "name": "unsubscribe",
+              "args": {
+                "thread": "r3"
+              }
+            }
+          ]
+        },
+        {
+          "text": "There are only two — which one?"
+        }
+      ],
+      "events": [
+        {
+          "type": "tool_started",
+          "name": "unsubscribe",
+          "callId": "toolu_fx_bad_ref_unsub"
+        },
+        {
+          "type": "tool_finished",
+          "name": "unsubscribe",
+          "ok": false,
+          "what": "find a third result",
+          "callId": "toolu_fx_bad_ref_unsub"
+        },
+        {
+          "type": "assistant_text",
+          "text": "There are only two — which one?",
+          "final": false
+        },
+        {
+          "type": "assistant_text",
+          "text": "There are only two — which one?",
+          "final": true
+        },
+        {
+          "type": "turn_metrics"
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    }
+  ]
+}

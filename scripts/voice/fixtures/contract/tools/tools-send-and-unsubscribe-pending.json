@@ -1,0 +1,405 @@
+{
+  "$schema": "FloMail voice contract fixture v2 — tools layer (docs/VOICE-TOOLS.md §14). match \"partial\": types and order exact; given fields must match; others unchecked.",
+  "name": "tools-send-and-unsubscribe-pending",
+  "milestone": "S9",
+  "match": "partial",
+  "description": "Full: a reply is sent (send_pending, 10 s) and, while it waits, \"Unsubscribe from Klarna.\" (an email further down the queue; the user's own words) is pending too (pending_action). Undo takes the NEWEST pending item first (§14.1): the unsubscribe is stopped and the line says what the next undo does; the second undo stops the send (send_cancelled, the draft is back). Nothing is posted and nothing is sent.",
+  "volatile": [
+    "undoUntil",
+    "undo.id",
+    "undo.expiresAt",
+    "undoId",
+    "summary",
+    "metrics",
+    "callId",
+    "results.at",
+    "pending.commitAt",
+    "pending.createdAt"
+  ],
+  "setup": {
+    "now": "2026-11-27T15:38:00.000Z",
+    "tz": "America/New_York",
+    "userEmail": "greg@example.com",
+    "toolset": "v2",
+    "threads": [
+      {
+        "id": "fx-parth",
+        "from": "Parth Nikumbh <parth@example.edu>",
+        "subject": "Thanks for the class",
+        "labels": [
+          "INBOX",
+          "UNREAD"
+        ],
+        "date": "2026-11-26T22:00:00.000Z",
+        "body": "Hi Greg,\n\nThanks for a great class today. Could we talk about my final project during office hours on Thursday?\n\nBest,\nParth"
+      },
+      {
+        "id": "fx-klarna",
+        "from": "Klarna <news@klarna.com>",
+        "subject": "Use Klarna everywhere",
+        "labels": [
+          "INBOX"
+        ],
+        "date": "2026-11-27T13:00:00.000Z",
+        "headers": {
+          "List-Unsubscribe": "<https://klarna.example/unsub?u=1>, <mailto:unsub@klarna.example>",
+          "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"
+        },
+        "body": "Shop now and pay later at millions of stores. Split any purchase into four interest-free payments."
+      }
+    ],
+    "http": {
+      "POST https://klarna.example/unsub?u=1": 200
+    },
+    "dns": {
+      "klarna.example": "93.184.216.34"
+    },
+    "search": [
+      {
+        "q": "in:inbox from:(news@klarna.com)",
+        "threadIds": [
+          "fx-klarna"
+        ]
+      }
+    ],
+    "intros": {
+      "fx-parth": "From Parth: he wants to talk about his final project on Thursday.",
+      "fx-klarna": "From Klarna: pay later everywhere."
+    }
+  },
+  "turns": [
+    {
+      "request": {
+        "sessionId": "voice:fx-two-pending",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "event": "open",
+        "focus": {
+          "folder": "inbox",
+          "threadId": "fx-parth",
+          "queue": [
+            "fx-parth",
+            "fx-klarna"
+          ],
+          "index": 0,
+          "queueSource": "folder"
+        },
+        "voice": {
+          "attention": "eyes-free",
+          "turnId": "fx-two-pending-open"
+        }
+      },
+      "events": [
+        {
+          "type": "focus",
+          "focus": {
+            "threadId": "fx-parth",
+            "queueSource": "voice"
+          }
+        },
+        {
+          "type": "item",
+          "header": {
+            "threadId": "fx-parth"
+          }
+        },
+        {
+          "type": "speak",
+          "kind": "intro",
+          "ref": {
+            "threadId": "fx-parth"
+          }
+        },
+        {
+          "type": "turn_metrics"
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    },
+    {
+      "request": {
+        "sessionId": "voice:fx-two-pending",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "text": "Reply saying Thursday at two works.",
+        "voice": {
+          "attention": "eyes-free",
+          "turnId": "fx-two-pending-1",
+          "displayedThreadId": "fx-parth"
+        }
+      },
+      "script": [
+        {
+          "toolCalls": [
+            {
+              "id": "toolu_fx_two_pending_draft",
+              "name": "draft",
+              "args": {
+                "action": "reply",
+                "body": "Hi Parth,\n\nThursday at two works. See you then.\n\nBest,\nGreg"
+              }
+            }
+          ]
+        },
+        {
+          "text": "Drafted. Want me to send it?"
+        }
+      ],
+      "events": [
+        {
+          "type": "tool_started",
+          "name": "draft"
+        },
+        {
+          "type": "draft",
+          "draft": {
+            "threadId": "fx-parth"
+          }
+        },
+        {
+          "type": "tool_finished",
+          "name": "draft",
+          "ok": true
+        },
+        {
+          "type": "assistant_text",
+          "final": false
+        },
+        {
+          "type": "assistant_text",
+          "final": true
+        },
+        {
+          "type": "turn_metrics"
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    },
+    {
+      "request": {
+        "sessionId": "voice:fx-two-pending",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "text": "Send it.",
+        "voice": {
+          "attention": "eyes-free",
+          "turnId": "fx-two-pending-2",
+          "displayedThreadId": "fx-parth"
+        }
+      },
+      "events": [
+        {
+          "type": "tool_started",
+          "name": "send_email"
+        },
+        {
+          "type": "send_pending",
+          "pending": {
+            "threadId": "fx-parth",
+            "to": [
+              "parth@example.edu"
+            ]
+          }
+        },
+        {
+          "type": "speak",
+          "kind": "ack",
+          "earcon": "sent"
+        },
+        {
+          "type": "tool_finished",
+          "name": "send_email",
+          "ok": true
+        },
+        {
+          "type": "turn_metrics"
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    },
+    {
+      "request": {
+        "sessionId": "voice:fx-two-pending",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "text": "Unsubscribe from Klarna.",
+        "voice": {
+          "attention": "eyes-free",
+          "turnId": "fx-two-pending-3",
+          "displayedThreadId": "fx-parth"
+        }
+      },
+      "script": [
+        {
+          "toolCalls": [
+            {
+              "id": "toolu_fx_two_pending_unsub",
+              "name": "unsubscribe",
+              "args": {
+                "thread": "fx-klarna"
+              }
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "type": "tool_started",
+          "name": "unsubscribe",
+          "threadId": "fx-klarna"
+        },
+        {
+          "type": "pending_action",
+          "pending": {
+            "kind": "unsubscribe",
+            "threadId": "fx-klarna",
+            "label": "Unsubscribing from Klarna"
+          }
+        },
+        {
+          "type": "speak",
+          "kind": "ack",
+          "text": "Unsubscribing from Klarna.",
+          "earcon": "done",
+          "ref": {
+            "threadId": "fx-klarna"
+          }
+        },
+        {
+          "type": "focus",
+          "focus": {
+            "threadId": "fx-parth",
+            "handled": [
+              "fx-klarna"
+            ]
+          }
+        },
+        {
+          "type": "tool_finished",
+          "name": "unsubscribe",
+          "ok": true
+        },
+        {
+          "type": "turn_metrics"
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    },
+    {
+      "request": {
+        "sessionId": "voice:fx-two-pending",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "text": "Undo.",
+        "voice": {
+          "attention": "eyes-free",
+          "turnId": "fx-two-pending-4",
+          "displayedThreadId": "fx-parth"
+        }
+      },
+      "events": [
+        {
+          "type": "tool_started",
+          "name": "undo"
+        },
+        {
+          "type": "pending_cancelled",
+          "kind": "unsubscribe"
+        },
+        {
+          "type": "undone",
+          "kind": "unsubscribe",
+          "threadIds": [
+            "fx-klarna"
+          ],
+          "refocused": false
+        },
+        {
+          "type": "speak",
+          "kind": "ack",
+          "earcon": "undo",
+          "text": "Stopped the Klarna unsubscribe — say undo again to stop the send.",
+          "ref": {
+            "threadId": "fx-klarna"
+          }
+        },
+        {
+          "type": "focus",
+          "focus": {
+            "threadId": "fx-parth",
+            "handled": []
+          }
+        },
+        {
+          "type": "item",
+          "header": {
+            "threadId": "fx-klarna"
+          }
+        },
+        {
+          "type": "tool_finished",
+          "name": "undo",
+          "ok": true
+        },
+        {
+          "type": "turn_metrics"
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    },
+    {
+      "request": {
+        "sessionId": "voice:fx-two-pending",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "text": "Undo.",
+        "voice": {
+          "attention": "eyes-free",
+          "turnId": "fx-two-pending-5",
+          "displayedThreadId": "fx-parth"
+        }
+      },
+      "events": [
+        {
+          "type": "tool_started",
+          "name": "undo"
+        },
+        {
+          "type": "send_cancelled"
+        },
+        {
+          "type": "draft",
+          "draft": {
+            "threadId": "fx-parth"
+          }
+        },
+        {
+          "type": "tool_finished",
+          "name": "undo",
+          "ok": true
+        },
+        {
+          "type": "speak",
+          "kind": "canned",
+          "text": "Stopped — the draft is back."
+        },
+        {
+          "type": "turn_metrics"
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    }
+  ]
+}

@@ -283,7 +283,8 @@
       "advanceMs": 10000,
       "commit": {
         "sessionId": "voice:fx-unsub-commit",
-        "kind": "unsubscribe"
+        "kind": "unsubscribe",
+        "id": "$last"
       },
       "events": [
         {
