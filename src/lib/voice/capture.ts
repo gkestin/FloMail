@@ -40,6 +40,26 @@ function classify(e: unknown): CaptureErrorKind {
 
 const loadedContexts = new WeakSet<AudioContext>();
 
+/**
+ * Every microphone track this module has opened and not yet stopped. One
+ * invariant, checked by the engine on pause and end: after `stop()` this is 0 —
+ * the browser's recording indicator must never outlive the session.
+ */
+const openTracks = new Set<MediaStreamTrack>();
+
+export function liveMicTracks(): number {
+  for (const track of openTracks) if (track.readyState === 'ended') openTracks.delete(track);
+  return openTracks.size;
+}
+
+/** Last resort when the invariant is broken: stop whatever is still open. Returns how many there were. */
+export function stopAllMicTracks(): number {
+  const count = liveMicTracks();
+  for (const track of openTracks) track.stop();
+  openTracks.clear();
+  return count;
+}
+
 export class MicCapture {
   private readonly events = new Emitter<CaptureEvents>();
   private stream: MediaStream | null = null;
@@ -50,6 +70,8 @@ export class MicCapture {
   private muted = false;
   private rebuildTimer: ReturnType<typeof setTimeout> | null = null;
   private rebuilding = false;
+  /** Bumped by every stop(): a getUserMedia that resolves afterwards belongs to nobody. */
+  private epoch = 0;
 
   constructor(
     private readonly ctx: AudioContext,
@@ -80,16 +102,19 @@ export class MicCapture {
   async start(): Promise<void> {
     if (this.started) return;
     if (!navigator.mediaDevices?.getUserMedia) throw Object.assign(new Error('This browser has no microphone access.'), { kind: 'no_device' as const });
+    const epoch = this.epoch;
     if (this.ctx.state !== 'running') await this.ctx.resume().catch(() => undefined);
     if (!loadedContexts.has(this.ctx)) {
       await this.ctx.audioWorklet.addModule(this.workletUrl);
       loadedContexts.add(this.ctx);
     }
+    let opened = false;
     try {
-      await this.openStream();
+      opened = await this.openStream(epoch);
     } catch (e) {
       throw Object.assign(new Error(e instanceof Error ? e.message : String(e)), { kind: classify(e) });
     }
+    if (!opened) return; // stopped while the permission prompt was up
     this.started = true;
     navigator.mediaDevices.addEventListener('devicechange', this.onDeviceChange);
     this.ctx.addEventListener('statechange', this.onContextState);
@@ -98,6 +123,7 @@ export class MicCapture {
 
   stop(): void {
     this.started = false;
+    this.epoch += 1;
     if (this.rebuildTimer) clearTimeout(this.rebuildTimer);
     this.rebuildTimer = null;
     navigator.mediaDevices?.removeEventListener('devicechange', this.onDeviceChange);
@@ -113,8 +139,18 @@ export class MicCapture {
     this.node?.port.postMessage({ type: 'mute', value: on });
   }
 
-  private async openStream(): Promise<void> {
+  /** Opens the mic. False = `stop()` ran while the browser was opening it: the new stream was closed again. */
+  private async openStream(epoch: number): Promise<boolean> {
     const stream = await navigator.mediaDevices.getUserMedia(MIC_CONSTRAINTS);
+    stream.getAudioTracks().forEach((track) => openTracks.add(track));
+    if (epoch !== this.epoch) {
+      // Nobody owns this stream any more — without this the mic stays hot with no session.
+      stream.getTracks().forEach((track) => {
+        track.stop();
+        openTracks.delete(track);
+      });
+      return false;
+    }
     const node = new AudioWorkletNode(this.ctx, PROCESSOR_NAME, { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 1, channelCountMode: 'explicit' });
     node.port.onmessage = (event: MessageEvent<{ type: string; pcm: ArrayBuffer; rms: number }>) => {
       if (event.data?.type !== 'frame') return;
@@ -135,12 +171,14 @@ export class MicCapture {
     this.source = source;
     this.node = node;
     this.sink = sink;
+    return true;
   }
 
   private closeStream(): void {
     this.stream?.getTracks().forEach((track) => {
       track.removeEventListener('ended', this.onTrackEnded);
       track.stop();
+      openTracks.delete(track);
     });
     if (this.node) this.node.port.onmessage = null;
     try {
@@ -168,11 +206,13 @@ export class MicCapture {
   private async rebuild(): Promise<void> {
     if (!this.started || this.rebuilding) return;
     this.rebuilding = true;
+    const epoch = this.epoch;
     try {
       this.closeStream();
-      await this.openStream();
+      await this.openStream(epoch);
     } catch (e) {
-      this.events.emit('error', { kind: classify(e), message: e instanceof Error ? e.message : String(e) });
+      // A capture that was stopped meanwhile has nobody to tell.
+      if (epoch === this.epoch) this.events.emit('error', { kind: classify(e), message: e instanceof Error ? e.message : String(e) });
     } finally {
       this.rebuilding = false;
     }

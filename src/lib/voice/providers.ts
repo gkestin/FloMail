@@ -28,6 +28,8 @@ export interface VoicePrefs {
   voiceInterrupt: boolean;
   /** "Instant commands" → `voice.reflex`. */
   reflex: boolean;
+  /** "Auto-pause when idle" in ms; 0 = never. */
+  idlePauseMs: number;
 }
 
 export const STT_LABELS: Record<SttProviderId, string> = {
@@ -72,14 +74,22 @@ export function fallbackNotice(kind: 'stt' | 'tts', from: SttProviderId | TtsPro
 }
 
 export interface BrokerDeps {
-  fetchGrants(request: VoiceTokenRequest): Promise<VoiceGrants>;
+  /** `attempt` > 0 is a retry: the transport refreshes the ID token before asking again. */
+  fetchGrants(request: VoiceTokenRequest, attempt: number): Promise<VoiceGrants>;
   sessionId: string;
   prefs(): VoicePrefs;
   threadId(): string | undefined;
   /** What this browser can do without any vendor. */
   local(): { stt: boolean; tts: boolean; lang: string };
   now(): number;
+  /** Backoff between token-route tries (tests inject an instant one). */
+  sleep?(ms: number): Promise<void>;
 }
+
+/** The token route is tried this many times before the browser's own speech takes over… */
+export const ROUTE_TRIES = 3;
+/** …with these pauses in between. */
+export const ROUTE_BACKOFF_MS = [300, 900];
 
 export interface BrokerResult {
   stt?: SttGrant;
@@ -141,13 +151,24 @@ export class GrantBroker {
     return request;
   }
 
-  async request(want: Array<'stt' | 'tts'>): Promise<BrokerResult> {
+  /**
+   * Grants for `want`. A failing token route is retried (ROUTE_TRIES, backoff,
+   * fresh ID token) before the local fallback is handed out — with `routeError`
+   * set, so the caller can say so and keep trying in the background.
+   */
+  async request(want: Array<'stt' | 'tts'>, tries: number = ROUTE_TRIES): Promise<BrokerResult> {
     let grants: VoiceGrants | null = null;
     let routeError: string | undefined;
-    try {
-      grants = await this.deps.fetchGrants(this.buildRequest(want));
-    } catch (e) {
-      routeError = e instanceof Error ? e.message : String(e);
+    const sleep = this.deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+    for (let attempt = 0; attempt < tries; attempt++) {
+      try {
+        grants = await this.deps.fetchGrants(this.buildRequest(want), attempt);
+        routeError = undefined;
+        break;
+      } catch (e) {
+        routeError = e instanceof Error ? e.message : String(e);
+        if (attempt < tries - 1) await sleep(ROUTE_BACKOFF_MS[Math.min(attempt, ROUTE_BACKOFF_MS.length - 1)]);
+      }
     }
     const result: BrokerResult = { notes: [...(grants?.notes ?? [])], routeError };
     if (want.includes('stt')) result.stt = this.pickStt(grants);

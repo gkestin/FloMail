@@ -18,19 +18,38 @@ export interface TurnRunnerDeps {
   apply(event: UIEvent, info: { turn: number; muted: boolean }): void;
   onStart(turn: number, request: TurnRequest): void;
   onEnd(turn: number, outcome: TurnOutcome, error?: string): void;
+  /** Nothing came back at all: the same request is being sent once more. */
+  onRetry?(turn: number): void;
+  /** No event for this long = the stream is dead (default EVENT_TIMEOUT_MS; 0 = never). */
+  eventTimeoutMs?: number;
+  /** The same, while a tool is running (default TOOL_TIMEOUT_MS). */
+  toolTimeoutMs?: number;
 }
 
 /** A tool that has not reported this long after the interruption is given up on. */
 export const DRAIN_MAX_MS = 5000;
+/** A turn that produces no event for this long is given up on (retried once if it never produced any). */
+export const EVENT_TIMEOUT_MS = 20_000;
+/** Tools report nothing while they work (a search, a long thread): they get longer. */
+export const TOOL_TIMEOUT_MS = 60_000;
+/** `onEnd` error text of a turn that timed out (the engine speaks its own line for it). */
+export const TURN_TIMEOUT_ERROR = 'The assistant stopped answering.';
 
 interface ActiveTurn {
   id: number;
+  /** Replaced when the turn is retried. */
   controller: AbortController;
   tools: number;
   muted: boolean;
   ended: boolean;
   sawDone: boolean;
   drainTimer: ReturnType<typeof setTimeout> | null;
+  /** Events received on the current attempt. */
+  events: number;
+  retried: boolean;
+  /** The watchdog fired: the abort that follows is a timeout, not an interruption. */
+  timedOut: boolean;
+  watchdog: ReturnType<typeof setTimeout> | null;
 }
 
 export class TurnRunner {
@@ -48,11 +67,16 @@ export class TurnRunner {
     return this.active?.id ?? null;
   }
 
+  /** The turn in flight was interrupted and is only waiting for a tool to report. */
+  get draining(): boolean {
+    return !!this.active?.muted;
+  }
+
   /** Starts a turn (aborting one that is still in flight). Events flow through `deps.apply`. */
   start(request: TurnRequest): number {
     this.abort();
     this.seq += 1;
-    const turn: ActiveTurn = { id: this.seq, controller: new AbortController(), tools: 0, muted: false, ended: false, sawDone: false, drainTimer: null };
+    const turn: ActiveTurn = { id: this.seq, controller: new AbortController(), tools: 0, muted: false, ended: false, sawDone: false, drainTimer: null, events: 0, retried: false, timedOut: false, watchdog: null };
     this.active = turn;
     this.deps.onStart(turn.id, request);
     void this.run(turn, request);
@@ -65,6 +89,8 @@ export class TurnRunner {
     if (!turn) return false;
     if (turn.muted) return true;
     turn.muted = true;
+    if (turn.watchdog) clearTimeout(turn.watchdog);
+    turn.watchdog = null;
     if (turn.tools > 0) {
       turn.drainTimer = setTimeout(() => this.end(turn, 'aborted'), DRAIN_MAX_MS);
     } else {
@@ -97,25 +123,45 @@ export class TurnRunner {
   private async run(turn: ActiveTurn, request: TurnRequest): Promise<void> {
     let outcome: TurnOutcome = 'done';
     let error: string | undefined;
-    try {
-      for await (const event of this.deps.streamTurn(request, turn.controller.signal)) {
-        if (turn.ended) break;
-        if (turn.muted) {
-          // Interrupted: receipts of work already started still land; words and new work do not.
-          if (event.type === 'assistant_text' || event.type === 'speak' || event.type === 'status') continue;
-          if (event.type === 'tool_started') break;
+    for (;;) {
+      let failure: unknown;
+      this.watch(turn);
+      try {
+        for await (const event of this.deps.streamTurn(request, turn.controller.signal)) {
+          if (turn.ended || turn.timedOut) break;
+          turn.events += 1;
+          if (turn.muted) {
+            // Interrupted: receipts of work already started still land; words and new work do not.
+            if (event.type === 'assistant_text' || event.type === 'speak' || event.type === 'status') continue;
+            if (event.type === 'tool_started') break;
+          }
+          if (event.type === 'tool_started') turn.tools += 1;
+          else if (event.type === 'tool_finished') turn.tools = Math.max(0, turn.tools - 1);
+          else if (event.type === 'turn_done') turn.sawDone = true;
+          this.watch(turn);
+          this.deps.apply(event, { turn: turn.id, muted: turn.muted });
+          if (turn.muted && turn.tools === 0) break;
         }
-        if (event.type === 'tool_started') turn.tools += 1;
-        else if (event.type === 'tool_finished') turn.tools = Math.max(0, turn.tools - 1);
-        else if (event.type === 'turn_done') turn.sawDone = true;
-        this.deps.apply(event, { turn: turn.id, muted: turn.muted });
-        if (turn.muted && turn.tools === 0) break;
+      } catch (e) {
+        failure = e;
       }
-    } catch (e) {
-      if (!turn.controller.signal.aborted && !turn.ended) {
+      if (turn.ended) break;
+      if (turn.timedOut) {
+        // Nothing ever came back and nobody interrupted: one more try with the same request (same voice.turnId).
+        if (turn.events === 0 && !turn.retried && !turn.muted) {
+          turn.retried = true;
+          turn.timedOut = false;
+          turn.controller = new AbortController();
+          this.deps.onRetry?.(turn.id);
+          continue;
+        }
         outcome = 'error';
-        error = e instanceof Error ? e.message : String(e);
+        error = TURN_TIMEOUT_ERROR;
+      } else if (failure !== undefined && !turn.controller.signal.aborted) {
+        outcome = 'error';
+        error = failure instanceof Error ? failure.message : String(failure);
       }
+      break;
     }
     if (turn.muted) outcome = 'aborted';
     // The stream closed without `turn_done`: the screen must still leave "thinking".
@@ -123,10 +169,27 @@ export class TurnRunner {
     this.end(turn, outcome, error);
   }
 
+  /** (Re)arms the no-event watchdog of the turn. */
+  private watch(turn: ActiveTurn): void {
+    if (turn.watchdog) clearTimeout(turn.watchdog);
+    turn.watchdog = null;
+    const ms = turn.tools > 0 ? (this.deps.toolTimeoutMs ?? TOOL_TIMEOUT_MS) : (this.deps.eventTimeoutMs ?? EVENT_TIMEOUT_MS);
+    // An interrupted turn is already on the drain timer.
+    if (ms <= 0 || turn.ended || turn.muted) return;
+    turn.watchdog = setTimeout(() => {
+      turn.watchdog = null;
+      if (turn.ended) return;
+      turn.timedOut = true;
+      turn.controller.abort(); // unblocks the pending read; `run` decides between retry and error
+    }, ms);
+  }
+
   private end(turn: ActiveTurn, outcome: TurnOutcome, error?: string): void {
     if (turn.ended) return;
     turn.ended = true;
     if (turn.drainTimer) clearTimeout(turn.drainTimer);
+    if (turn.watchdog) clearTimeout(turn.watchdog);
+    turn.watchdog = null;
     if (!turn.controller.signal.aborted) turn.controller.abort();
     if (this.active === turn) this.active = null;
     this.deps.onEnd(turn.id, outcome, error);

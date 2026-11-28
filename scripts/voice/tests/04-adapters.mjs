@@ -306,7 +306,49 @@ export async function run({ test, load, assert }) {
     await assert.rejects(failing, (e) => e.kind === 'unavailable');
   });
 
+  // Reviewer finding 4: a dying socket must not report its unfinished utterance as "done" before it reports the loss.
+  await test('ElevenLabs TTS: socket lost mid-utterance → close (unexpected), and NO utteranceDone for what it never finished', async () => {
+    const tts = new eleven.ElevenLabsTts(factory);
+    const events = collect(tts, ['utteranceDone', 'close', 'error']);
+    const connecting = tts.connect(elevenGrant);
+    const ws = last();
+    ws.open();
+    await connecting;
+    tts.beginUtterance('u1');
+    tts.speak('First sentence here.');
+    tts.speak('Second sentence here.');
+    ws.message({ audio: b64pcm(2400), contextId: 'u1', alignment: { chars: [...'First '], charStartTimesMs: [0, 20, 40, 60, 80, 100], charDurationsMs: [20, 20, 20, 20, 20, 20] } });
+    ws.serverClose(1006, '');
+    assert.deepEqual(events.map((e) => [e[0], e[1].expected ?? e[1]]), [['close', false]]);
+    assert.equal(tts.ready, false);
+    // closing it ourselves is expected, and equally not a "done"
+    const own = new eleven.ElevenLabsTts(factory);
+    const seen = collect(own, ['utteranceDone', 'close']);
+    const opening = own.connect(elevenGrant);
+    last().open();
+    await opening;
+    own.beginUtterance('u1');
+    own.speak('Never finished.');
+    own.close();
+    assert.deepEqual(seen.map((e) => [e[0], e[1].expected ?? e[1]]), [['close', true]]);
+  });
+
   // ── Deepgram Aura ─────────────────────────────────────────────────────────
+  await test('Aura: socket lost mid-utterance → close (unexpected), and NO utteranceDone for what it never finished', async () => {
+    const tts = new aura.DeepgramAuraTts(factory);
+    const events = collect(tts, ['utteranceDone', 'close', 'mark']);
+    const connecting = tts.connect(auraGrant);
+    const ws = last();
+    ws.open();
+    await connecting;
+    tts.beginUtterance('u1');
+    tts.speak('First sentence here. Second sentence here.');
+    tts.endUtterance();
+    ws.message(new Int16Array(960).buffer);
+    ws.serverClose(1011, 'upstream failure');
+    assert.deepEqual(events.map((e) => [e[0], e[1].expected ?? e[1]]), [['close', false]]);
+  });
+
   await test('Aura: URL + bearer subprotocol; Speak as text comes, ONE Flush per utterance; long text split under the 2,000-char limit', async () => {
     assert.equal(aura.buildAuraUrl(auraGrant), 'wss://api.deepgram.com/v1/speak?model=aura-2-thalia-en&encoding=linear16&sample_rate=24000');
     assert.equal(aura.buildAuraUrl({ ...auraGrant, speed: 1.2 }).endsWith('&speed=1.2'), true);

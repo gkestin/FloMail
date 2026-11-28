@@ -1,4 +1,8 @@
-/** providers.ts + links.ts (grants, fallback order, notices), metrics.ts, turn-runner.ts, the reducer's voice parts. */
+/**
+ * providers.ts + links.ts (grants, retries, fallback order, notices, recovery), metrics.ts,
+ * turn-runner.ts (order, interruption, timeouts), idle.ts, nav-markers.ts, timeout.ts,
+ * and the reducer's voice parts.
+ */
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -39,11 +43,14 @@ export async function run({ test, load, assert }) {
   const { ProviderLinks, reasonOf } = await load('src/lib/voice/links.ts');
   const contract = await load('src/lib/voice/contract.ts');
   const { TurnMetricsRecorder, formatTimings } = await load('src/lib/voice/metrics.ts');
-  const { TurnRunner } = await load('src/lib/voice/turn-runner.ts');
+  const { TurnRunner, TURN_TIMEOUT_ERROR } = await load('src/lib/voice/turn-runner.ts');
+  const { IdleWatch, autoPauseNotice } = await load('src/lib/voice/idle.ts');
+  const { NavMarkers, NAV_MARKER_GRACE_MS, ANY_THREAD, NO_THREAD } = await load('src/lib/voice/nav-markers.ts');
+  const { withTimeout } = await load('src/lib/voice/timeout.ts');
   const vm = await load('src/lib/agent/view-model.ts');
   const settings = await load('src/lib/voice-settings.ts');
 
-  const prefs = { stt: 'auto', tts: 'auto', elevenLabsVoice: 'EL_VOICE', deepgramVoice: 'aura-2-thalia-en', speed: 1.1, voiceInterrupt: true, reflex: true };
+  const prefs = { stt: 'auto', tts: 'auto', elevenLabsVoice: 'EL_VOICE', deepgramVoice: 'aura-2-thalia-en', speed: 1.1, voiceInterrupt: true, reflex: true, idlePauseMs: 300_000 };
   const sttGrant = (provider) => (provider === 'webspeech' ? { provider, lang: 'en-US' } : { provider, token: 't', expiresAt: Date.now() + 60_000, url: 'wss://x', model: 'm', eotThreshold: 0.6, eotTimeoutMs: 3000, vadSilenceSecs: 0.6, keyterms: [] });
   const ttsGrant = (provider, expiresIn = 15 * 60_000) => (provider === 'webspeech' ? { provider, lang: 'en-US' } : { provider, token: 't', expiresAt: Date.now() + expiresIn, url: 'wss://x', model: 'm', voiceId: 'v', sampleRate: 24000 });
 
@@ -59,7 +66,7 @@ export async function run({ test, load, assert }) {
     return { requests, fetchGrants };
   }
   const broker = (fetchGrants, local = { stt: true, tts: true, lang: 'en-US' }, p = prefs) =>
-    new providers.GrantBroker({ fetchGrants, sessionId: 'voice:1', prefs: () => p, threadId: () => 't1', local: () => local, now: () => Date.now() });
+    new providers.GrantBroker({ fetchGrants, sessionId: 'voice:1', prefs: () => p, threadId: () => 't1', local: () => local, now: () => Date.now(), sleep: async () => undefined });
 
   // ── provider order / grants ───────────────────────────────────────────────
   await test('provider order: Flux → Scribe → browser; ElevenLabs → Aura → system; excluded and unavailable ones are skipped', () => {
@@ -103,6 +110,45 @@ export async function run({ test, load, assert }) {
     assert.equal((await stubborn.request(['stt'])).stt.provider, 'webspeech');
   });
 
+  // Reviewer finding 10: a failed token fetch is retried before the browser's own speech takes over.
+  await test('token route: 3 tries with backoff, each retry flagged so the transport refreshes the ID token; success on a retry is not an error', async () => {
+    const calls = [];
+    const sleeps = [];
+    const flaky = (failures) =>
+      new providers.GrantBroker({
+        fetchGrants: async (request, attempt) => {
+          calls.push(attempt);
+          if (calls.length <= failures) throw new Error('401 token expired');
+          return { available: { stt: ['deepgram-flux'], tts: ['elevenlabs'] }, stt: sttGrant('deepgram-flux'), tts: ttsGrant('elevenlabs') };
+        },
+        sessionId: 'voice:1',
+        prefs: () => prefs,
+        threadId: () => undefined,
+        local: () => ({ stt: true, tts: true, lang: 'en-US' }),
+        now: () => Date.now(),
+        sleep: async (ms) => void sleeps.push(ms),
+      });
+    const once = await flaky(1).request(['stt', 'tts']);
+    assert.deepEqual(calls, [0, 1]); // attempt 1 = "refresh the ID token first"
+    assert.deepEqual(sleeps, [300]);
+    assert.equal(once.routeError, undefined);
+    assert.equal(once.stt.provider, 'deepgram-flux');
+    assert.equal(once.tts.provider, 'elevenlabs');
+
+    calls.length = 0;
+    sleeps.length = 0;
+    const down = await flaky(99).request(['stt', 'tts']);
+    assert.deepEqual(calls, [0, 1, 2]);
+    assert.deepEqual(sleeps, [300, 900]);
+    assert.equal(down.routeError, '401 token expired'); // …and only then the local fallback, flagged
+    assert.equal(down.stt.provider, 'webspeech');
+    assert.equal(providers.ROUTE_TRIES, 3);
+
+    calls.length = 0;
+    await flaky(99).request(['stt'], 1); // the background probe asks once
+    assert.deepEqual(calls, [0]);
+  });
+
   await test('spare TTS grant: pre-minted only for long-lived tokens, single use, dropped when the voice changes', async () => {
     const s = server();
     let current = { ...prefs };
@@ -122,8 +168,17 @@ export async function run({ test, load, assert }) {
   });
 
   // ── links: connect, fall back, announce once ──────────────────────────────
-  function links({ order, fail = {} } = {}) {
+  function links({ order, fail = {}, route } = {}) {
     const s = server(order);
+    // `route.down`: the token route itself fails (finding 10).
+    const fetchGrants = async (request, attempt) => {
+      if (route?.down) {
+        s.requests.push({ failed: true, want: request.want, attempt });
+        throw new Error('Failed to fetch');
+      }
+      return s.fetchGrants(request);
+    };
+    const session = { owed: false, idle: true };
     const log = [];
     const created = [];
     const make = (grant) => {
@@ -133,13 +188,17 @@ export async function run({ test, load, assert }) {
     };
     const handler = (name) => (...args) => log.push([name, ...args.map((a) => (a && a.provider ? a.provider : a))]);
     const l = new ProviderLinks({
-      broker: broker(s.fetchGrants),
+      broker: broker(fetchGrants),
       trace: () => undefined,
       createStt: make,
       createTts: make,
-      handlers: Object.fromEntries(['sttInterim', 'sttEndOfTurn', 'sttReplaced', 'sttReady', 'sttFailed', 'ttsAudio', 'ttsMark', 'ttsUtteranceDone', 'ttsLost', 'ttsReady', 'ttsSilent', 'notice'].map((n) => [n, handler(n)])),
+      handlers: {
+        ...Object.fromEntries(['sttInterim', 'sttEndOfTurn', 'sttReplaced', 'sttReady', 'sttFailed', 'ttsAudio', 'ttsMark', 'ttsUtteranceDone', 'ttsLost', 'ttsReady', 'ttsSilent', 'notice'].map((n) => [n, handler(n)])),
+        speechOwed: () => session.owed,
+        idle: () => session.idle,
+      },
     });
-    return { l, log, created, requests: s.requests };
+    return { l, log, created, requests: s.requests, session };
   }
 
   await test('links: both providers connect from one grant request', async () => {
@@ -203,6 +262,101 @@ export async function run({ test, load, assert }) {
     l.close();
     assert.equal(l.stt, null);
     assert.equal(l.tts, null);
+  });
+
+  // Reviewer finding 4: a lost voice connection is replaced at once while speech is owed.
+  await test('links: TTS socket lost → the loss is reported first; reconnect immediately when speech is owed, lazily otherwise', async () => {
+    const quiet = links();
+    await quiet.l.open();
+    await tick();
+    const first = quiet.created.find((a) => a.provider === 'elevenlabs');
+    first.emit('close', { code: 1006, expected: false }); // idle timeout after a reply: nobody is waiting
+    await tick();
+    assert.equal(quiet.l.tts, null);
+    assert.equal(quiet.log.filter((e) => e[0] === 'ttsLost').length, 1);
+    assert.equal(quiet.created.filter((a) => a.provider === 'elevenlabs').length, 1);
+    await quiet.l.ensureTts(); // the user starts talking → reopened with the pre-minted grant
+    assert.equal(quiet.l.tts.provider, 'elevenlabs');
+
+    const owed = links();
+    await owed.l.open();
+    await tick();
+    owed.session.owed = true; // mid-reply
+    const dying = owed.created.find((a) => a.provider === 'elevenlabs');
+    owed.log.length = 0;
+    dying.emit('close', { code: 1006, expected: false });
+    await tick();
+    await tick();
+    assert.deepEqual(owed.log.filter((e) => e[0] === 'ttsLost' || e[0] === 'ttsReady').map((e) => e[0]), ['ttsLost', 'ttsReady']);
+    assert.notEqual(owed.l.tts, dying);
+    assert.equal(owed.l.tts.ready, true);
+    assert.equal(dying.closed, true);
+    assert.deepEqual(owed.log.filter((e) => e[0] === 'notice'), []); // same provider: nothing to announce
+  });
+
+  await test('links: one TTS connect at a time — ensureTts during open() joins it instead of opening a second socket', async () => {
+    const { l, created } = links();
+    const opening = l.open();
+    const joined = l.ensureTts(); // the greeting is already waiting for a voice
+    await Promise.all([opening, joined]);
+    assert.equal(created.filter((a) => a.provider === 'elevenlabs').length, 1);
+    assert.equal(l.tts.ready, true);
+  });
+
+  // Reviewer finding 10: the route failing is never silent, and the session goes back to the server's providers.
+  await test('links: token route down → browser speech WITH a notice; asked again in the background; back to the vendors between turns', async () => {
+    const route = { down: true };
+    const x = links({ route });
+    await x.l.open();
+    assert.equal(x.l.stt.provider, 'webspeech');
+    assert.equal(x.l.tts.provider, 'webspeech');
+    assert.equal(x.l.degraded, true);
+    assert.deepEqual(x.requests.map((r) => r.attempt), [0, 1, 2]); // three tries before giving in
+    assert.deepEqual(x.log.filter((e) => e[0] === 'notice').map((e) => e[2]), ["Voice services couldn't be reached (connection failed) — using this browser's own speech for now."]);
+
+    // still down: nothing changes, no second notice
+    await x.l.recover();
+    assert.equal(x.l.stt.provider, 'webspeech');
+    assert.equal(x.log.filter((e) => e[0] === 'notice').length, 1);
+
+    // the route is back, but a turn is in flight: providers are not swapped under it
+    route.down = false;
+    x.session.idle = false;
+    const before = x.requests.length;
+    await x.l.recover();
+    assert.equal(x.l.stt.provider, 'webspeech');
+    assert.equal(x.requests.length, before, 'no grant is minted while it cannot be used');
+    assert.equal(x.l.degraded, true);
+
+    // between turns: switch back, tell the user, hand unfinished speech and the half-heard utterance over
+    x.session.idle = true;
+    x.log.length = 0;
+    await x.l.recover();
+    assert.equal(x.l.stt.provider, 'deepgram-flux');
+    assert.equal(x.l.tts.provider, 'elevenlabs');
+    assert.equal(x.l.degraded, false);
+    assert.deepEqual(x.log.filter((e) => ['sttReplaced', 'ttsLost', 'sttReady', 'ttsReady'].includes(e[0])).map((e) => e[0]).sort(), ['sttReady', 'sttReplaced', 'ttsLost', 'ttsReady']);
+    assert.deepEqual(x.log.filter((e) => e[0] === 'notice').map((e) => e[2]), ['Voice services are back.']);
+    x.l.close();
+  });
+
+  await test('links: the route failing on a mid-session reconnect is announced too (it used to switch to browser speech silently)', async () => {
+    const route = { down: false };
+    const x = links({ route });
+    await x.l.open();
+    await tick();
+    route.down = true;
+    x.created.find((a) => a.provider === 'deepgram-flux').emit('close', { code: 1006, expected: false });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(x.l.stt.provider, 'webspeech');
+    assert.deepEqual(x.log.filter((e) => e[0] === 'notice').map((e) => e[2]), ["Voice services couldn't be reached (connection failed) — using this browser's own speech for now."]);
+    assert.equal(x.l.degraded, true);
+    route.down = false;
+    await x.l.recover();
+    assert.equal(x.l.stt.provider, 'deepgram-flux');
+    assert.equal(x.l.tts.provider, 'elevenlabs'); // the voice never left ElevenLabs: it is not reconnected
+    assert.equal(x.log.filter((e) => e[0] === 'ttsLost').length, 0);
+    x.l.close();
   });
 
   await test('notice reasons are short and human', () => {
@@ -304,7 +458,184 @@ export async function run({ test, load, assert }) {
     assert.deepEqual(b.applied, ['start', 'assistant_text', 'turn_done']);
   });
 
+  // Reviewer finding 15: a turn that never answers does not leave the session "thinking" forever.
+  function slowRunner(attempts, options = {}) {
+    const applied = [];
+    const ends = [];
+    const retries = [];
+    const requests = [];
+    const r = new TurnRunner({
+      streamTurn: async function* (request, signal) {
+        requests.push(request);
+        const script = attempts[Math.min(requests.length, attempts.length) - 1];
+        for (const step of script) {
+          await new Promise((resolve, reject) => {
+            const timer = setTimeout(resolve, step.delayMs ?? 1);
+            signal.addEventListener('abort', () => {
+              clearTimeout(timer);
+              reject(new DOMException('Aborted', 'AbortError'));
+            });
+          });
+          yield step.event;
+        }
+      },
+      apply: (event, info) => applied.push(`${event.type}${info.muted ? ':muted' : ''}`),
+      onStart: () => applied.push('start'),
+      onEnd: (_turn, outcome, error) => ends.push([outcome, error]),
+      onRetry: (turn) => retries.push(turn),
+      eventTimeoutMs: options.eventTimeoutMs ?? 40,
+      toolTimeoutMs: options.toolTimeoutMs ?? 150,
+    });
+    return { r, applied, ends, retries, requests };
+  }
+  const HANG = { delayMs: 60_000, event: { type: 'turn_done' } };
+
+  await test('turn runner: no event at all within the timeout → the SAME request is sent once more; if that answers, the turn is normal', async () => {
+    const x = slowRunner([[HANG], [E('assistant_text', { text: 'Archived.', final: true }), E('turn_done')]]);
+    const request = { sessionId: 's', mode: 'voice', tz: 'UTC', text: 'Archive it.', voice: { turnId: 'turn-1', reflex: true } };
+    x.r.start(request);
+    await x.r.whenIdle(2000);
+    assert.deepEqual(x.retries, [1]);
+    assert.equal(x.requests.length, 2);
+    assert.equal(x.requests[1], request); // same text, same voice.turnId: the server can tell it is a retry
+    assert.deepEqual(x.applied, ['start', 'assistant_text', 'turn_done']);
+    assert.deepEqual(x.ends, [['done', undefined]]);
+  });
+
+  await test('turn runner: still nothing after the retry → error (spoken by the engine); silence after some events → error, never a second run', async () => {
+    const dead = slowRunner([[HANG]]);
+    dead.r.start({ sessionId: 's', mode: 'voice', tz: 'UTC', text: 'x' });
+    await dead.r.whenIdle(2000);
+    assert.equal(dead.requests.length, 2);
+    assert.deepEqual(dead.ends, [['error', TURN_TIMEOUT_ERROR]]);
+    assert.equal(dead.r.busy, false);
+
+    // An action already happened: re-sending the request could do it twice.
+    const half = slowRunner([[E('action', { action: 'archive', threadIds: ['t1'], label: 'Archived' }), E('assistant_text', { text: 'Archived. Next', final: false }), HANG]]);
+    half.r.start({ sessionId: 's', mode: 'voice', tz: 'UTC', text: 'x' });
+    await half.r.whenIdle(2000);
+    assert.equal(half.requests.length, 1);
+    assert.deepEqual(half.retries, []);
+    assert.deepEqual(half.applied, ['start', 'action', 'assistant_text']);
+    assert.deepEqual(half.ends, [['error', TURN_TIMEOUT_ERROR]]);
+  });
+
+  await test('turn runner: a running tool gets the longer timeout; an interrupted turn is never retried; a slow but live stream is left alone', async () => {
+    const tool = slowRunner([[E('tool_started', { name: 'search', label: 'Searching…' }), { delayMs: 90, event: { type: 'tool_finished', name: 'search', label: 'Searched', ok: true } }, E('turn_done')]]);
+    tool.r.start({ sessionId: 's', mode: 'voice', tz: 'UTC', text: 'x' });
+    await tool.r.whenIdle(2000);
+    assert.deepEqual(tool.ends, [['done', undefined]]); // 90 ms of tool silence is fine (event timeout is 40 ms)
+
+    const cut = slowRunner([[HANG]], { eventTimeoutMs: 60 });
+    cut.r.start({ sessionId: 's', mode: 'voice', tz: 'UTC', text: 'x' });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    cut.r.interrupt();
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.equal(cut.requests.length, 1);
+    assert.deepEqual(cut.ends, [['aborted', undefined]]);
+
+    const live = slowRunner([[{ delayMs: 25, event: { type: 'assistant_text', text: 'One ', final: false } }, { delayMs: 25, event: { type: 'assistant_text', text: 'two ', final: false } }, { delayMs: 25, event: { type: 'assistant_text', text: 'three.', final: false } }, { delayMs: 25, event: { type: 'turn_done' } }]]);
+    live.r.start({ sessionId: 's', mode: 'voice', tz: 'UTC', text: 'x' });
+    await live.r.whenIdle(2000);
+    assert.deepEqual(live.ends, [['done', undefined]]); // 100 ms in total, never 40 ms without an event
+    assert.equal(live.requests.length, 1);
+  });
+
+  await test('withTimeout: a request that hangs fails with a clear message (and is aborted); a fast one is untouched', async () => {
+    let aborted = false;
+    await assert.rejects(
+      withTimeout((signal) => new Promise((_, reject) => signal.addEventListener('abort', () => { aborted = true; reject(new DOMException('Aborted', 'AbortError')); })), 20, 'The voice service did not answer in time.'),
+      /did not answer in time/,
+    );
+    assert.equal(aborted, true);
+    await assert.rejects(withTimeout(() => new Promise(() => undefined), 20, 'too slow'), /too slow/); // even if the request ignores the signal
+    assert.equal(await withTimeout(async () => 'grants', 1000, 'x'), 'grants');
+    await assert.rejects(withTimeout(async () => { throw new Error('403 forbidden'); }, 1000, 'x'), /403 forbidden/);
+    assert.equal(reasonOf('The voice service did not answer in time.'), 'connection failed');
+  });
+
+  // ── auto-pause (reviewer finding 3) ────────────────────────────────────────
+  await test('idle watch: pause after N minutes without anyone speaking; "never" never pauses; activity restarts the clock', () => {
+    const cfg = { idle: 5 * 60_000, hidden: 60_000 };
+    const w = new IdleWatch({ idleMs: () => cfg.idle, hiddenMs: () => cfg.hidden });
+    w.touch(1000);
+    assert.equal(w.due(1000 + 5 * 60_000 - 1), null);
+    assert.equal(w.due(1000 + 5 * 60_000), 'idle');
+    w.touch(200_000); // an admitted utterance, or the agent speaking
+    assert.equal(w.due(1000 + 5 * 60_000), null);
+    assert.equal(w.due(200_000 + 5 * 60_000), 'idle');
+    cfg.idle = 2 * 60_000;
+    assert.equal(w.due(200_000 + 2 * 60_000), 'idle');
+    cfg.idle = 0; // "Never"
+    assert.equal(w.due(10 ** 9), null);
+  });
+
+  await test('idle watch: a hidden tab pauses after 60 s without conversation; visible again resets; off in the native shell', () => {
+    const cfg = { idle: 5 * 60_000, hidden: 60_000 };
+    const w = new IdleWatch({ idleMs: () => cfg.idle, hiddenMs: () => cfg.hidden });
+    w.touch(0);
+    w.setHidden(true, 10_000);
+    assert.equal(w.due(69_999), null);
+    assert.equal(w.due(70_000), 'hidden');
+    // the agent is still reading an email aloud in the background tab: not cut off mid-sentence
+    w.touch(65_000);
+    assert.equal(w.due(70_000), null);
+    assert.equal(w.due(125_000), 'hidden');
+    w.setHidden(false, 80_000);
+    w.setHidden(true, 100_000);
+    w.setHidden(true, 130_000); // repeated "hidden" events do not move the start
+    assert.equal(w.due(159_999), null);
+    assert.equal(w.due(160_000), 'hidden');
+    cfg.hidden = 0; // native shell: the session lives on with the screen off
+    assert.equal(w.due(200_000), null);
+    assert.equal(autoPauseNotice('idle', 5 * 60_000), 'Paused after 5 minutes of quiet — tap the mic to resume.');
+    assert.equal(autoPauseNotice('idle', 60_000), 'Paused after 1 minute of quiet — tap the mic to resume.');
+    assert.match(autoPauseNotice('hidden', 0), /in the background — tap the mic to resume/);
+  });
+
+  // ── navigation markers (reviewer finding 13) ───────────────────────────────
+  await test('nav markers: a thread the brain opened is not reported back; a no-op navigation expires after the turn and cannot swallow one by hand', () => {
+    const m = new NavMarkers();
+    m.mark('t2'); // navigate {thread: t2}
+    assert.equal(m.consume('t2', 1000), true); // t2 arrives on screen: the brain asked for it
+    assert.equal(m.consume('t3', 1500), false); // the user opens t3 by hand → focus_changed
+    assert.equal(m.size, 0);
+
+    // "next" at the end of the list: nothing arrives. The turn ends; later the user opens a thread by hand.
+    m.mark(ANY_THREAD);
+    m.turnEnded(10_000);
+    assert.equal(m.consume('t7', 10_000 + NAV_MARKER_GRACE_MS + 1), false, 'the stale marker must not swallow this');
+    assert.equal(m.size, 0);
+
+    // "go to the inbox" while already on the inbox: same.
+    m.mark(NO_THREAD);
+    m.turnEnded(20_000);
+    m.turnEnded(23_000); // a later turn end does not extend it
+    assert.equal(m.consume('t1', 20_000 + NAV_MARKER_GRACE_MS + 1), false);
+
+    // A thread that is still loading when its (short) turn ends still counts as the brain's.
+    m.mark(ANY_THREAD);
+    m.turnEnded(30_000);
+    assert.equal(m.consume('t4', 31_200), true);
+    // While the turn runs a marker never expires (a long read-aloud before the thread arrives).
+    m.mark('t9');
+    assert.equal(m.consume('t9', 10 ** 9), true);
+  });
+
   // ── reducer ───────────────────────────────────────────────────────────────
+  await test('reducer: a "keep reading" batch starts at ref.part — the block knows where in the message it is', () => {
+    let v = vm.initialAgentView('voice');
+    const ref = { threadId: 't2', messageId: 'm2', parts: 55 };
+    v = vm.applyUIEvent(v, { type: 'speak', kind: 'email', text: 'Paragraph forty-one.', label: 'Parth', ref: { ...ref, part: 40 } });
+    v = vm.applyUIEvent(v, { type: 'speak', kind: 'email', text: 'Paragraph forty-two.', ref: { ...ref, part: 41 } });
+    const block = v.transcript[0];
+    assert.equal(block.kind, 'reading');
+    assert.equal(block.firstPart, 40);
+    assert.equal(block.total, 55);
+    assert.equal(block.parts.length, 2);
+    assert.equal(v.lastCaption.part, 1); // caption keys stay local to the block
+  });
+
   await test('reducer: the live user bubble is ONE item — interim text in place, then final; echo is removed', () => {
     let s = vm.initialAgentView('voice');
     s = vm.setLiveUser(s, 'Archive');
@@ -363,14 +694,17 @@ export async function run({ test, load, assert }) {
 
   await test('voice settings: old stored settings gain the v3 fields with defaults; bad values are coerced', () => {
     const old = settings.coerceVoiceSettings({ voiceId: '21m00Tcm4TlvDq8ikWAM', voiceLabel: 'Rachel', speed: 1.2, useNaturalVoice: false });
-    assert.deepEqual(old, { voiceId: '21m00Tcm4TlvDq8ikWAM', voiceLabel: 'Rachel', speed: 1.2, useNaturalVoice: false, sttProvider: 'auto', ttsProvider: 'auto', deepgramVoice: 'aura-2-thalia-en', voiceInterrupt: true, instantCommands: true, showTimings: false });
+    assert.deepEqual(old, { voiceId: '21m00Tcm4TlvDq8ikWAM', voiceLabel: 'Rachel', speed: 1.2, useNaturalVoice: false, sttProvider: 'auto', ttsProvider: 'auto', deepgramVoice: 'aura-2-thalia-en', voiceInterrupt: true, instantCommands: true, showTimings: false, autoPauseMinutes: 5 });
     const odd = settings.coerceVoiceSettings({ sttProvider: 'whisper', ttsProvider: 'deepgram-aura', deepgramVoice: 'aura-2-nope-en', voiceInterrupt: false, instantCommands: 'yes', showTimings: true });
     assert.equal(odd.sttProvider, 'auto');
     assert.equal(odd.ttsProvider, 'deepgram-aura');
     assert.equal(odd.deepgramVoice, 'aura-2-thalia-en');
     assert.equal(odd.voiceInterrupt, false);
     assert.equal(odd.instantCommands, true);
-    assert.deepEqual(settings.voicePrefsFrom(odd), { stt: 'auto', tts: 'deepgram-aura', elevenLabsVoice: odd.voiceId, deepgramVoice: 'aura-2-thalia-en', speed: 1, voiceInterrupt: false, reflex: true });
+    assert.deepEqual(settings.voicePrefsFrom(odd), { stt: 'auto', tts: 'deepgram-aura', elevenLabsVoice: odd.voiceId, deepgramVoice: 'aura-2-thalia-en', speed: 1, voiceInterrupt: false, reflex: true, idlePauseMs: 300_000 });
     assert.equal(settings.migrateLegacyVoiceSettings({ speed: 1.5 }, null).sttProvider, 'auto');
+    // "Auto-pause when idle": 2 / 5 / 15 minutes or never (0); anything else is the default
+    for (const minutes of [2, 5, 15, 0]) assert.equal(settings.voicePrefsFrom(settings.coerceVoiceSettings({ autoPauseMinutes: minutes })).idlePauseMs, minutes * 60_000);
+    for (const bad of [1, '5', null, 600]) assert.equal(settings.coerceVoiceSettings({ autoPauseMinutes: bad }).autoPauseMinutes, 5);
   });
 }

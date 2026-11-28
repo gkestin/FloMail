@@ -4,7 +4,68 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { mock } from 'node:test';
 import vm from 'node:vm';
+
+/**
+ * A stand-in browser for MicCapture (capture.ts): getUserMedia that resolves when the
+ * test says so, tracks that record `stop()`, and just enough of the audio graph.
+ */
+function fakeBrowser() {
+  const streams = [];
+  const pending = [];
+  const makeStream = () => {
+    const track = {
+      readyState: 'live',
+      listeners: new Map(),
+      addEventListener(type, fn) { this.listeners.set(type, fn); },
+      removeEventListener(type) { this.listeners.delete(type); },
+      stop() { this.readyState = 'ended'; },
+    };
+    const stream = { track, getTracks: () => [track], getAudioTracks: () => [track] };
+    streams.push(stream);
+    return stream;
+  };
+  const saved = { navigator: Object.getOwnPropertyDescriptor(globalThis, 'navigator'), AudioWorkletNode: globalThis.AudioWorkletNode, document: globalThis.document };
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    writable: true,
+    value: { mediaDevices: { getUserMedia: () => new Promise((resolve) => pending.push(() => resolve(makeStream()))), addEventListener() {}, removeEventListener() {} } },
+  });
+  globalThis.AudioWorkletNode = class {
+    constructor() { this.port = { postMessage() {}, onmessage: null }; }
+    connect() {}
+    disconnect() {}
+  };
+  globalThis.document = { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} };
+  const ctx = {
+    state: 'running',
+    destination: {},
+    resume: async () => {},
+    audioWorklet: { addModule: async () => {} },
+    createMediaStreamSource: () => ({ connect() {}, disconnect() {} }),
+    createGain: () => ({ gain: { value: 1 }, connect() {}, disconnect() {} }),
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  return {
+    ctx,
+    streams,
+    settle,
+    /** The browser hands over the stream of the oldest open getUserMedia call. */
+    async grantMic() {
+      await settle();
+      pending.shift()();
+      await settle();
+    },
+    restore() {
+      if (saved.navigator) Object.defineProperty(globalThis, 'navigator', saved.navigator);
+      globalThis.AudioWorkletNode = saved.AudioWorkletNode;
+      globalThis.document = saved.document;
+    },
+  };
+}
 
 function loadProcessor(root, sampleRate) {
   const source = fs.readFileSync(path.join(root, 'public/voice/capture-worklet.js'), 'utf8');
@@ -44,7 +105,7 @@ function toneAmplitude(pcm, hz) {
 
 const joined = (posted) => Int16Array.from(posted.flatMap((m) => [...new Int16Array(m.pcm)]));
 
-export async function run({ test, assert, root }) {
+export async function run({ test, load, assert, root }) {
   for (const rate of [48000, 44100]) {
     await test(`capture worklet @ ${rate} Hz: 80 ms frames of 16 kHz PCM16 with an RMS level; a 1 kHz tone passes unchanged`, () => {
       const { processor, posted } = loadProcessor(root, rate);
@@ -95,5 +156,69 @@ export async function run({ test, assert, root }) {
     assert.equal(processor.process([[]]), true);
     assert.equal(processor.process([]), true);
     assert.equal(posted.length, 0);
+  });
+
+  // ── MicCapture (reviewer finding 11) ───────────────────────────────────────
+  const capture = await load('src/lib/voice/capture.ts');
+
+  await test('mic capture: paused while a device-change rebuild is opening the mic → the new stream is stopped, no track stays live', async () => {
+    const browser = fakeBrowser();
+    mock.timers.enable({ apis: ['setTimeout'] });
+    try {
+      const mic = new capture.MicCapture(browser.ctx, '/worklet.js');
+      const errors = [];
+      mic.onError((e) => errors.push(e));
+      const starting = mic.start();
+      await browser.grantMic();
+      await starting;
+      assert.equal(mic.active, true);
+      assert.equal(capture.liveMicTracks(), 1);
+      // The headset is unplugged: the track ends and the mic is reopened after a debounce…
+      browser.streams[0].track.listeners.get('ended')();
+      mock.timers.tick(400);
+      await browser.settle();
+      assert.equal(browser.streams[0].track.readyState, 'ended');
+      // …and while the browser is still opening the new device, the user pauses.
+      mic.stop();
+      assert.equal(capture.liveMicTracks(), 0);
+      await browser.grantMic(); // getUserMedia resolves AFTER stop()
+      assert.equal(browser.streams.length, 2);
+      assert.equal(browser.streams[1].track.readyState, 'ended', 'the late stream must be closed again');
+      assert.equal(capture.liveMicTracks(), 0, 'the recording indicator must go out');
+      assert.deepEqual(errors, []);
+      assert.equal(mic.active, false);
+    } finally {
+      mock.timers.reset();
+      browser.restore();
+    }
+  });
+
+  await test('mic capture: stopped while the permission prompt is up → nothing stays open; the invariant check counts and closes leaks', async () => {
+    const browser = fakeBrowser();
+    try {
+      const mic = new capture.MicCapture(browser.ctx, '/worklet.js');
+      const starting = mic.start();
+      await browser.settle();
+      mic.stop(); // End tapped before the user answered the prompt
+      await browser.grantMic();
+      await starting;
+      assert.equal(mic.active, false);
+      assert.equal(browser.streams[0].track.readyState, 'ended');
+      assert.equal(capture.liveMicTracks(), 0);
+
+      // a normal session: one live track while it runs, none after stop()
+      const again = new capture.MicCapture(browser.ctx, '/worklet.js');
+      const opening = again.start();
+      await browser.grantMic();
+      await opening;
+      assert.equal(capture.liveMicTracks(), 1);
+      // the engine's last resort on pause / end if anything is still open
+      assert.equal(capture.stopAllMicTracks(), 1);
+      assert.equal(browser.streams[1].track.readyState, 'ended');
+      assert.equal(capture.liveMicTracks(), 0);
+      again.stop();
+    } finally {
+      browser.restore();
+    }
   });
 }

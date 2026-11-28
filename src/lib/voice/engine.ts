@@ -14,24 +14,35 @@ import type { UIEvent } from '@/lib/agent/types';
 import { commitLiveUser, dropLiveUser, setLiveUser, settleInterruptedTurn, type AgentViewState, type CaptionRef } from '@/lib/agent/view-model';
 import { profileFor } from './assembler';
 import { getVoiceAudioContext, resumeAudio } from './audio-context';
-import { MicCapture } from './capture';
+import { MicCapture, liveMicTracks, stopAllMicTracks } from './capture';
 import type { ClientTurnMetrics, ServerTurnMetrics, SttProviderId, TtsProviderId, VoiceGrants, VoiceTokenRequest, VoiceTurnEvent } from './contract';
+import { IdleWatch, autoPauseNotice, type AutoPauseReason } from './idle';
 import { ProviderLinks } from './links';
 import { TurnMetricsRecorder, formatTimings } from './metrics';
 import { pcmDurationMs } from './pcm';
 import { PcmPlayback } from './playback';
 import { GrantBroker, type VoicePrefs } from './providers';
+import { SendGuard, UNDO_SEND_LATE_LINE, UNDO_SEND_LINE } from './send-guard';
 import { SpeechQueue } from './speech-queue';
 import { RevealStore, Store } from './store';
 import { webSpeechSttSupported } from './stt/webspeech';
 import { noTrace, type TraceFn } from './trace';
 import { TurnManager, type InterruptReason, type TurnEffect, type TurnInput, type VoiceState } from './turn-manager';
-import { TurnRunner, type TurnOutcome } from './turn-runner';
+import { TURN_TIMEOUT_ERROR, TurnRunner, type TurnOutcome } from './turn-runner';
 import { webSpeechTtsSupported } from './tts/webspeech';
 
 export interface VoiceTransport {
-  fetchGrants(request: VoiceTokenRequest): Promise<VoiceGrants>;
+  /** `attempt` > 0 is a retry after a failure (refresh the ID token first). */
+  fetchGrants(request: VoiceTokenRequest, attempt: number): Promise<VoiceGrants>;
   streamTurn(request: TurnRequest, signal: AbortSignal): AsyncIterable<UIEvent>;
+}
+
+/** What `POST /api/agent/action {kind:'undo_send'}` answered. */
+export interface UndoSendResult {
+  ok: boolean;
+  events: UIEvent[];
+  /** The server's own line for it, when it sends one. */
+  spoken?: string;
 }
 
 /** The shared reducer (useAgentTurn): every UIEvent and every live-bubble change goes through it. */
@@ -58,6 +69,13 @@ export interface VoiceEngineOptions {
   onEvent?(event: UIEvent): void;
   /** The user started speaking (the undo-send clock waits for a spoken "undo"). */
   onUserSpeech?(): void;
+  /**
+   * Calls the send inside its undo window off (idempotent on the server). The
+   * engine applies the result through `apply` so its line is spoken and captioned.
+   */
+  undoSend?(apply: (result: UndoSendResult) => void): Promise<unknown>;
+  /** Web only: pause after this long in a hidden tab with no conversation going on (0 / absent = never). */
+  hiddenPauseMs?: number;
   trace?: TraceFn;
   audio?: { context?: () => AudioContext; elementRoute?: boolean; workletUrl?: string };
 }
@@ -77,6 +95,11 @@ const TICK_MS = 60;
 /** A tool that was running when the user interrupted gets this long to report before the next turn goes out. */
 const SETTLE_MS = 1200;
 const FOCUS_DEBOUNCE_MS = 250;
+/** The "paused" earcon plays on the shared context: let it be heard before the audio clock stops. */
+const PAUSE_SUSPEND_DELAY_MS = 700;
+/** A turn waits at most this long for an undo-send that is still in flight. */
+const UNDO_WAIT_MS = 2500;
+const TURN_TIMEOUT_LINE = "Sorry — I'm not getting an answer. Try that again in a moment.";
 const newId = (): string => (typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`);
 
 export class VoiceEngine {
@@ -108,7 +131,13 @@ export class VoiceEngine {
   private speechStartAt: number | undefined;
   private lastSpeechAt: number | undefined;
   private sendChain: Promise<void> = Promise.resolve();
+  private sendSeq = 0;
   private wasAudible = false;
+  private readonly idle: IdleWatch;
+  private readonly guard: SendGuard;
+  /** Who answers the utterance that called a send off: still unknown / the undo's own line / the brain turn it went on to. */
+  private undoReply: 'wait' | 'say' | 'turn' | null = null;
+  private undoLine: string | null = null;
 
   constructor(private readonly opts: VoiceEngineOptions) {
     this.trace = opts.trace ?? noTrace;
@@ -121,10 +150,12 @@ export class VoiceEngine {
       onFeed: (utteranceId, text) => this.trace('tts_feed', { utteranceId, text }),
       onStall: (utteranceId) => {
         this.trace('tts_stall', { utteranceId });
-        this.links.ttsStalled();
+        // Text went in and nothing came out: next provider. No connection at all: open one.
+        if (this.links.tts?.ready) this.links.ttsStalled();
+        else void this.links.ensureTts();
       },
     });
-    this.turns = new TurnManager({ now, recentAgentWords: () => this.queue.recentWords() }, { profile: profileFor('deepgram-flux'), voiceInterrupt: opts.prefs().voiceInterrupt });
+    this.turns = new TurnManager({ now, echoReference: () => this.queue.echoReference() }, { profile: profileFor('deepgram-flux'), voiceInterrupt: opts.prefs().voiceInterrupt });
     this.runner = new TurnRunner({
       streamTurn: (request, signal) => opts.transport.streamTurn(request, signal),
       apply: (event, info) => this.applyEvent(event, info.muted),
@@ -133,9 +164,23 @@ export class VoiceEngine {
         this.input({ type: 'turnStarted' });
       },
       onEnd: (_turn, outcome, error) => this.onTurnEnd(outcome, error),
+      onRetry: (turn) => {
+        this.trace('turn_retry', { turn });
+        this.notice(`turn-retry:${turn}`, 'No answer yet — trying again.');
+      },
+    });
+    this.idle = new IdleWatch({ idleMs: () => opts.prefs().idlePauseMs, hiddenMs: () => opts.hiddenPauseMs ?? 0 });
+    this.guard = new SendGuard({
+      pending: () => !!opts.undoSend && !!opts.reducer.update((s) => s).pendingSend,
+      undo: () => {
+        this.trace('undo_send', {});
+        this.undoReply = 'wait';
+        this.undoLine = null;
+        return opts.undoSend ? opts.undoSend((result) => this.onUndoResult(result)) : Promise.resolve();
+      },
     });
     this.broker = new GrantBroker({
-      fetchGrants: (request) => opts.transport.fetchGrants(request),
+      fetchGrants: (request, attempt) => opts.transport.fetchGrants(request, attempt),
       sessionId: opts.sessionId,
       prefs: () => opts.prefs(),
       threadId: () => opts.context().threadId,
@@ -168,7 +213,7 @@ export class VoiceEngine {
           this.trace('tts_mark', { ...e });
         },
         ttsUtteranceDone: (id) => this.queue.onUtteranceDone(id),
-        ttsLost: () => this.queue.onTtsLost(),
+        ttsLost: () => this.dropLostSpeech(this.queue.onTtsLost()),
         ttsReady: (provider, grant) => {
           const vendorSpeed = grant.provider === 'webspeech' ? opts.prefs().speed : (grant.speed ?? 1);
           this.playback?.setRate(opts.prefs().speed / vendorSpeed);
@@ -179,11 +224,13 @@ export class VoiceEngine {
           this.queue.tick();
         },
         ttsSilent: () => {
-          this.queue.setSilent(true);
+          this.dropLostSpeech(this.queue.setSilent(true));
           this.view.set({ tts: null });
           this.notice('tts:none', "No voice is available right now — replies are shown as text.");
         },
         notice: (key, text) => this.notice(key, text),
+        speechOwed: () => this.queue.pending,
+        idle: () => this.turns.state === 'listening' && !this.runner.busy,
       },
     });
   }
@@ -240,6 +287,11 @@ export class VoiceEngine {
       return;
     }
     this.broker.reset();
+    this.touch();
+    if (typeof document !== 'undefined') {
+      this.idle.setHidden(document.visibilityState === 'hidden', performance.now());
+      document.addEventListener('visibilitychange', this.onVisibility);
+    }
     this.tickTimer = setInterval(() => this.tick(), TICK_MS);
     // The greeting does not wait for the speech sockets: the queue holds it until the voice is ready.
     if (!this.greeted) {
@@ -262,7 +314,10 @@ export class VoiceEngine {
     if (this.turns.state === 'paused' || this.turns.state === 'idle') return;
     this.shutdown();
     this.input({ type: 'pause' });
-    void this.ctx?.suspend().catch(() => undefined);
+    const ctx = this.ctx;
+    setTimeout(() => {
+      if (ctx && this.ctx === ctx && this.turns.state === 'paused') void ctx.suspend().catch(() => undefined);
+    }, PAUSE_SUSPEND_DELAY_MS);
   }
 
   resume(): Promise<void> {
@@ -284,9 +339,9 @@ export class VoiceEngine {
     return () => this.levelListeners.delete(fn);
   }
 
-  /** Point-in-time audio positions (dev harness: captions are checked against the playback clock). */
-  debug(): { positions: ReturnType<SpeechQueue['positions']>; playing: boolean } {
-    return { positions: this.queue.positions(), playing: this.wasAudible };
+  /** Point-in-time audio positions and open resources (dev harness: captions are checked against the playback clock). */
+  debug(): { positions: ReturnType<SpeechQueue['positions']>; playing: boolean; micTracks: number; connections: { stt: boolean; tts: boolean } } {
+    return { positions: this.queue.positions(), playing: this.wasAudible, micTracks: liveMicTracks(), connections: { stt: !!this.links.stt, tts: !!this.links.tts } };
   }
 
   // ── user actions ───────────────────────────────────────────────────────────
@@ -297,6 +352,7 @@ export class VoiceEngine {
     // iOS suspended the context (call, Siri, background): this tap is the gesture that brings it back.
     if (this.view.get().needsGesture && this.ctx && state !== 'idle') void this.ctx.resume().catch(() => undefined);
     this.playback?.unlock();
+    this.touch();
     if (state === 'idle' || state === 'error') void this.start();
     else if (state === 'paused') void this.resume();
     else this.input({ type: 'tap' });
@@ -306,7 +362,8 @@ export class VoiceEngine {
   sendText(text: string): void {
     const trimmed = text.trim();
     if (!trimmed) return;
-    this.interruptAgent('typed');
+    this.touch();
+    this.replaceTurn('typed');
     // Not connected (paused / mic blocked): the reply is text only.
     if (!this.isLive()) this.queue.setSilent(true);
     this.opts.reducer.update((s) => commitLiveUser(dropLiveUser(s), trimmed));
@@ -318,6 +375,7 @@ export class VoiceEngine {
 
   /** First keystroke in the text box: the agent stops talking. */
   typing(): void {
+    this.touch();
     if (this.queue.pending || this.wasAudible) this.interruptAgent('typed');
   }
 
@@ -327,7 +385,7 @@ export class VoiceEngine {
     this.focusTimer = setTimeout(() => {
       this.focusTimer = null;
       if (this.ended || !this.isLive()) return;
-      this.interruptAgent('navigate');
+      this.replaceTurn('navigate');
       this.sendTurn({ event: 'focus_changed' });
     }, FOCUS_DEBOUNCE_MS);
   }
@@ -367,24 +425,36 @@ export class VoiceEngine {
           this.interruptAgent(effect.reason);
           break;
         case 'userInterim':
+          this.touch();
           this.opts.reducer.update((s) => setLiveUser(s, effect.text));
           this.trace('interim', { text: effect.text });
+          // "Stop!" / "Wait" / "No" while a send is in its undo window calls it off now, on interim text.
+          this.guard.heard(effect.text);
           break;
-        case 'userFinal':
+        case 'userFinal': {
+          this.touch();
           // Commit the bubble first; the request below carries exactly this string.
           this.opts.reducer.update((s) => commitLiveUser(s, effect.text));
-          this.trace('final', { text: effect.text, send: effect.send, source: 'voice' });
-          if (effect.send) this.sendTurn({ text: effect.text });
+          const send = this.guard.finish(effect.text, effect.send);
+          this.trace('final', { text: effect.text, send, source: 'voice' });
+          if (this.undoReply === 'wait') this.undoReply = send ? 'turn' : 'say';
+          if (send) this.sendTurn({ text: effect.text });
+          else this.sayUndoLine();
           break;
+        }
         case 'userDiscard':
           this.opts.reducer.update(dropLiveUser);
           this.trace('discard', { reason: effect.reason });
+          this.guard.drop();
+          if (this.undoReply === 'wait') this.undoReply = 'say';
+          this.sayUndoLine();
           break;
         case 'forceEndOfTurn':
           this.links.stt?.forceEndOfTurn();
           break;
         case 'ignored':
-          this.trace('ignored', { reason: effect.reason, text: effect.text });
+          // Never silent: every piece of provider text that did not become an utterance is on the trace.
+          this.trace('ignored', { reason: effect.reason, text: effect.text, final: effect.final });
           break;
         case 'state': {
           // Effects of this batch may have re-entered the state machine (a turn started, audio stopped):
@@ -412,8 +482,12 @@ export class VoiceEngine {
     const lastSpeechAt = this.lastSpeechAt;
     this.speechStartAt = undefined;
     this.lastSpeechAt = undefined;
+    // A turn is replaced, never stacked: whatever the agent was still saying or doing stops here.
+    if (this.queue.pending || this.wasAudible || (this.runner.busy && !this.runner.draining)) this.interruptAgent('replaced');
+    const ticket = ++this.sendSeq;
     const go = (): void => {
-      if (this.ended) return;
+      // Only the latest request goes out; one that was overtaken while it waited is dropped.
+      if (this.ended || ticket !== this.sendSeq) return;
       const previous = this.metrics.current ?? this.lastClient;
       const turnId = newId();
       const view = this.view.get();
@@ -440,12 +514,67 @@ export class VoiceEngine {
       if (this.isLive()) void this.links.ensureTts();
     };
     // Usually nothing is in flight and the request leaves in this same task.
-    if (!this.runner.busy) {
+    const undo = this.guard.inFlight;
+    if (!this.runner.busy && !undo) {
       this.sendChain = Promise.resolve();
       go();
       return;
     }
-    this.sendChain = this.sendChain.then(() => this.runner.whenIdle(SETTLE_MS)).then(go);
+    // "No — change the subject…": the brain must see the session after the undo, not before it.
+    const settled = undo ? Promise.race([undo, new Promise<void>((resolve) => setTimeout(resolve, UNDO_WAIT_MS))]) : Promise.resolve();
+    this.sendChain = this.sendChain
+      .then(() => settled)
+      .then(() => this.runner.whenIdle(SETTLE_MS))
+      .then(go);
+  }
+
+  /** A typed or navigation turn replaces whatever the user was saying and whatever the agent was doing. */
+  private replaceTurn(reason: InterruptReason): void {
+    this.input({ type: 'reset' });
+    this.interruptAgent(reason);
+  }
+
+  // ── local replies (no brain turn) ──────────────────────────────────────────
+
+  /** Speaks and captions one line that did not come from a turn (the undo-send receipt, a timeout). */
+  private say(text: string): void {
+    if (this.ended) return;
+    if (!this.isLive()) {
+      this.opts.reducer.dispatch({ type: 'notice', text });
+      return;
+    }
+    this.queue.beginTurn();
+    this.applyEvent({ type: 'speak', kind: 'canned', text }, false);
+    this.queue.endTurn();
+    this.reveals.apply(this.queue.collectReveals());
+    this.syncSpeech();
+    void this.links.ensureTts();
+  }
+
+  /** The undo answered: the screen changes at once; the line is spoken unless a brain turn is the answer. */
+  private onUndoResult(result: UndoSendResult): void {
+    if (this.ended) return;
+    const said: string[] = [];
+    for (const event of result.events) {
+      if (event.type === 'turn_done' || event.type === 'status') continue;
+      if (event.type === 'speak' || event.type === 'assistant_text') {
+        if (event.type === 'speak' || event.final) said.push(event.text);
+        continue;
+      }
+      this.applyEvent(event, true);
+    }
+    this.trace('undo_result', { ok: result.ok, events: result.events.map((e) => e.type), spoken: result.spoken });
+    this.undoLine = result.spoken || said.join(' ') || (result.ok ? UNDO_SEND_LINE : UNDO_SEND_LATE_LINE);
+    this.sayUndoLine();
+  }
+
+  private sayUndoLine(): void {
+    if (this.undoLine === null || this.undoReply === 'wait') return; // result not in yet, or the user is still talking
+    const line = this.undoLine;
+    const reply = this.undoReply;
+    this.undoLine = null;
+    this.undoReply = null;
+    if (reply === 'say') this.say(line);
   }
 
   /** One event of the live turn: reducer first, then speech, then the state machine. */
@@ -497,13 +626,28 @@ export class VoiceEngine {
     if (outcome === 'aborted') {
       this.opts.reducer.update(settleInterruptedTurn);
     } else if (outcome === 'error') {
-      this.opts.reducer.dispatch({ type: 'error', text: error || 'The agent could not answer.' });
+      const timedOut = error === TURN_TIMEOUT_ERROR && this.isLive();
+      if (!timedOut) this.opts.reducer.dispatch({ type: 'error', text: error || 'The agent could not answer.' });
       this.opts.reducer.dispatch({ type: 'turn_done' });
       this.queue.endTurn();
+      // A dead stream is said out loud: a silent "Thinking…" that never ends is the failure to avoid.
+      if (timedOut) this.say(TURN_TIMEOUT_LINE);
     }
     this.trace('turn_end', { outcome, error });
     this.input({ type: 'turnEnded' });
     this.publishTimings();
+  }
+
+  /**
+   * The voice connection died or was replaced: stop the audio of what it had not
+   * finished (those sentences go to the next connection from their first word —
+   * left playing, they would be heard twice) and pull the captions back with it.
+   */
+  private dropLostSpeech(lost: string[]): void {
+    this.trace('tts_lost', { lost });
+    if (lost.length) this.playback?.cancel(lost);
+    this.reveals.apply(this.queue.collectReveals());
+    this.syncSpeech();
   }
 
   /** Stop the agent NOW: audio first, then captions are cut, then the turn is aborted (or drained). */
@@ -530,7 +674,37 @@ export class VoiceEngine {
     if (changes.length || this.wasAudible) this.tracePlayback(changes);
     const stt = this.links.stt;
     if (stt?.setListening) stt.setListening(!this.wasAudible);
+    if (!this.isLive()) return;
+    // Speech is owed and no voice is connected (idle-closed socket, network drop): open one now.
+    if (this.queue.pending && !this.links.tts?.ready) void this.links.ensureTts();
+    if (this.wasAudible || this.queue.pending || this.runner.busy || this.turns.state === 'hearing') this.touch();
+    const why = this.idle.due(performance.now());
+    if (why) this.autoPause(why);
   }
+
+  // ── auto-pause ─────────────────────────────────────────────────────────────
+
+  private touch(): void {
+    this.idle.touch(performance.now());
+  }
+
+  /** Same as the Pause button (mic and sockets closed, nothing billed), plus a line saying why. */
+  private autoPause(reason: AutoPauseReason): void {
+    const text = autoPauseNotice(reason, this.opts.prefs().idlePauseMs);
+    this.trace('auto_pause', { reason });
+    this.pause();
+    this.trace('notice', { key: 'auto-pause', text });
+    this.opts.reducer.dispatch({ type: 'notice', text });
+  }
+
+  private readonly onVisibility = (): void => {
+    const now = performance.now();
+    const hidden = document.visibilityState === 'hidden';
+    // Timers are throttled in hidden tabs: coming back after the limit still counts.
+    const why = !hidden && this.isLive() ? this.idle.due(now) : null;
+    this.idle.setHidden(hidden, now);
+    if (why === 'hidden') this.autoPause('hidden');
+  };
 
   private tracePlayback(changes: ReadonlyArray<readonly [string, { chars: number; status: string }]>): void {
     if (this.trace === noTrace) return;
@@ -603,6 +777,16 @@ export class VoiceEngine {
     this.capture?.stop();
     this.capture = null;
     this.captureCleanup.splice(0).forEach((off) => off());
+    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', this.onVisibility);
+    // The one invariant of pause and end: no microphone track outlives the session.
+    const leaked = liveMicTracks();
+    if (leaked > 0) {
+      this.trace('mic_leak', { tracks: leaked });
+      stopAllMicTracks();
+    }
+    this.guard.drop();
+    this.undoReply = null;
+    this.undoLine = null;
     this.wasAudible = false;
     this.levelListeners.forEach((fn) => fn(0));
   }

@@ -7,6 +7,7 @@
  *
  * Pure: the TTS adapter, the playback clock and `now` are injected.
  */
+import { ECHO_TAIL_MS, type EchoReference, type EchoWord } from './barge';
 import { SentenceChunker, toSpeech, wordEndAt, wordStartAt, words } from './text';
 import { DEFAULT_WEIGHT_RATE, UtteranceTimeline } from './timeline';
 import type { TtsAdapter, TtsAudio, TtsMark } from './tts/types';
@@ -29,8 +30,8 @@ export interface SpeechQueueDeps {
   speed?(): number;
   /** Dev trace: a sentence was handed to the TTS. */
   onFeed?(utteranceId: string, text: string): void;
-  /** Text was fed but no audio came back (or started playing) in time: the voice is not working. */
-  onStall?(utteranceId: string): void;
+  /** Speech is owed but nothing has been buffered or played for STARVE_FAIL_MS: the voice is not working. */
+  onStall?(utteranceId: string | null): void;
 }
 
 export interface InterruptResult {
@@ -42,13 +43,32 @@ export interface InterruptResult {
   cancelled: string[];
 }
 
-/** Text fed but not yet spoken; beyond this the queue waits for playback to catch up (~12 s). */
-export const LOOKAHEAD_CHARS = 180;
+/**
+ * Feeding is gated on AUDIO, not on the caption estimate: stop when this much
+ * audio is buffered ahead of playback…
+ */
+export const BUFFER_AHEAD_MS = 4000;
+/** …or when this much text has been fed without any audio for it yet (whichever is hit first). */
+export const PENDING_CHARS = 250;
+/**
+ * Fastest plausible speech at 1x (characters per second). Used two ways, both of
+ * which can only make the queue feed MORE, never less: as the upper bound of
+ * what the received audio covers for providers without timestamps, and as the
+ * lower bound of the audio that unanswered text will still produce.
+ */
+const MAX_CHARS_PER_SEC = 25;
 /** Model text with no sentence end for this long is spoken anyway. */
 const TAIL_WATCHDOG_MS = 1500;
-/** Text fed, nothing heard: after this long the reply is shown as text and the provider is reported. */
-export const NO_AUDIO_TIMEOUT_MS = 4000;
-export const ECHO_WINDOW_MS = 6000;
+/** Speech owed, nothing buffered, nothing playing: after this long push the next sentence / a flush… */
+export const STARVE_NUDGE_MS = 1500;
+/** …and after this long report the provider (failover), or show the text. */
+export const STARVE_FAIL_MS = 4000;
+/** Words about to be played count as echo candidates this far ahead (estimated positions can lag the voice). */
+const ECHO_LOOKAHEAD_EXACT_MS = 400;
+const ECHO_LOOKAHEAD_ESTIMATE_MS = 3000;
+/** A pause in agent speech longer than this starts a new echo stretch. */
+const ECHO_STRETCH_GAP_MS = 8000;
+const ECHO_MAX_WORDS = 400;
 
 interface Segment {
   item: Item;
@@ -88,7 +108,14 @@ export class SpeechQueue {
   private silent = false;
   private rate = DEFAULT_WEIGHT_RATE;
   private rateMeasured = false;
-  private echoLog: Array<{ at: number; text: string }> = [];
+  /** Words of the current stretch of agent speech, in play order (echo reference). */
+  private echoWords: EchoWord[] = [];
+  private lastAudibleAt = Number.NEGATIVE_INFINITY;
+  private lastPlayed = new Map<string, number>();
+  private starvedSince: number | null = null;
+  private nudged = false;
+  private lastFlowAt = Number.NEGATIVE_INFINITY;
+  private lastFeedAt = Number.NEGATIVE_INFINITY;
 
   constructor(private readonly deps: SpeechQueueDeps) {}
 
@@ -177,22 +204,36 @@ export class SpeechQueue {
     if (this.current === tl) this.current = null;
   }
 
-  /** The adapter died. Text it had not started speaking goes to the next adapter. */
-  onTtsLost(): void {
+  /**
+   * The adapter died (socket closed, error, stall). Sentences that were played to
+   * their end stay spoken; everything from the first sentence that was not goes
+   * to the next voice. Returns the utterances whose remaining audio must be
+   * dropped NOW — otherwise the unfinished sentence would be heard twice.
+   */
+  onTtsLost(): string[] {
+    const lost: string[] = [];
+    let firstUnplayed = this.next;
     for (const tl of this.timelines.values()) {
-      if (tl.done || tl.cancelled) continue;
-      const started = tl.startedBy(this.deps.playedMs(tl.id));
-      tl.failed = true;
-      const firstLost = this.order.findIndex((s) => s.timeline === tl && s.offset >= started && s.fed);
-      if (firstLost >= 0 && firstLost < this.next) {
-        for (let i = firstLost; i < this.next; i++) {
-          this.order[i].fed = false;
-          this.order[i].timeline = null;
-        }
-        this.next = firstLost;
-      }
+      // All audio delivered: nothing of it is lost.
+      if (tl.done || tl.cancelled || tl.failed || tl.lostAt !== null) continue;
+      const ended = tl.endedBy(this.deps.playedMs(tl.id));
+      const index = this.order.findIndex((seg, i) => i < this.next && seg.timeline === tl && seg.offset + seg.speech.length > ended);
+      tl.lostAt = index >= 0 ? this.order[index].offset : tl.speech.length;
+      lost.push(tl.id);
+      if (index >= 0) firstUnplayed = Math.min(firstUnplayed, index);
     }
+    for (let i = firstUnplayed; i < this.next; i++) {
+      const seg = this.order[i];
+      seg.fed = false;
+      seg.timeline = null;
+      // The caption goes back to the last sentence that was really spoken.
+      seg.item.shown = Math.min(seg.item.shown, seg.start);
+      seg.item.reported = '';
+    }
+    this.next = firstUnplayed;
     this.current = null;
+    this.starvedSince = null;
+    return lost;
   }
 
   /** A different voice/provider took over: forget the learned speaking rate. */
@@ -202,12 +243,12 @@ export class SpeechQueue {
   }
 
   /** No voice at all: captions appear immediately. */
-  setSilent(on: boolean): void {
+  setSilent(on: boolean): string[] {
     this.silent = on;
-    if (on) {
-      this.onTtsLost();
-      this.pump();
-    }
+    if (!on) return [];
+    const lost = this.onTtsLost();
+    this.pump();
+    return lost;
   }
 
   // ── clock ──────────────────────────────────────────────────────────────────
@@ -219,39 +260,54 @@ export class SpeechQueue {
       if (item.closed || item.interruptedAt !== null || now - item.lastDeltaAt < TAIL_WATCHDOG_MS) continue;
       if (words(item.chunker.pending).length >= 2) this.addChunks(item, item.chunker.cutAtWord());
     }
+    let buffered = false;
+    let advancing = false;
     for (const [id, tl] of this.timelines) {
       const played = this.deps.playedMs(id);
-      if (!tl.failed && !tl.cancelled && tl.fedAt !== null && tl.receivedMs === 0 && played === 0 && now - tl.fedAt > NO_AUDIO_TIMEOUT_MS) {
-        // Normally the engine switches provider, which hands the unspoken text to the next voice (onTtsLost).
-        this.deps.onStall?.(id);
-        if (!tl.failed) {
-          tl.failed = true; // nobody took over: this utterance's captions show in full from now on
-          if (this.current === tl) this.current = null;
-        }
+      if (played > (this.lastPlayed.get(id) ?? 0) + 0.5) {
+        this.lastPlayed.set(id, played);
+        if (!tl.cancelled && tl.lostAt === null) advancing = true;
       }
-      const started = tl.cancelled ? tl.logged : tl.startedBy(played);
-      if (started > tl.logged) {
-        this.echoLog.push({ at: now, text: tl.speech.slice(tl.logged, started) });
-        tl.logged = started;
+      if (!tl.cancelled && tl.lostAt === null && Math.max(tl.receivedMs, played) - played > 60) buffered = true;
+      if (!tl.cancelled) this.logSpoken(tl, tl.startedBy(played), now);
+      if (tl.finishedAt(played) && tl !== this.current) {
+        this.timelines.delete(id);
+        this.lastPlayed.delete(id);
       }
-      if (tl.finishedAt(played) && tl !== this.current) this.timelines.delete(id);
     }
-    while (this.echoLog.length && now - this.echoLog[0].at > ECHO_WINDOW_MS) this.echoLog.shift();
+    if (advancing) this.lastAudibleAt = now;
     this.pump();
+    this.watchStarvation(now, buffered || advancing);
   }
 
   /** Speech is still owed: text not fed yet, or audio not played yet. */
   get pending(): boolean {
     if (this.silent) return false;
-    if (this.next < this.order.length && this.order.slice(this.next).some((s) => s.item.interruptedAt === null && s.speech)) return true;
+    if (this.hasUnfed()) return true;
     if (this.current) return true;
     for (const [id, tl] of this.timelines) if (!tl.finishedAt(this.deps.playedMs(id))) return true;
     return false;
   }
 
-  /** Words the agent audibly spoke in the last ~6 s (echo filter). */
-  recentWords(): string[] {
-    return words(this.echoLog.map((e) => e.text).join(' '));
+  /**
+   * What the agent has audibly said in the current stretch of speech, in play
+   * order, plus the few words it is about to say (estimated positions can lag
+   * the real voice). `active` only while audio is audible or stopped less than
+   * ECHO_TAIL_MS ago: when the agent is silent nothing is filtered.
+   */
+  echoReference(): EchoReference | null {
+    const now = this.deps.now();
+    const active = now - this.lastAudibleAt <= ECHO_TAIL_MS;
+    if (!this.echoWords.length || now - this.lastAudibleAt > ECHO_STRETCH_GAP_MS) return null;
+    const upcoming: EchoWord[] = [];
+    if (active) {
+      for (const [id, tl] of this.timelines) {
+        if (tl.cancelled || tl.lostAt !== null) continue;
+        const ahead = tl.startedBy(this.deps.playedMs(id) + (tl.exact ? ECHO_LOOKAHEAD_EXACT_MS : ECHO_LOOKAHEAD_ESTIMATE_MS));
+        for (const w of words(tl.speech.slice(tl.logged, Math.max(tl.logged, ahead)))) upcoming.push({ word: w, at: now + 1 });
+      }
+    }
+    return { active, words: upcoming.length ? [...this.echoWords, ...upcoming] : this.echoWords, now };
   }
 
   /** Where each live utterance is (dev trace: audio position ↔ characters). */
@@ -355,7 +411,36 @@ export class SpeechQueue {
     item.closed = true;
   }
 
-  private pump(): void {
+  private hasUnfed(): boolean {
+    for (let i = this.next; i < this.order.length; i++) if (this.order[i].item.interruptedAt === null && this.order[i].speech) return true;
+    return false;
+  }
+
+  /** Appends the words that started playing since the last tick to the echo reference. */
+  private logSpoken(tl: UtteranceTimeline, started: number, now: number): void {
+    if (started <= tl.logged) return;
+    const word = /[\p{L}\p{N}'’]+/gu;
+    word.lastIndex = tl.logged;
+    let m: RegExpExecArray | null;
+    while ((m = word.exec(tl.speech)) && m.index < started) {
+      // After a long silence this is a new stretch of speech: the old one cannot echo any more.
+      if (this.echoWords.length && now - this.echoWords[this.echoWords.length - 1].at > ECHO_STRETCH_GAP_MS) this.echoWords = [];
+      for (const w of words(m[0])) this.echoWords.push({ word: w, at: now });
+      tl.logged = m.index + m[0].length;
+    }
+    if (tl.logged < started && !/[\p{L}\p{N}]/u.test(tl.speech.slice(tl.logged, started))) tl.logged = started;
+    if (this.echoWords.length > ECHO_MAX_WORDS) this.echoWords = this.echoWords.slice(-ECHO_MAX_WORDS);
+  }
+
+  /**
+   * Feeds whole sentences while there is room: less than BUFFER_AHEAD_MS of audio
+   * waiting to be played (counting text the provider has not answered yet as the
+   * least audio it can become) and less than PENDING_CHARS unanswered. The gate
+   * is real audio (received − played), never the caption estimate — an estimate
+   * that runs slow must not be able to stop the voice. `force` pushes one sentence
+   * regardless (starvation watchdog).
+   */
+  private pump(force = false): void {
     if (this.silent) {
       // Shown as text: these sentences are finished, they must not be spoken when a voice comes back.
       for (; this.next < this.order.length; this.next++) this.order[this.next].fed = true;
@@ -363,6 +448,7 @@ export class SpeechQueue {
     }
     const tts = this.deps.tts();
     if (!tts || !tts.ready) return;
+    const speed = this.deps.speed?.() || 1;
     while (this.next < this.order.length) {
       const seg = this.order[this.next];
       if (seg.item.interruptedAt !== null) {
@@ -375,27 +461,84 @@ export class SpeechQueue {
         continue;
       }
       if (this.current) {
-        const ahead = this.current.speech.length - this.current.startedBy(this.deps.playedMs(this.current.id));
-        if (ahead > LOOKAHEAD_CHARS) return;
+        const tl = this.current;
+        const played = this.deps.playedMs(tl.id);
+        const heard = Math.max(tl.receivedMs, played); // self-clocked voices deliver no PCM
+        const buffered = heard - played;
+        const unanswered = tl.speech.length - tl.coveredChars(heard, MAX_CHARS_PER_SEC * speed);
+        // Text already on its way counts as the audio it will become (at least): the buffer is not
+        // overshot by a burst. With nothing unanswered a low buffer ALWAYS lets the next sentence out.
+        const pendingLimit = Math.min(PENDING_CHARS, ((BUFFER_AHEAD_MS - buffered) * MAX_CHARS_PER_SEC * speed) / 1000);
+        const room = buffered < BUFFER_AHEAD_MS && (unanswered <= 0 || unanswered < pendingLimit);
+        if (!room && !force) return;
       } else {
         this.seq += 1;
-        this.current = new UtteranceTimeline(`u${this.seq}`, this.rate * (this.deps.speed?.() || 1), tts.hasAlignment);
+        this.current = new UtteranceTimeline(`u${this.seq}`, this.rate * speed, tts.hasAlignment);
         this.timelines.set(this.current.id, this.current);
         tts.beginUtterance(this.current.id);
       }
-      seg.timeline = this.current;
-      if (this.current.fedAt === null) this.current.fedAt = this.deps.now();
-      seg.offset = this.current.feed(`${seg.speech} `);
+      const tl = this.current;
+      seg.timeline = tl;
+      this.lastFeedAt = this.deps.now();
+      if (tl.fedAt === null) tl.fedAt = this.lastFeedAt;
+      tl.heardAtFeed = Math.max(tl.receivedMs, this.deps.playedMs(tl.id));
+      seg.offset = tl.feed(`${seg.speech} `);
       seg.fed = true;
       tts.speak(seg.speech);
-      this.deps.onFeed?.(this.current.id, seg.speech);
+      this.deps.onFeed?.(tl.id, seg.speech);
       this.next += 1;
       const item = seg.item;
       if (item.paragraph && item.closed && item.segments[item.segments.length - 1] === seg) tts.checkpoint?.();
+      if (force) break;
     }
-    if (!this.turnOpen && this.current) {
+    if (!this.turnOpen && this.current && !this.hasUnfed()) {
       tts.endUtterance();
       this.current = null;
+    }
+  }
+
+  /**
+   * Starvation watchdog. Speech is owed (sentences not fed, or fed text the
+   * provider never answered) while nothing is buffered and nothing plays:
+   * after STARVE_NUDGE_MS push the next sentence / ask for a flush; after
+   * STARVE_FAIL_MS report the provider so the engine fails over — and if nobody
+   * takes the text, show it. "Thinking…" can not hide a silent voice.
+   */
+  private watchStarvation(now: number, audioFlowing: boolean): void {
+    if (audioFlowing) this.lastFlowAt = now;
+    if (this.silent || audioFlowing) {
+      this.starvedSince = null;
+      return;
+    }
+    let unanswered: UtteranceTimeline | null = null;
+    for (const [id, tl] of this.timelines) {
+      if (tl.done || tl.cancelled || tl.failed || tl.lostAt !== null || tl.fedAt === null) continue;
+      if (Math.max(tl.receivedMs, this.deps.playedMs(id)) <= tl.heardAtFeed) unanswered = tl;
+    }
+    if (!unanswered && !this.hasUnfed()) {
+      this.starvedSince = null;
+      return;
+    }
+    if (this.starvedSince === null) {
+      // Starved since the text went out, or since the last audio stopped — whichever is later.
+      const since = unanswered ? Math.max(this.lastFeedAt, this.lastFlowAt) : now;
+      this.starvedSince = Number.isFinite(since) ? since : now;
+      this.nudged = false;
+    }
+    const starved = now - this.starvedSince;
+    if (!this.nudged && starved >= STARVE_NUDGE_MS) {
+      this.nudged = true;
+      this.pump(true);
+      this.deps.tts()?.checkpoint?.();
+    }
+    if (starved < STARVE_FAIL_MS) return;
+    this.starvedSince = now;
+    this.nudged = false;
+    // Normally the engine switches provider, which hands the unspoken text to the next voice (onTtsLost).
+    this.deps.onStall?.(unanswered?.id ?? null);
+    if (unanswered && unanswered.lostAt === null && !unanswered.failed) {
+      unanswered.failed = true; // nobody took over: this utterance's captions show in full from now on
+      if (this.current === unanswered) this.current = null;
     }
   }
 
