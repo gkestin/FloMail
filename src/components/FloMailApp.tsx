@@ -2083,6 +2083,12 @@ export function FloMailApp() {
                               checked={voiceSettings.tapReads}
                               onChange={(v) => updateVoiceSettings({ tapReads: v })}
                             />
+                            <VoiceToggle
+                              label="New voice screen"
+                              hint="The email stays the sender's; what you and the assistant say appears in its own conversation lane."
+                              checked={voiceSettings.voiceUiV2}
+                              onChange={(v) => updateVoiceSettings({ voiceUiV2: v })}
+                            />
 
                             {/* Voice brain model: the caller hears time-to-first-token, so the fast model is the default */}
                             <VoiceSelect

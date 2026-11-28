@@ -34,6 +34,8 @@ const work = fs.mkdtempSync(path.join(os.tmpdir(), 'flomail-voice-focus-'));
 const SHOTS = process.env.VOICE_E2E_SHOTS ? path.resolve(root, process.env.VOICE_E2E_SHOTS) : path.join(work, 'shots');
 fs.mkdirSync(SHOTS, { recursive: true });
 const ONLY = process.env.VOICE_E2E_ONLY;
+/** VOICE_E2E_UI=v1|v2: which voice screen the harness shows (VOICE-UX-V2; the harness default otherwise). */
+const UI = process.env.VOICE_E2E_UI;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const FIXTURES = path.join(root, 'scripts', 'voice', 'fixtures', 'contract');
 const PHONE = { width: 390, height: 844 };
@@ -230,7 +232,7 @@ async function openPage(base, sc, viewport) {
     };
   }, sc.actions ?? {});
   await page.addInitScript(installSampler);
-  const params = new URLSearchParams({ screen: 'focus', autostart: '1', ...(sc.query ?? {}) });
+  const params = new URLSearchParams({ screen: 'focus', autostart: '1', ...(UI ? { ui: UI } : {}), ...(sc.query ?? {}) });
   if (sc.attention === 'full') params.set('attention', 'full');
   await page.goto(`${base}/dev/voice-harness?${params}`, { waitUntil: 'load', timeout: 120_000 });
   await page.waitForSelector('[data-testid="voice-focus"]', { timeout: 60_000 });

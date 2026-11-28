@@ -39,6 +39,11 @@ interface Detour {
 export interface ReadingApi {
   /** The email whose reading view is open (null: none). */
   openFor: string | null;
+  /**
+   * v2: the email whose short-email intro is being read in place (`reading` reason 'intro',
+   * VOICE-UX-V2 §11.2) — no reading view, no transport; the document is tinted where it is.
+   */
+  introFor: string | null;
   reader: (threadId: string | null) => Reader | null;
   snapshot: (threadId: string | null) => ReaderSnapshot | null;
   asides: (threadId: string, notes: VoiceNote[]) => ReadingAside[];
@@ -60,8 +65,19 @@ export interface ReadingApi {
   answering: boolean;
 }
 
-export function useReading(opts: { session: VoiceSessionApi; feed: EventFeed; view: AgentViewState; displayed: string | null; desktop: boolean }): ReadingApi {
+export function useReading(opts: {
+  session: VoiceSessionApi;
+  feed: EventFeed;
+  view: AgentViewState;
+  displayed: string | null;
+  desktop: boolean;
+  /** v2: the AI's words since `at` (the lane), to tell whether an answer mid-read asked something. Default: the card's notes (v1). */
+  answerSince?: (threadId: string, at: number) => string | null;
+}): ReadingApi {
   const { session, feed, view, displayed, desktop } = opts;
+  const answerSinceRef = useRef(opts.answerSince);
+  answerSinceRef.current = opts.answerSince;
+  const [introFor, setIntroFor] = useState<string | null>(null);
   const engine = session.engine;
   const readers = useRef(new Map<string, Reader>());
   const [, bump] = useReducer((n: number) => n + 1, 0);
@@ -98,7 +114,14 @@ export function useReading(opts: { session: VoiceSessionApi; feed: EventFeed; vi
         readers.current.set(card.threadId, reader);
       }
       detour.current = null;
+      if (r.reason === 'intro') {
+        // A short email's intro: read in place, the view stays closed (§11.2).
+        reader.start(r.startAt, r.plan, r.lead);
+        setIntroFor(card.threadId);
+        continue;
+      }
       reader.start(r.startAt, r.plan);
+      setIntroFor(null);
       setOpenFor(card.threadId);
     }
   }, [view.voice.cards, audio]);
@@ -196,8 +219,8 @@ export function useReading(opts: { session: VoiceSessionApi; feed: EventFeed; vi
     const timer = setTimeout(() => {
       const v = viewRef.current;
       const card = v.voice.cards[d.threadId];
-      const answer = card?.notes.filter((n) => n.at >= d.startedAt - 50).at(-1);
-      const asked = /\?\s*$/.test(answer?.text ?? '') || /\?\s*$/.test(v.voice.ephemeral?.at && v.voice.ephemeral.at >= d.startedAt ? v.voice.ephemeral.text : '');
+      const answerText = answerSinceRef.current ? answerSinceRef.current(d.threadId, d.startedAt - 50) : card?.notes.filter((n) => n.at >= d.startedAt - 50).at(-1)?.text;
+      const asked = /\?\s*$/.test(answerText ?? '') || (!answerSinceRef.current && /\?\s*$/.test(v.voice.ephemeral?.at && v.voice.ephemeral.at >= d.startedAt ? v.voice.ephemeral.text : ''));
       const acted = !!v.voice.receipt && v.voice.receipt.at >= d.startedAt;
       const long = d.requests.length > DETOUR_MAX_TURNS || Date.now() - d.startedAt > DETOUR_MAX_MS;
       if (asked || acted || long || v.draft) {
@@ -248,8 +271,15 @@ export function useReading(opts: { session: VoiceSessionApi; feed: EventFeed; vi
     else status = { text: snap.finished ? 'End of message' : 'Stopped · ▶ continues', indicator: 'ring' };
   }
 
+  // An intro read that ended (or a read of anything else) is no longer "in place".
+  const introSnap = readerFor(introFor)?.snapshot;
+  useEffect(() => {
+    if (introFor && (introSnap?.state !== 'reading' || openFor === introFor)) setIntroFor(null);
+  }, [introFor, introSnap?.state, openFor]);
+
   return {
     openFor,
+    introFor,
     reader: readerFor,
     snapshot: (id) => readerFor(id)?.snapshot ?? null,
     asides,

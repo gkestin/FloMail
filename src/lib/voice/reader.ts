@@ -102,14 +102,15 @@ export class Reader {
   }
 
   /** Start (or restart) at `at`. A new plan for the same email replaces the old one (the server's copy wins). */
-  start(at: ReadPlace | null, plan?: ReadPlan): void {
+  start(at: ReadPlace | null, plan?: ReadPlan, lead?: string): void {
     if (plan) this.snap = { ...this.snap, plan, threadId: plan.threadId };
     const from = at && isPlace(this.snap.plan, at) ? at : firstPlace(this.snap.plan);
     if (!from) {
       this.set({ state: 'ended', finished: true, place: null, marker: null });
       return;
     }
-    this.play(from);
+    // `lead`: a short email's intro ("From Maya —") is spoken as part of the read (VOICE-UX-V2 §11.2).
+    this.play(from, lead);
   }
 
   /** ▶ / "go on": from the marker (its paragraph after 5 min); `lead` = "Back to the email —". */

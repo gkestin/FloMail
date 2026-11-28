@@ -48,9 +48,20 @@ export interface ReadingViewProps {
   /** A tool is working on the question asked mid-read: its label shows inside the open aside (§13.8). */
   working?: string | null;
   onJump?: (place: ReadPlace) => void;
+  /**
+   * v2 (VOICE-UX-V2 §5, §10.10): no asides (answers are in the lane), no notes count, the body
+   * dims by the live signal (not here); `laneCover` = the fraction of the view the lane overlays
+   * from the bottom — the sentence being read and the place marker are kept above it.
+   */
+  v2?: boolean;
+  laneCover?: number;
 }
 
-export function ReadingView({ model, reader, snapshot, reveals, exact, asides, notesCount, onCollapse, working }: ReadingViewProps) {
+export function ReadingView({ model, reader, snapshot, reveals, exact, asides, notesCount, onCollapse, working, v2, laneCover = 0 }: ReadingViewProps) {
+  const followLimit = Math.max(0.35, Math.min(FOLLOW_LIMIT, 1 - laneCover - 0.12));
+  const followAt = Math.min(FOLLOW_AT, followLimit - 0.12);
+  const limits = useRef({ followAt, followLimit });
+  limits.current = { followAt, followLimit };
   const reduced = !!useReducedMotion();
   const scrollRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -112,7 +123,7 @@ export function ReadingView({ model, reader, snapshot, reveals, exact, asides, n
     const box = el.getBoundingClientRect();
     const r = target.getBoundingClientRect();
     const y = r.top - box.top;
-    if (y < 8 || y > box.height * FOLLOW_LIMIT) scrollTo(el.scrollTop + y - box.height * FOLLOW_AT);
+    if (y < 8 || y > box.height * limits.current.followLimit) scrollTo(el.scrollTop + y - box.height * limits.current.followAt);
   }, [scrollTo]);
 
   // The highlight: attributes on DOM nodes, driven by the audio clock (reveal store), not React state.
@@ -190,6 +201,18 @@ export function ReadingView({ model, reader, snapshot, reveals, exact, asides, n
     if (progRef.current) progRef.current.style.width = `${Math.round(reader.progress() * 100)}%`;
   }, [snapshot, reader]);
 
+  // v2: the lane opened over the bottom of the view — the marker (or the sentence) stays visible above it (§10.10).
+  useEffect(() => {
+    if (!v2 || laneCover <= 0) return;
+    const el = scrollRef.current;
+    const target = activeEl();
+    if (!el || !target) return;
+    const box = el.getBoundingClientRect();
+    const y = target.getBoundingClientRect().top - box.top;
+    if (y > box.height * followLimit || y < 8) scrollTo(el.scrollTop + y - box.height * followAt);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [v2, laneCover, snapshot.marker]);
+
   // Detach on the user's own scrolling (touch / wheel / keys — not the `scroll` event, which we cause too).
   useEffect(() => {
     const el = scrollRef.current;
@@ -233,7 +256,7 @@ export function ReadingView({ model, reader, snapshot, reveals, exact, asides, n
 
   const plan = snapshot.plan;
   const multi = plan.messages.length > 1;
-  const dim = snapshot.state === 'paused' && snapshot.pauseReason === 'barge';
+  const dim = !v2 && snapshot.state === 'paused' && snapshot.pauseReason === 'barge';
   const body: ReactNode[] = [];
   plan.messages.forEach((m, mi) => {
     if (multi) body.push(<div key={`sep-${mi}`} className={s.endline} style={{ margin: '8px 0 14px', textAlign: 'left' }}>Message {mi + 1} of {plan.messages.length} — from {m.from}</div>);
@@ -252,7 +275,7 @@ export function ReadingView({ model, reader, snapshot, reveals, exact, asides, n
           ))}
         </p>,
       );
-      for (const aside of asides.filter((a) => a.after === block)) {
+      for (const aside of v2 ? [] : asides.filter((a) => a.after === block)) {
         body.push(
           aside.folded ? (
             <button key={`aside-${aside.request}`} className={s.achip} data-testid="vf-aside-chip">
@@ -289,7 +312,7 @@ export function ReadingView({ model, reader, snapshot, reveals, exact, asides, n
         <button className={s.rs} onClick={() => setSubjectOpen((o) => !o)} style={{ padding: 0 }}>
           <div className={s.rsL1} data-testid="vf-sender">
             {model.sender} · {model.page ? 'web page' : `${model.count} ${model.count === 1 ? 'msg' : 'msgs'}`}
-            {notesCount > 0 ? ` · ${notesCount} ${notesCount === 1 ? 'note' : 'notes'}` : ''}
+            {!v2 && notesCount > 0 ? ` · ${notesCount} ${notesCount === 1 ? 'note' : 'notes'}` : ''}
           </div>
           <div className={s.rsL2} style={subjectOpen ? { whiteSpace: 'normal' } : undefined}>
             {model.subject}
@@ -300,8 +323,8 @@ export function ReadingView({ model, reader, snapshot, reveals, exact, asides, n
         </button>
         <i className={s.prog} ref={progRef} />
       </div>
-      <div className={s.rscroll} ref={scrollRef} tabIndex={-1} data-testid="vf-reading" data-state={snapshot.state}>
-        <div className={[s.body, dim ? s.bodyDim : ''].join(' ')} ref={bodyRef}>
+      <div className={s.rscroll} ref={scrollRef} tabIndex={-1} data-testid="vf-reading" data-state={snapshot.state} data-voice-document={v2 ? (model.page ? 'page' : 'email') : undefined} style={v2 ? { paddingBottom: 72 } : undefined}>
+        <div className={[s.body, dim ? s.bodyDim : ''].join(' ')} ref={bodyRef} data-doc-body="1">
           {body}
           <div className={s.endline}>{snapshot.finished ? 'End of message' : `— ${model.sender.split(' ')[0]} · signature hidden`}</div>
         </div>

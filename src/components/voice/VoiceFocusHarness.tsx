@@ -164,6 +164,7 @@ function FocusHarness() {
           list={mail}
           speed={1}
           desktop={desktop}
+          v2={query('ui') === 'v2'}
           onOpenThread={(id) => setThreadId(id)}
           onExit={session.end}
           onUndoSend={() => {

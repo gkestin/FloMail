@@ -52,7 +52,14 @@ import { useReading } from './useReading';
 import { actionsFor, batchLabels, cardModel, draftForThread, nameForAddress, pageCardModel, TOOL_ACTION, type ActionId } from './model';
 import { AnswerSheet, needsYouCount, PageCardContent, ResultsCardContent, ToolsContext, useSpeakingRow, type ToolsApi } from './Tools';
 import { firstPlace } from '@/lib/agent/read-plan';
+import { pinned, type LaneRef, type MailChip } from '@/lib/agent/lane';
+import { useReveal } from '@/lib/voice/session';
+import { Lane, type LaneApi, type OutcomeHandlers } from './Lane';
+import { DraftDocument, EmailDocument, SendingFooter } from './Document';
+import { useLaneOpen, useLiveDim } from './useLive';
+import { avatarColor } from './model';
 import s from './focus.module.css';
+import s2 from './v2.module.css';
 
 /**
  * The screen's line to the session that owns it: events of the live turn (arrival
@@ -140,6 +147,11 @@ export interface VoiceFocusScreenProps {
    */
   onDisplayed: (ref: string | null) => void;
   onEditPreference?: () => void;
+  /**
+   * Voice mode v2 (docs/VOICE-UX-V2.md, setting `voiceUiV2`): the email is a document (the
+   * sender's content only), the conversation lives in its own labelled lane.
+   */
+  v2?: boolean;
 }
 
 export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
@@ -277,16 +289,24 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
   useEffect(() => session.engine?.onBoundary((b) => choreo.boundary(b)), [session.engine, choreo]);
 
   // ── reading (§7.5–7.6) ────────────────────────────────────────────────────
-  const reading = useReading({ session, feed, view, displayed: shown ?? null, desktop: props.desktop });
+  // v2: whether an answer mid-read asked something is read from the lane (§5), not from card notes.
+  const answerSince = useCallback((_threadId: string, at: number): string | null => {
+    const st = stateRef.current;
+    const line = [...st.voice.lane].reverse().find((x) => x.kind === 'assistant' && x.at >= at);
+    if (!line || line.kind !== 'assistant') return null;
+    const item = st.transcript.find((t) => t.id === line.key);
+    return item && (item.kind === 'assistant' || item.kind === 'summary') ? item.text : null;
+  }, []);
+  const reading = useReading({ session, feed, view, displayed: shown ?? null, desktop: props.desktop, answerSince: props.v2 ? answerSince : undefined });
   const readingRef = useRef(reading);
   readingRef.current = reading;
   // While a read is open, a web answer goes beside it, not over it (VOICE-TOOLS §13.8): the sheet becomes its aside.
   const sheetKey = view.voice.sheet?.key;
   useEffect(() => {
     const open = reading.openFor;
-    if (!sheetKey || !open) return;
+    if (!sheetKey || !open || props.v2) return;
     agent.update((st) => sheetToNote(st, open));
-  }, [sheetKey, reading.openFor, agent]);
+  }, [sheetKey, reading.openFor, agent, props.v2]);
 
   // ── one-time hints in the status line (§13) ──────────────────────────────
   const hintBook = useMemo(() => new HintBook(browserHintStorage()), []);
@@ -838,6 +858,319 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
   const speakingRow = useSpeakingRow(session.reveals, rowLines);
   // The answer sheet sits over the card body, above the outcome slot (never over a pending item or a failure).
   const sheet = view.voice.sheet && !readerSnap && !batch ? view.voice.sheet : null;
+
+  // ── v2: documents and the conversation lane (docs/VOICE-UX-V2.md) ─────────────
+  const v2 = !!props.v2;
+  const exact = session.tts === 'elevenlabs';
+  const transcriptById = useMemo(() => new Map(view.transcript.map((t) => [t.id, t] as const)), [view.transcript]);
+  const lane = view.voice.lane;
+  const laneKeys = useMemo(() => lane.flatMap((x) => (x.kind === 'assistant' ? [x.key] : x.kind === 'receipt' && x.ackKey ? [x.ackKey] : [])), [lane]);
+  // The draft (or the one being sent) is the document: on its email, or alone for a new email (§3, M6).
+  const draftV2 = view.draft ?? view.voice.sending?.draft ?? null;
+  const sendingV2 = !!view.voice.sending && !!view.pendingSend;
+  const draftShown = v2 && draftV2 && !batch && (draftV2.threadId ? draftV2.threadId === threadId : true) ? draftV2 : null;
+  const [replyEmailOpen, setReplyEmailOpen] = useState(false);
+  useEffect(() => setReplyEmailOpen(false), [draftShown?.threadId, threadId]);
+  const draftRead = useMemo(() => {
+    for (let i = view.transcript.length - 1; i >= 0; i--) {
+      const it = view.transcript[i];
+      if (it.kind === 'reading' && it.source === 'draft') return it;
+    }
+    return null;
+  }, [view.transcript]);
+  // A short email's intro is the email read in place (§11.2): the server's `reading` (reason 'intro'),
+  // or a `speak intro` whose words are the body (older servers).
+  const introCard = threadId ? view.voice.cards[threadId] : null;
+  const shortIntroKey = introCard?.introKey && introCard.header?.wordCount !== undefined && introCard.header.wordCount <= 60 ? introCard.introKey : undefined;
+  const introStatus = useReveal(session.reveals, shortIntroKey ?? '\u0000')?.status;
+  const introReader = reading.introFor && reading.introFor === threadId ? reading.reader(reading.introFor) : null;
+  const introSnapshot = introReader?.snapshot ?? null;
+  const introReading = introSnapshot?.state === 'reading';
+  const docKeys = useMemo(() => [...(shortIntroKey ? [shortIntroKey] : []), ...(draftRead ? draftRead.parts.map((_, i) => `${draftRead.id}#${i}`) : [])], [shortIntroKey, draftRead]);
+  const liveItem = view.liveUserId ? transcriptById.get(view.liveUserId) : undefined;
+  const liveText = liveItem && liveItem.kind === 'user' ? liveItem.text : '';
+  // An exact command ("archive it") is not talk: an earcon-only reflex never dims (§10.10).
+  const userWords = session.state === 'hearing' && !!liveText.trim() && !matchReflex(liveText, { hasThread: isEmailRef(shown), hasDraft: !!view.draft, sendPending: !!view.pendingSend, batchPending: !!view.batchPreview });
+  const readerPlaying = reading.playing || introReading;
+  const liveV2 = useLiveDim({ reveals: session.reveals, state: session.state, userWords, laneKeys, docKeys, readerPlaying });
+  const [laneOpen, setLaneOpen] = useLaneOpen({ desktop: props.desktop, signal: liveV2.signal, lane, reveals: session.reveals, readerPlaying: reading.playing, displayed: shown ?? null });
+  const working = session.state === 'thinking' || session.state === 'acting';
+  const [sweep, setSweep] = useState(false);
+  useEffect(() => {
+    if (!working) {
+      setSweep(false);
+      return;
+    }
+    const t = setTimeout(() => setSweep(true), 1000);
+    return () => clearTimeout(t);
+  }, [working]);
+  // The outcome row (§10.6, §11.1): receipts timed from their onset on screen, like v1's slot.
+  const hideReceipt = !!(view.voice.receipt && view.voice.receipt.kind === 'action' && shown && view.voice.receipt.threadIds.includes(shown) && view.voice.cards[shown]?.handled);
+  const pinRows = v2
+    ? pinned(hideReceipt ? { ...view, voice: { ...view.voice, receipt: null } } : view, Date.now(), {
+        draftOnScreen: !!draftShown,
+        receiptAt: (r) => {
+          if (!onsets.current.has(r.id)) onsets.current.set(r.id, Date.now());
+          return onsets.current.get(r.id) as number;
+        },
+      })
+    : [];
+  const pinReceipt = pinRows.find((r) => r.type === 'receipt');
+  const pinTimer = pinReceipt && pinReceipt.type === 'receipt' ? (pinReceipt.dim ? pinReceipt.expiresAt : pinReceipt.expiresAt - RECEIPT_MS + RECEIPT_FULL_MS) : null;
+  useEffect(() => {
+    if (pinTimer === null) return;
+    const timer = setTimeout(() => setNow(Date.now()), Math.max(10, pinTimer - Date.now() + 5));
+    return () => clearTimeout(timer);
+  }, [pinTimer]);
+  const bringDocumentForward = useCallback(() => {
+    if (props.desktop) return;
+    setLaneOpen(false);
+    liveV2.lift();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.desktop, setLaneOpen, liveV2.lift]);
+  const laneApi = useMemo<LaneApi>(
+    () => ({
+      reveals: session.reveals,
+      exact,
+      item: (id) => transcriptById.get(id),
+      email: (tid) => {
+        const h = view.voice.cards[tid]?.header;
+        const t = props.threadFor(tid) ?? listById.get(tid);
+        const last = t?.messages[t.messages.length - 1];
+        const name = h ? h.from.name?.trim() || h.from.email : last?.from?.name || last?.from?.email;
+        if (!name) return null;
+        return { name, subject: h?.subject ?? t?.subject ?? '', color: avatarColor(h?.from.email ?? last?.from?.email ?? name) };
+      },
+      results: view.voice.results,
+      web: view.voice.web,
+      pages: view.voice.pages,
+      onRef: (ref: LaneRef) => {
+        // A note jumps to what it refers to (§10.16): the email (opened if another is on screen), else the document forward.
+        if (ref.kind === 'email' && ref.id !== choreo.displayed) openThread(ref.id);
+        else bringDocumentForward();
+      },
+      onMail: (chip: MailChip) => (chip.ref && chip.resultsId ? openRef(chip.ref, chip.resultsId) : openThread(chip.threadId)),
+      onLevel: session.onLevel,
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [session.reveals, session.onLevel, exact, transcriptById, view.voice.cards, view.voice.results, view.voice.web, view.voice.pages, listById, openRef, openThread, bringDocumentForward],
+  );
+  const outcomeHandlers: OutcomeHandlers = {
+    onUndo: (undoId) => undoLatest(undoId),
+    onUndoSend: props.onUndoSend,
+    onUndoPending: (id) => card_({ kind: 'undo', undoId: id }),
+    onAcceptOffer: (o) => {
+      agent.update(declineOffer);
+      card_(o.cardAction);
+    },
+    onRetry: (id) => {
+      const f = view.voice.failures.find((x) => x.id === id);
+      if (!f?.retry) return;
+      retried.current.add(f.id);
+      card_({ ...f.retry, retry: true });
+    },
+    onDismiss: (id) => agent.update((st) => dismissFailure(st, id)),
+    onEditPreference: () => props.onEditPreference?.(),
+    nameFor,
+  };
+
+  if (v2) {
+    const draftReading = !!draftShown && liveV2.signal === 'document' && !readerSnap;
+    const actionSetV2 = draftShown && !threadId ? actionsFor({ kind: 'email', draft: true, reading: draftReading }) : draftReading ? actionsFor({ kind: 'email', category: model?.category, hasUnsubscribe: model?.hasUnsubscribe, inInbox: model?.inInbox, starred: model?.starred, draft: true, reading: true }) : actionSet;
+    const introRead = model && threadId
+      ? introReading && introReader
+        ? { plan: introReader.plan, reader: introReader, snapshot: introSnapshot }
+        : shortIntroKey && model.plan && (introStatus === 'speaking' || introStatus === 'pending')
+          ? { plan: model.plan, introKey: shortIntroKey, introPrefix: introCard?.introPrefix ?? 0 }
+          : null
+      : null;
+    const scrollArea = (child: React.ReactNode, kind: string) => (
+      <div className={s2.docScroll} data-scroll="1" data-voice-document={kind === 'email' || kind === 'draft' ? undefined : kind} onWheel={bringDocumentForward} onTouchMove={bringDocumentForward}>
+        {child}
+      </div>
+    );
+    let docBody: React.ReactNode;
+    if (batch && batchText) docBody = scrollArea(<BatchCardContent title={batchText.title} items={batch.items} excluded={excluded} onToggle={toggleBatchRow} />, 'batch');
+    else if (readModel && readerSnap && readRef)
+      docBody = (
+        <ReadingView
+          model={readModel}
+          reader={reading.reader(readRef) as NonNullable<ReturnType<typeof reading.reader>>}
+          snapshot={readerSnap}
+          reveals={session.reveals}
+          exact={exact}
+          asides={[]}
+          notesCount={0}
+          onCollapse={reading.collapse}
+          v2
+          laneCover={!props.desktop && laneOpen ? 0.5 : 0}
+        />
+      );
+    else if (draftShown)
+      docBody = scrollArea(
+        <DraftDocument
+          draft={draftShown}
+          nameFor={nameFor}
+          sending={sendingV2}
+          readItem={draftRead}
+          reveals={session.reveals}
+          replyTo={model && threadId && draftShown.threadId === threadId ? { model, thread: props.threadFor(threadId), card } : null}
+          emailOpen={replyEmailOpen}
+          onToggleEmail={() => setReplyEmailOpen((o) => !o)}
+        />,
+        'draft',
+      );
+    else if (resultsShown)
+      docBody = scrollArea(
+        <ResultsCardContent
+          results={resultsShown}
+          speakingRef={speakingRow}
+          onOpen={(ref) => openRef(ref, resultsShown.id)}
+          onClose={() => card_({ kind: 'close_results', resultsId: resultsShown.id })}
+          onMore={() => card_({ kind: 'results_more', resultsId: resultsShown.id })}
+          onArchiveFyi={() => card_({ kind: 'archive_rows', resultsId: resultsShown.id, refs: resultsShown.rows.slice(needsYouCount(resultsShown)).map((r) => r.ref) })}
+        />,
+        'results',
+      );
+    else if (pageShown) docBody = scrollArea(<PageCardContent page={pageShown} speed={props.speed} continueLabel={reading.continueLabel(`${PAGE_REF}${pageShown.ref}`)} onRead={() => act('read')} />, 'page');
+    else
+      docBody = scrollArea(
+        model && threadId ? (
+          <EmailDocument
+            model={model}
+            card={card}
+            thread={props.threadFor(threadId) ?? listById.get(threadId)}
+            reveals={session.reveals}
+            exact={exact}
+            speed={props.speed}
+            continueLabel={reading.continueLabel(threadId)}
+            onRead={() => act('read')}
+            onMoveToInbox={() => act('move_to_inbox')}
+            introRead={introRead}
+            introSpeaking={!introRead && !!shortIntroKey && introStatus === 'speaking'}
+          />
+        ) : (
+          <InboxCardContent brief={view.brief} rows={inboxRows} total={inboxRows.length} onOpen={openThread} />
+        ),
+        model ? 'email' : 'inbox',
+      );
+    const sendTo = view.pendingSend ? view.pendingSend.to.map(nameFor).join(', ') : '';
+    const footer = keyboard ? null : draftShown && sendingV2 ? (
+      <SendingFooter to={sendTo} onUndo={props.onUndoSend} />
+    ) : (
+      <ActionBar
+        set={actionSetV2}
+        pressed={pressed && pressed.threadId === threadId ? pressed.id : null}
+        pressedAt={pressed?.at ?? 0}
+        onAction={act}
+        onSnooze={snooze}
+        waitingCount={view.brief?.waitingOn?.length}
+        batchLabel={batchText?.primary}
+        labels={actionLabels}
+        onRemind={remind}
+      />
+    );
+    const laneEl = (
+      <Lane
+        lane={lane}
+        api={laneApi}
+        liveUserId={view.liveUserId}
+        desktop={props.desktop}
+        expanded={laneOpen}
+        onExpand={setLaneOpen}
+        live={liveV2.signal === 'user' || liveV2.signal === 'assistant' || (liveV2.signal === 'thinking' && sweep)}
+        sweep={sweep}
+        reading={reading.playing}
+        busy={!!view.streamingId}
+        rows={pinRows}
+        outcome={outcomeHandlers}
+      />
+    );
+    const dockEl = (
+      <Dock
+        view={dockView}
+        reveals={session.reveals}
+        onLevel={session.onLevel}
+        onRight={onRight}
+        onSendText={session.sendText}
+        onTyping={session.typing}
+        inputOpen={inputOpen}
+        onInputOpen={setInputOpen}
+        transport={readerSnap ? <Transport speed={reading.speed} playing={reading.playing} onSpeed={reading.cycleSpeed} onBack={reading.back} onToggle={reading.toggle} onForward={reading.forward} /> : undefined}
+        readingStatus={readerSnap ? readingStatus : null}
+        readingPlays={!!readerSnap && reading.playing}
+        captions={false}
+        className={s2.dock2}
+      />
+    );
+    return (
+      <ToolsContext.Provider value={tools}>
+        <div
+          className={[s.root, s2.v2, props.desktop ? s2.v2desk : ''].join(' ')}
+          data-testid="voice-focus"
+          data-ui="v2"
+          data-displayed={shown ?? INBOX_CARD}
+          data-attention={attention.mode}
+          data-keyboard={keyboard ? '1' : '0'}
+          data-live={liveV2.signal}
+          style={keyboard ? { position: 'fixed', left: 0, right: 0, top: keyboard.top, height: keyboard.height, zIndex: 50 } : undefined}
+        >
+          {props.desktop && <Rail items={railItems} current={threadId} doneCount={doneCount} onOpen={openThread} onDone={() => setDoneOpen(true)} />}
+          <div className={s2.dcol}>
+            <TopStrip
+              toGo={togo}
+              inboxLabel={`${toGo(shownFocus) || inboxRows.length} in inbox`}
+              attention={attention.mode}
+              doneCount={doneCount}
+              desktop={props.desktop}
+              position={position}
+              canPrevious={canPrevious}
+              canSkip={canSkip}
+              onPrevious={() => step('previous')}
+              onSkip={() => step('skip')}
+              onToggleAttention={attention.toggle}
+              onDone={() => setDoneOpen(true)}
+              onEnd={props.onExit}
+            />
+            <div className={s2.docwrap}>
+              <div className={s2.card}>
+                <div className={s2.cardBody} data-testid="vf-card" data-thread-id={threadId ?? ''} data-card={shown ?? INBOX_CARD} data-dim={liveV2.dim ? '1' : '0'}>
+                  <div className={s2.stage} ref={scope} onPointerDown={laneOpen && !props.desktop ? bringDocumentForward : undefined}>
+                    {docBody}
+                  </div>
+                  {!props.desktop && laneEl}
+                </div>
+                {footer}
+              </div>
+            </div>
+            {!props.desktop && dockEl}
+          </div>
+          {props.desktop && (
+            <div className={s2.lcol}>
+              {laneEl}
+              {dockEl}
+            </div>
+          )}
+        </div>
+        {doneOpen && (
+          <DoneSheet
+            done={view.voice.done}
+            traces={view.voice.traces}
+            transcript={view.transcript}
+            onUndo={(d) => {
+              setDoneOpen(false);
+              card_({ kind: 'undo', threadId: d.threadId, ...(d.undo ? { undoId: d.undo.id } : {}) });
+            }}
+            onReopen={(id) => {
+              setDoneOpen(false);
+              openThread(id);
+            }}
+            onClose={() => setDoneOpen(false)}
+          />
+        )}
+      </ToolsContext.Provider>
+    );
+  }
 
   return (
     <ToolsContext.Provider value={tools}>

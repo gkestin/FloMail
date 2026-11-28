@@ -47,8 +47,10 @@ export interface VoiceSettings {
   showTimings: boolean;
   /** Voice mode pauses itself (mic + connections closed) after this many minutes without anyone speaking. 0 = never. */
   autoPauseMinutes: AutoPauseMinutes;
-  /** Tapping an email's body opens the reading view and reads it aloud (VOICE-UX §4.3). */
+  /** Tapping an email's body opens the reading view and reads it aloud (VOICE-UX §4.3). v1 screen only (v2 reads from the Read control). */
   tapReads: boolean;
+  /** Voice mode v2 (docs/VOICE-UX-V2.md): the email as a document, the conversation in its own lane. */
+  voiceUiV2: boolean;
 }
 
 export const AUTO_PAUSE_CHOICES = [2, 5, 15, 0] as const;
@@ -67,6 +69,7 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   showTimings: false,
   autoPauseMinutes: 5,
   tapReads: true,
+  voiceUiV2: false,
 };
 
 const STT_CHOICES: readonly SttChoice[] = ['auto', 'deepgram-flux', 'elevenlabs-scribe', 'webspeech'];
@@ -129,6 +132,7 @@ export function coerceVoiceSettings(input: unknown): VoiceSettings {
     instantCommands: bool(o.instantCommands, d.instantCommands),
     showTimings: bool(o.showTimings, d.showTimings),
     tapReads: bool(o.tapReads, d.tapReads),
+    voiceUiV2: bool(o.voiceUiV2, d.voiceUiV2),
     autoPauseMinutes: (AUTO_PAUSE_CHOICES as readonly unknown[]).includes(o.autoPauseMinutes) ? (o.autoPauseMinutes as AutoPauseMinutes) : d.autoPauseMinutes,
   };
 }

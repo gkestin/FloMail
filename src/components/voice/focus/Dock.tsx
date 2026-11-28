@@ -121,9 +121,15 @@ export interface DockProps {
   readingStatus?: { text: string; indicator: 'spk' | 'ring' } | null;
   /** The read is playing: the right button stays the mic. */
   readingPlays?: boolean;
+  /**
+   * v2 (VOICE-UX-V2 §4.3): the dock shows no captions — your words and the AI's are in the lane;
+   * its status line still names the state, on one line (§10.15).
+   */
+  captions?: boolean;
+  className?: string;
 }
 
-export function Dock({ view, reveals, onLevel, onRight, onSendText, onTyping, inputOpen, onInputOpen, transport, readingStatus, readingPlays }: DockProps) {
+export function Dock({ view, reveals, onLevel, onRight, onSendText, onTyping, inputOpen, onInputOpen, transport, readingStatus, readingPlays, captions = true, className }: DockProps) {
   const slowThinking = useElapsed(view.state, SLOW_MS);
   const slowConnect = useElapsed(view.state, CONNECTING_LABEL_MS);
   const [typed, setTyped] = useState('');
@@ -213,6 +219,7 @@ export function Dock({ view, reveals, onLevel, onRight, onSendText, onTyping, in
     caption = <AgentCaption key={view.ephemeral.key} reveals={reveals} line={view.ephemeral} onFaded={markSpent} />;
   }
   if (transport) caption = caption && view.state === 'hearing' ? caption : null;
+  if (!captions) caption = null;
 
   const submit = (): void => {
     const text = typed.trim();
@@ -238,7 +245,7 @@ export function Dock({ view, reveals, onLevel, onRight, onSendText, onTyping, in
   const statusLine = (
     <div className={s.sline}>
       {indicator}
-      <span className={s.slineText} role="status" data-testid="vf-status" data-state={view.state}>
+      <span className={s.slineText} role="status" data-testid="vf-status" data-state={view.state} style={captions ? undefined : { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}>
         {status}
       </span>
       {sweep && <i className={s.sweep} aria-hidden="true" />}
@@ -247,7 +254,7 @@ export function Dock({ view, reveals, onLevel, onRight, onSendText, onTyping, in
 
   if (transport) {
     return (
-      <div className={[s.dock, s.dockRd].join(' ')} data-testid="vf-dock" data-mode="reading">
+      <div className={[s.dock, s.dockRd, className ?? ''].join(' ')} data-testid="vf-dock" data-mode="reading">
         {caption ?? statusLine}
         <div className={s.trow}>
           {transport}
@@ -258,7 +265,7 @@ export function Dock({ view, reveals, onLevel, onRight, onSendText, onTyping, in
   }
 
   return (
-    <div className={s.dock} data-testid="vf-dock">
+    <div className={[s.dock, className ?? ''].join(' ')} data-testid="vf-dock">
       {inputOpen ? (
         <div className={s.typeRow}>
           <button className={s.kb} onClick={() => onInputOpen(false)} aria-label="Close the keyboard">

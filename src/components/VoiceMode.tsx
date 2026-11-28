@@ -237,6 +237,7 @@ export function VoiceMode({ thread, folder = 'inbox', navQueue, onPreviousEmail,
       speed={voiceSettings.speed}
       desktop={desktop}
       tapReads={voiceSettings.tapReads}
+      v2={voiceSettings.voiceUiV2}
       onOpenThread={(id) => onNavigateToThread?.(id)}
       onExit={exit}
       // undo_send keeps its fast path (/api/agent/action); its events are spoken like a turn.
