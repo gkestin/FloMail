@@ -55,6 +55,9 @@ export function cardCall(action: CardAction): CardCall | { error: string } {
       return { tool: 'close_results', args: action.resultsId ? { results_id: action.resultsId } : {} };
     case 'back':
       return { tool: 'go_back', args: {} };
+    case 'follow_up':
+      if (!action.threadId) return { error: 'Which email?' };
+      return { tool: 'follow_up_email', args: { thread_id: action.threadId, ...(action.option === 'custom' && action.customDate ? { custom_date: action.customDate } : isSnoozeOptionId(action.option) ? { option: action.option } : {}) } };
     case 'unsubscribe':
       // A tap is the user's own decision (no T5 gate for card actions).
       return action.threadId ? { tool: 'unsubscribe_email', args: { thread_id: action.threadId } } : { error: 'Which email?' };

@@ -169,10 +169,10 @@
             "fx-parth"
           ],
           "label": "Archived 'Thanks for the class' from Parth Nikumbh",
-          "undoUntil": 1795793885003,
+          "undoUntil": 1795793885000,
           "undo": {
             "id": "u-volatile",
-            "expiresAt": 1795794480003
+            "expiresAt": 1795794480000
           }
         },
         {
@@ -244,7 +244,7 @@
           "summary": "volatile",
           "threadId": "fx-parth",
           "callId": "toolu_reflex_volatile",
-          "trace": "Opened 'December lab schedule + room change' from Maya Chen"
+          "trace": "Archived 'Thanks for the class' from Parth Nikumbh"
         },
         {
           "type": "speak",
@@ -297,10 +297,10 @@
             "fx-klarna"
           ],
           "label": "Starred 'Use Klarna everywhere' from Klarna",
-          "undoUntil": 1795793885005,
+          "undoUntil": 1795793885000,
           "undo": {
             "id": "u-volatile",
-            "expiresAt": 1795794480005
+            "expiresAt": 1795794480000
           }
         },
         {

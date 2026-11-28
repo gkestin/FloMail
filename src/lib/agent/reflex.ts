@@ -42,6 +42,8 @@ export interface ReflexState {
   canResume?: boolean;
   /** lastOffer 'action': what "yes" runs (the app recorded it when it made the offer). */
   offerCall?: { tool: string; args: Record<string, unknown> };
+  /** "Undo" goes to the undo stack's own ordering first: a newer pending unsubscribe, or a reminder on the pending send (§14.1). */
+  undoFirst?: boolean;
   /** The most recently shown list, while fresh (docs/VOICE-TOOLS.md §14.4): ordinals mean it. */
   list?: { kind: 'mail' | 'web'; size: number };
 }
@@ -134,6 +136,7 @@ function stopAction(utterance: string, state: ReflexState): ReflexAction | null 
  * is UNDO_ACTION and reaches undo_last_action.
  */
 function undoAction(state: ReflexState): ReflexAction {
+  if (state.undoFirst) return tool('undo_last_action');
   return tool(state.sendPending || state.sendCommitting ? 'undo_send' : 'undo_last_action');
 }
 

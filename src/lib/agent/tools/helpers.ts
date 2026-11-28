@@ -48,6 +48,14 @@ export function spokenFirstName(thread: EmailThread | null | undefined): string 
   return (from && plainLabel(firstName(from))) || 'someone';
 }
 
+/** The other side of a thread (for "Parth's email" when the latest message is the user's own): first name. */
+export function spokenOtherName(thread: EmailThread | null | undefined, userEmail: string): string {
+  if (!thread) return 'someone';
+  const me = userEmail.toLowerCase();
+  const other = [...sentMessages(thread)].reverse().find((m) => m.from.email.toLowerCase() !== me)?.from ?? sentMessages(thread).flatMap((m) => m.to || []).find((a) => a.email.toLowerCase() !== me);
+  return (other && plainLabel(firstName(other))) || 'someone';
+}
+
 /** How an intro names the sender: the full display name ("Maya Chen"). */
 export function spokenFullName(thread: EmailThread | null | undefined): string {
   const from = latestSender(thread);

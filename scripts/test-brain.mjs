@@ -1640,7 +1640,8 @@ function assertFixtureEvents(actual, expected, volatile, where) {
 }
 /** FX_UPDATE=1: what the server emits now, with volatile values as placeholders (the fixture's own convention). */
 const VOLATILE_PLACEHOLDER = { 'undo.id': 'u-volatile', undoId: 'u-volatile', summary: 'volatile', metrics: { path: 'volatile', totalMs: 0 } };
-function asFixtureEvents(events, volatile) {
+const VOLATILE_TIME = { undoUntil: 5_000, 'undo.expiresAt': 600_000 };
+function asFixtureEvents(events, volatile, T) {
   return JSON.parse(JSON.stringify(events)).map((ev) => {
     for (const p of volatile) {
       const parts = p.split('.');
@@ -1648,6 +1649,7 @@ function asFixtureEvents(events, volatile) {
       const key = parts[parts.length - 1];
       if (!parent || typeof parent !== 'object' || !(key in parent)) continue;
       if (p in VOLATILE_PLACEHOLDER) parent[key] = VOLATILE_PLACEHOLDER[p];
+      else if (p in VOLATILE_TIME && typeof parent[key] === 'number') parent[key] = T + VOLATILE_TIME[p];
       else if (p === 'callId' && String(parent[key]).startsWith('toolu_reflex_')) parent[key] = 'toolu_reflex_volatile';
     }
     return ev;
@@ -1673,7 +1675,7 @@ async function runFixture(f) {
       const r = t.request;
       await runTurn({ uid: 'ufx', userEmail: f.setup.userEmail, userName: 'Greg', mode: r.mode, sessionId: r.sessionId, tz: r.tz, sink, provider: model.provider, userText: r.text, event: parseTurnEvent(r.event), focusPatch: http.parseFocusPatch(r.focus), voice: parseVoiceExtras(r.voice), turnId: http.parseTurnId(r) });
       if (process.env.FX_DEBUG) console.error(JSON.stringify(sink.events.filter((e) => e.type === 'speak' || e.type === 'tool_finished')));
-      if (process.env.FX_UPDATE === '1') t.events = asFixtureEvents(sink.events, f.volatile);
+      if (process.env.FX_UPDATE === '1') t.events = asFixtureEvents(sink.events, f.volatile, T);
       assertFixtureEvents(sink.events, t.events, f.volatile, `${f.name} turn ${i}`);
       requests.push(model.calls);
       for (const ev of sink.events) {

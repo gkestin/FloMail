@@ -159,10 +159,10 @@
             "fx-parth"
           ],
           "label": "Archived 'Thanks for the class' from Parth Nikumbh",
-          "undoUntil": 1795793885002,
+          "undoUntil": 1795793885000,
           "undo": {
             "id": "u-volatile",
-            "expiresAt": 1795794480002
+            "expiresAt": 1795794480000
           }
         },
         {
@@ -203,7 +203,7 @@
           "summary": "volatile",
           "threadId": "fx-parth",
           "callId": "toolu_reflex_volatile",
-          "trace": "Back at the inbox (list finished)"
+          "trace": "Archived 'Thanks for the class' from Parth Nikumbh"
         },
         {
           "type": "speak",

@@ -21,6 +21,7 @@ import { getDraftById, sendGmailDraft, verifySentSince } from '@/lib/gmail';
 import { adminAuth } from '@/lib/server/firebase-admin';
 import { getAccessTokenForUser } from '@/lib/server/google-tokens';
 import { deleteSessionFields, replaceSessionFields, sessionRef } from './session';
+import { writeFollowUp } from './follow-ups';
 import type { EmailDraft } from '@/types';
 import type { LedgerEntry, PendingSend, UIEvent } from './types';
 
@@ -242,6 +243,20 @@ export async function undoPendingSend(uid: string, sessionId: string, opts: Undo
   };
 }
 
+/**
+ * A reminder said while the send was pending (pendingSend.followUp, docs/VOICE-TOOLS.md §14.10)
+ * is written now the email is out: replies are messages after this one. Never fails the send.
+ */
+async function writeReminderAfterSend(uid: string, pending: PendingSend, sentThreadId: string | undefined, now: number): Promise<void> {
+  const threadId = pending.threadId || sentThreadId;
+  if (!pending.followUp || !threadId) return;
+  try {
+    await writeFollowUp(uid, { threadId, dueAt: pending.followUp.dueAt, ...(pending.followUp.tz ? { tz: pending.followUp.tz } : {}), since: now, label: pending.followUp.label, who: pending.to[0]?.split('@')[0], subject: pending.subject, createdAt: now });
+  } catch (e) {
+    console.error('[agent/send-commit] reminder write failed', uid, threadId, e instanceof Error ? e.message : e);
+  }
+}
+
 async function markSent(uid: string, sessionId: string, claim: Claim, opts: CommitOptions, now: number): Promise<void> {
   // arrayUnion, not a rewrite from the claim-time snapshot: an action logged while drafts.send was in flight stays.
   await sessionRef(uid, sessionId).update({ ledger: FieldValue.arrayUnion(ledgerEntry(claim.pending, now)), updatedAt: now });
@@ -313,6 +328,7 @@ async function sendClaimed(uid: string, sessionId: string, claim: Claim, opts: C
     const result = await sendGmailDraft(accessToken, claim.pending.draftId);
     if (result.status === 'not_found') return await resolveNotFound(uid, sessionId, claim, accessToken, opts, now);
     await markSent(uid, sessionId, claim, opts, now);
+    await writeReminderAfterSend(uid, claim.pending, result.threadId, now);
     return { status: 'sent', pending: claim.pending };
   } catch (e) {
     const error = e instanceof Error ? e.message : String(e);

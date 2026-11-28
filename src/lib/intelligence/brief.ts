@@ -13,6 +13,7 @@ import type Anthropic from '@anthropic-ai/sdk';
 import type { BriefItem, InboxBrief } from '@/lib/agent/types';
 import { adminDb } from '@/lib/server/firebase-admin';
 import { fetchThreadMetas, listThreadIds, type ThreadMeta } from './gmail-lite';
+import { listContacts } from './contacts';
 import { displayName, lastInbound, lastMessage, preClassify, sortByPriority, type BriefCategory } from './heuristics';
 import { FAST_MODEL, structuredCall } from './llm';
 import { computeWaitingOn } from './waiting-on';
@@ -221,6 +222,16 @@ export async function buildInboxBrief(options: BuildBriefOptions): Promise<Inbox
     }
   });
 
+  // VIPs first (docs/VOICE-TOOLS.md §13.20): their mail is never noise and leads its category.
+  const vips = new Set((await listContacts(uid, 200).catch(() => [])).filter((c) => c.vip).map((c) => c.email.toLowerCase()));
+  if (vips.size) {
+    const senderOf = new Map(metas.map((m) => [m.id, (lastMessage(m)?.from.email || '').toLowerCase()]));
+    for (const item of items) {
+      if (!vips.has(senderOf.get(item.threadId) || '')) continue;
+      item.priority = 100;
+      if (item.category === 'noise') item.category = 'fyi';
+    }
+  }
   const sorted = sortByPriority(items);
   const counts = { needs_you: 0, fyi: 0, noise: 0 };
   for (const i of sorted) counts[i.category] += 1;

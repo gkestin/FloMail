@@ -2,7 +2,7 @@
   "$schema": "FloMail voice contract fixture v2 — tools layer (docs/VOICE-TOOLS.md §14). match \"partial\": types and order exact; given fields must match; others unchecked.",
   "name": "tools-label",
   "milestone": "S6",
-  "match": "partial",
+  "match": "exact",
   "description": "Brief: \"Label this Physics 101.\" → mail_act label resolves the EXISTING label by fuzzy match and applies it (action kind \"label\", sound only; the card stays). \"Label it physics.\" matches two labels → one question, nothing changed (§13.19). No label is ever created in v1.",
   "volatile": [
     "undoUntil",
@@ -102,18 +102,44 @@
         {
           "type": "item",
           "header": {
-            "threadId": "fx-maya"
+            "threadId": "fx-maya",
+            "from": {
+              "name": "Maya Chen",
+              "email": "maya@example.edu"
+            },
+            "subject": "December lab schedule + room change",
+            "date": 1795780800000,
+            "snippet": "Hi all,\n\nThe Thursday section moves to SC 304 starting next ",
+            "messageCount": 1,
+            "unread": false,
+            "starred": false,
+            "hasAttachments": false,
+            "latestMessageId": "fx-maya-m1",
+            "inInbox": true,
+            "wordCount": 24,
+            "hasUnsubscribe": false,
+            "hasDraft": false,
+            "imageCount": 0,
+            "position": {
+              "index": 1,
+              "total": 2
+            }
           }
         },
         {
           "type": "speak",
+          "text": "From Maya Chen — Hi all, The Thursday section moves to SC 304 starting next week. Writeups for the final lab are due on December 12th. Thanks, Maya",
           "kind": "intro",
           "ref": {
             "threadId": "fx-maya"
           }
         },
         {
-          "type": "turn_metrics"
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
         },
         {
           "type": "turn_done"
@@ -150,9 +176,14 @@
         {
           "type": "tool_started",
           "name": "mail_act",
-          "action": "label",
+          "label": "Working…",
           "threadId": "fx-maya",
           "callId": "toolu_fx_label_1"
+        },
+        {
+          "type": "tool_status",
+          "callId": "toolu_fx_label_1",
+          "label": "Filing under Physics 101…"
         },
         {
           "type": "action",
@@ -160,26 +191,39 @@
           "threadIds": [
             "fx-maya"
           ],
-          "label": "Filed 'December lab schedule + room change' under Physics 101"
+          "label": "Filed 'December lab schedule + room change' under Physics 101",
+          "undoUntil": 1795793885000,
+          "undo": {
+            "id": "u-volatile",
+            "expiresAt": 1795794480000
+          }
         },
         {
           "type": "speak",
-          "kind": "ack",
           "text": "",
-          "earcon": "done",
+          "kind": "ack",
           "ref": {
             "threadId": "fx-maya"
-          }
+          },
+          "earcon": "done"
         },
         {
           "type": "tool_finished",
           "name": "mail_act",
-          "action": "label",
+          "label": "Filing under Physics 101…",
           "ok": true,
+          "summary": "volatile",
+          "threadId": "fx-maya",
+          "callId": "toolu_fx_label_1",
+          "action": "label",
           "trace": "Labelled Maya’s email Physics 101"
         },
         {
-          "type": "turn_metrics"
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
         },
         {
           "type": "turn_done"
@@ -216,22 +260,36 @@
         {
           "type": "tool_started",
           "name": "mail_act",
-          "action": "label",
+          "label": "Working…",
+          "threadId": "fx-maya",
           "callId": "toolu_fx_label_2"
+        },
+        {
+          "type": "tool_status",
+          "callId": "toolu_fx_label_2",
+          "label": "Filing under physics…"
         },
         {
           "type": "tool_finished",
           "name": "mail_act",
-          "action": "label",
-          "ok": true
+          "label": "Filing under physics…",
+          "ok": true,
+          "summary": "volatile",
+          "threadId": "fx-maya",
+          "callId": "toolu_fx_label_2",
+          "action": "label"
         },
         {
           "type": "speak",
-          "kind": "canned",
-          "text": "Physics 101 or Physics 201?"
+          "text": "Physics 101 or Physics 201?",
+          "kind": "canned"
         },
         {
-          "type": "turn_metrics"
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
         },
         {
           "type": "turn_done"

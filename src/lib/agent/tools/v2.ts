@@ -113,7 +113,8 @@ export const undoTool: AgentTool = {
   route: (_args, ctx) => {
     const s = ctx?.session;
     const unsubNewer = !!s?.pendingUnsubscribe && !s.pendingUnsubscribe.committing && (!sendIsPending(s.pendingSend) || s.pendingUnsubscribe.createdAt > s.pendingSend.createdAt);
-    return { name: s && sendIsPending(s.pendingSend) && !unsubNewer ? 'undo_send' : 'undo_last_action', args: {} };
+    const reminderFirst = !!s && sendIsPending(s.pendingSend) && !!s.pendingSend.followUp;
+    return { name: s && sendIsPending(s.pendingSend) && !unsubNewer && !reminderFirst ? 'undo_send' : 'undo_last_action', args: {} };
   },
   execute: routedOnly,
 };

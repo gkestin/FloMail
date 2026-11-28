@@ -15,6 +15,7 @@ import { runExpiredSnoozesJob } from './expired-snoozes';
 import { runPendingSendsJob } from './pending-sends';
 import { runPeopleIndexJob } from './people-index';
 import { runPendingUnsubscribesJob } from './pending-unsubscribes';
+import { runFollowUpsJob } from './follow-ups';
 import { runWatchRenewalJob } from './watch-renewal';
 
 export interface JobContext {
@@ -37,6 +38,8 @@ export const JOBS: Job[] = [
   { name: 'watch-renewal', run: async (ctx) => ({ ...(await runWatchRenewalJob(ctx.now.getTime())) }) },
   // overdue pendingUnsubscribe → the guarded one-click POST (same code as the client's commit).
   { name: 'pending-unsubscribes', run: async (ctx) => ({ ...(await runPendingUnsubscribesJob(ctx.now.getTime())) }) },
+  // "Remind me if no reply": due reminders → back to the inbox with FloMail/No reply, or gone when they replied.
+  { name: 'follow-ups', run: async (ctx) => ({ ...(await runFollowUpsJob(ctx.now.getTime())) }) },
   // The voice agent's person index (who "Maya" is): refreshed daily per user, two users per tick.
   { name: 'people-index', run: async (ctx) => ({ ...(await runPeopleIndexJob(ctx)) }) },
 ];

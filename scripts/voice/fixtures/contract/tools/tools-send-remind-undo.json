@@ -2,7 +2,7 @@
   "$schema": "FloMail voice contract fixture v2 — tools layer (docs/VOICE-TOOLS.md §14). match \"partial\": types and order exact; given fields must match; others unchecked.",
   "name": "tools-send-remind-undo",
   "milestone": "S6",
-  "match": "partial",
+  "match": "exact",
   "description": "Full: a reply is drafted, \"Send it.\" arms the send (send_pending), \"Remind me if he doesn't reply in three days.\" attaches a follow-up to the PENDING send (send_pending again, pending.followUp set; the committer writes users/{uid}/followUps/{threadId} after the send succeeds, §14.10). \"Undo.\" undoes the reminder first and says what the next undo does (§14.1): send_pending without followUp.",
   "volatile": [
     "undoUntil",
@@ -89,18 +89,44 @@
         {
           "type": "item",
           "header": {
-            "threadId": "fx-parth"
+            "threadId": "fx-parth",
+            "from": {
+              "name": "Parth Nikumbh",
+              "email": "parth@example.edu"
+            },
+            "subject": "Thanks for the class",
+            "date": 1795730400000,
+            "snippet": "Hi Greg,\n\nThanks for a great class today. Could we talk abou",
+            "messageCount": 1,
+            "unread": true,
+            "starred": false,
+            "hasAttachments": false,
+            "latestMessageId": "fx-parth-m1",
+            "inInbox": true,
+            "wordCount": 22,
+            "hasUnsubscribe": false,
+            "hasDraft": false,
+            "imageCount": 0,
+            "position": {
+              "index": 1,
+              "total": 2
+            }
           }
         },
         {
           "type": "speak",
+          "text": "From Parth Nikumbh — Hi Greg, Thanks for a great class today. Could we talk about my final project during office hours on Thursday? Best, Parth",
           "kind": "intro",
           "ref": {
             "threadId": "fx-parth"
           }
         },
         {
-          "type": "turn_metrics"
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
         },
         {
           "type": "turn_done"
@@ -140,35 +166,55 @@
         {
           "type": "tool_started",
           "name": "draft",
-          "action": "reply",
+          "label": "Drafting…",
+          "threadId": "fx-parth",
           "callId": "toolu_fx_remind_draft"
         },
         {
           "type": "draft",
           "draft": {
+            "threadId": "fx-parth",
             "to": [
               "parth@example.edu"
             ],
             "subject": "Re: Thanks for the class",
-            "threadId": "fx-parth"
+            "body": "Hi Parth,\n\nThursday at two works. See you then.\n\nBest,\nGreg",
+            "quotedContent": "<div style=\"color: #777;\">On Thu, Nov 26, 2026, 5:00 PM, Parth Nikumbh wrote:</div>\n<div>Hi Greg,<br><br>Thanks for a great class today. Could we talk about my final project during office hours on Thursday?<br><br>Best,<br>Parth</div>",
+            "type": "reply",
+            "inReplyTo": "<fx-parth-m1@mail>",
+            "references": "<fx-parth-m1@mail>",
+            "gmailDraftId": "dnew15"
           }
         },
         {
           "type": "tool_finished",
           "name": "draft",
+          "label": "Drafting…",
+          "ok": true,
+          "summary": "volatile",
+          "threadId": "fx-parth",
+          "callId": "toolu_fx_remind_draft",
           "action": "reply",
-          "ok": true
+          "trace": "Drafted a reply to parth@example.edu re 'Thanks for the class' from Parth Nikumbh"
         },
         {
           "type": "assistant_text",
-          "final": false
+          "text": "Drafted. Want me to read it back?",
+          "final": false,
+          "threadId": "fx-parth"
         },
         {
           "type": "assistant_text",
-          "final": true
+          "text": "Drafted. Want me to read it back?",
+          "final": true,
+          "threadId": "fx-parth"
         },
         {
-          "type": "turn_metrics"
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
         },
         {
           "type": "turn_done"
@@ -190,28 +236,49 @@
       "events": [
         {
           "type": "tool_started",
-          "name": "send_email"
+          "name": "send_email",
+          "label": "Sending…",
+          "threadId": "fx-parth",
+          "callId": "toolu_reflex_volatile"
         },
         {
           "type": "send_pending",
           "pending": {
+            "draftId": "dnew15",
+            "threadId": "fx-parth",
             "to": [
               "parth@example.edu"
             ],
-            "threadId": "fx-parth"
+            "subject": "Re: Thanks for the class",
+            "commitAt": 1795793890000,
+            "createdAt": 1795793880000
           }
+        },
+        {
+          "type": "speak",
+          "text": "Sending to Parth Nikumbh.",
+          "kind": "ack",
+          "ref": {
+            "threadId": "fx-parth"
+          },
+          "earcon": "sent"
         },
         {
           "type": "tool_finished",
           "name": "send_email",
-          "ok": true
+          "label": "Sending…",
+          "ok": true,
+          "summary": "volatile",
+          "threadId": "fx-parth",
+          "callId": "toolu_reflex_volatile",
+          "trace": "Queued send to parth@example.edu re 'Re: Thanks for the class' (5 s undo)"
         },
         {
-          "type": "speak",
-          "kind": "canned"
-        },
-        {
-          "type": "turn_metrics"
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
         },
         {
           "type": "turn_done"
@@ -248,35 +315,59 @@
         {
           "type": "tool_started",
           "name": "mail_act",
-          "action": "follow_up",
+          "label": "Working…",
+          "threadId": "fx-parth",
           "callId": "toolu_fx_remind_follow"
+        },
+        {
+          "type": "tool_status",
+          "callId": "toolu_fx_remind_follow",
+          "label": "Setting a reminder…"
         },
         {
           "type": "send_pending",
           "pending": {
+            "draftId": "dnew15",
+            "threadId": "fx-parth",
             "to": [
               "parth@example.edu"
             ],
+            "subject": "Re: Thanks for the class",
+            "commitAt": 1795793890000,
+            "createdAt": 1795793880000,
             "followUp": {
               "dueAt": 1796054400000,
-              "label": "Reminder Monday 11 AM if no reply"
+              "label": "Reminder Monday 11 AM if no reply",
+              "tz": "America/New_York"
             }
           }
         },
         {
-          "type": "tool_finished",
-          "name": "mail_act",
-          "action": "follow_up",
-          "ok": true
-        },
-        {
           "type": "speak",
-          "kind": "ack",
           "text": "I'll check Monday at 11 AM if Parth hasn't replied.",
+          "kind": "ack",
+          "ref": {
+            "threadId": "fx-parth"
+          },
           "earcon": "snooze"
         },
         {
-          "type": "turn_metrics"
+          "type": "tool_finished",
+          "name": "mail_act",
+          "label": "Setting a reminder…",
+          "ok": true,
+          "summary": "volatile",
+          "threadId": "fx-parth",
+          "callId": "toolu_fx_remind_follow",
+          "action": "follow_up",
+          "trace": "Reminder Monday 11 AM if no reply (with the send)"
+        },
+        {
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
         },
         {
           "type": "turn_done"
@@ -298,29 +389,49 @@
       "events": [
         {
           "type": "tool_started",
-          "name": "undo"
+          "name": "undo",
+          "label": "Undoing…",
+          "threadId": "fx-parth",
+          "callId": "toolu_reflex_volatile"
         },
         {
           "type": "send_pending",
           "pending": {
+            "draftId": "dnew15",
+            "threadId": "fx-parth",
             "to": [
               "parth@example.edu"
-            ]
+            ],
+            "subject": "Re: Thanks for the class",
+            "commitAt": 1795793890000,
+            "createdAt": 1795793880000
           }
+        },
+        {
+          "type": "speak",
+          "text": "Removed the reminder — say undo again to stop the send.",
+          "kind": "ack",
+          "ref": {
+            "threadId": "fx-parth"
+          },
+          "earcon": "undo"
         },
         {
           "type": "tool_finished",
           "name": "undo",
-          "ok": true
+          "label": "Undoing…",
+          "ok": true,
+          "summary": "volatile",
+          "threadId": "fx-parth",
+          "callId": "toolu_reflex_volatile",
+          "trace": "Removed the reminder from the pending send"
         },
         {
-          "type": "speak",
-          "kind": "ack",
-          "text": "Removed the reminder — say undo again to stop the send.",
-          "earcon": "undo"
-        },
-        {
-          "type": "turn_metrics"
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
         },
         {
           "type": "turn_done"

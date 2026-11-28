@@ -2,7 +2,7 @@
   "$schema": "FloMail voice contract fixture v2 — tools layer (docs/VOICE-TOOLS.md §14). match \"partial\": types and order exact; given fields must match; others unchecked.",
   "name": "tools-follow-up",
   "milestone": "S6",
-  "match": "partial",
+  "match": "exact",
   "description": "Full: on a thread whose latest message is Greg's, \"Remind me if Parth doesn't reply in three days.\" → users/{uid}/followUps/{threadId} (due Monday 11 AM in the user's time zone, the sent message's internalDate kept: a reply = a later message not from Greg and not automated). action kind \"follow_up\" (undoable), earcon snooze, the check time said. \"Undo.\" deletes the reminder (the email never left: refocused false).",
   "volatile": [
     "undoUntil",
@@ -101,18 +101,44 @@
         {
           "type": "item",
           "header": {
-            "threadId": "fx-sent"
+            "threadId": "fx-sent",
+            "from": {
+              "name": "Greg Kestin",
+              "email": "greg@example.com"
+            },
+            "subject": "Re: Final project draft",
+            "date": 1795622400000,
+            "snippet": "Hi Parth,\n\nCan you send me the draft by Monday?\n\nGreg",
+            "messageCount": 2,
+            "unread": false,
+            "starred": false,
+            "hasAttachments": false,
+            "latestMessageId": "fx-sent-m2",
+            "inInbox": true,
+            "wordCount": 11,
+            "hasUnsubscribe": false,
+            "hasDraft": false,
+            "imageCount": 0,
+            "position": {
+              "index": 1,
+              "total": 2
+            }
           }
         },
         {
           "type": "speak",
+          "text": "Your message to Parth Nikumbh — Hi Parth, Can you send me the draft by Monday? Greg",
           "kind": "intro",
           "ref": {
             "threadId": "fx-sent"
           }
         },
         {
-          "type": "turn_metrics"
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
         },
         {
           "type": "turn_done"
@@ -149,9 +175,14 @@
         {
           "type": "tool_started",
           "name": "mail_act",
-          "action": "follow_up",
+          "label": "Working…",
           "threadId": "fx-sent",
           "callId": "toolu_fx_follow"
+        },
+        {
+          "type": "tool_status",
+          "callId": "toolu_fx_follow",
+          "label": "Setting a reminder…"
         },
         {
           "type": "action",
@@ -159,25 +190,39 @@
           "threadIds": [
             "fx-sent"
           ],
-          "label": "Reminder Monday 11 AM if no reply"
+          "label": "Reminder Monday 11 AM if no reply",
+          "undoUntil": 1795793885000,
+          "undo": {
+            "id": "u-volatile",
+            "expiresAt": 1795794480000
+          }
         },
         {
           "type": "speak",
-          "kind": "ack",
           "text": "I'll check Monday at 11 AM.",
-          "earcon": "snooze",
+          "kind": "ack",
           "ref": {
             "threadId": "fx-sent"
-          }
+          },
+          "earcon": "snooze"
         },
         {
           "type": "tool_finished",
           "name": "mail_act",
+          "label": "Setting a reminder…",
+          "ok": true,
+          "summary": "volatile",
+          "threadId": "fx-sent",
+          "callId": "toolu_fx_follow",
           "action": "follow_up",
-          "ok": true
+          "trace": "Reminder Monday 11 AM if no reply"
         },
         {
-          "type": "turn_metrics"
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
         },
         {
           "type": "turn_done"
@@ -199,11 +244,16 @@
       "events": [
         {
           "type": "tool_started",
-          "name": "undo"
+          "name": "undo",
+          "label": "Undoing…",
+          "threadId": "fx-sent",
+          "callId": "toolu_reflex_volatile"
         },
         {
           "type": "undone",
+          "label": "Reminder Monday 11 AM if no reply",
           "kind": "follow_up",
+          "undoId": "u-volatile",
           "threadIds": [
             "fx-sent"
           ],
@@ -211,25 +261,56 @@
         },
         {
           "type": "speak",
+          "text": "Removed the reminder on Parth's email.",
           "kind": "ack",
+          "ref": {
+            "threadId": "fx-sent"
+          },
           "earcon": "undo"
-        },
-        {
-          "type": "focus"
         },
         {
           "type": "item",
           "header": {
-            "threadId": "fx-sent"
+            "threadId": "fx-sent",
+            "from": {
+              "name": "Greg Kestin",
+              "email": "greg@example.com"
+            },
+            "subject": "Re: Final project draft",
+            "date": 1795622400000,
+            "snippet": "Hi Parth,\n\nCan you send me the draft by Monday?\n\nGreg",
+            "messageCount": 2,
+            "unread": false,
+            "starred": false,
+            "hasAttachments": false,
+            "latestMessageId": "fx-sent-m2",
+            "inInbox": true,
+            "wordCount": 11,
+            "hasUnsubscribe": false,
+            "hasDraft": false,
+            "imageCount": 0,
+            "position": {
+              "index": 1,
+              "total": 2
+            }
           }
         },
         {
           "type": "tool_finished",
           "name": "undo",
-          "ok": true
+          "label": "Undoing…",
+          "ok": true,
+          "summary": "volatile",
+          "threadId": "fx-sent",
+          "callId": "toolu_reflex_volatile",
+          "trace": "Undid: Reminder Monday 11 AM if no reply"
         },
         {
-          "type": "turn_metrics"
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
         },
         {
           "type": "turn_done"

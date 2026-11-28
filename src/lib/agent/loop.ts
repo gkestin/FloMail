@@ -641,7 +641,7 @@ async function executeToolCall(ctx: AgentContext, call: HistoryToolCall, run?: I
   let logged: string | undefined;
   const log = ctx.log;
   ctx.log = (entry) => {
-    logged = entry.label;
+    logged = logged ?? entry.label; // the action's own line comes first (navigation after it is not the run)
     log(entry);
   };
   try {
@@ -1142,7 +1142,9 @@ function reflexFor(state: TurnState, text: string): ReflexAction | null {
     queueAhead: session.focus.queueSource === 'voice' && session.focus.queue.some((id) => !handled.has(id)),
     hasDraft: !!session.draft,
     // Pending until a committer claims it — never a clock test (the client may hold the commit while the agent speaks).
-    sendPending: sendIsPending(pendingSend) && !unsubscribeNewer(session),
+    sendPending: sendIsPending(pendingSend),
+    // "undo" takes the newest pending item first, and a reminder on the pending send before the send (§14.1).
+    undoFirst: unsubscribeNewer(session) || (sendIsPending(pendingSend) && !!pendingSend.followUp),
     sendArmedAt: pendingSend?.createdAt,
     sendCommitting: !!pendingSend?.committing,
     lastActionAt: lastAction && lastAction.undoUntil > Date.now() ? lastAction.at : undefined,
@@ -1341,7 +1343,7 @@ async function runCardActionTurn(state: TurnState): Promise<void> {
     return runReflexTurn(state, note, { kind: 'tool', tool: run.tool, args: run.args });
   }
   // An Undo that names no action while a send is pending cancels the send (VOICE-UX §7.7).
-  const pendingFirst = action.kind === 'undo' && !action.undoId && state.ctx.session.pendingSend && !unsubscribeNewer(state.ctx.session);
+  const pendingFirst = action.kind === 'undo' && !action.undoId && state.ctx.session.pendingSend && !unsubscribeNewer(state.ctx.session) && !state.ctx.session.pendingSend.followUp;
   const call = pendingFirst ? { tool: 'undo_send', args: {} } : cardCall(action);
   if ('error' in call) return runReflexTurn(state, note, { kind: 'say', text: call.error });
   return runReflexTurn(state, note, { kind: 'tool', tool: call.tool, args: call.args });
