@@ -1108,7 +1108,8 @@ await testAsync('loop · open / focus_changed: canned greeting or intro, no mode
   const greetingLog = [...store.entries()].filter(([k]) => k.startsWith('users/u1/agentSessions/voice:events/log/')).map(([, v]) => v.text);
   assert.deepEqual(greetingLog, ['User: [The user opened the voice session.]\nAssistant: Ready when you are.'], '… but its transcript is in the log');
   const again = await turn({ ...ev, event: 'focus_changed' });
-  assert.deepEqual(again.types, ['item', 'turn_metrics', 'turn_done'], 'already introduced: the card, and silence');
+  assert.deepEqual(again.types, ['item', 'speak', 'turn_metrics', 'turn_done'], 'opened by hand again: the card, then its intro (VOICE-UX §7.10)');
+  assert.deepEqual(again.of('speak')[0], { type: 'speak', text: 'From Eve Park — Draft agenda attached, comments welcome.', kind: 'intro', ref: { threadId: 't5' } });
   const reopened = await turn({ ...ev, event: 'open' });
   assert.equal(reopened.of('speak')[0].text, 'Ready when you are.');
   // with a fresh inbox brief the greeting on the list view is the brief in one line
@@ -1678,6 +1679,129 @@ await testAsync('S6 · Aura grants carry speed (0.7–1.5), ElevenLabs grants vo
   } finally {
     globalThis.fetch = saved;
   }
+});
+
+// ---------------------------------------------------------------------------
+// Integration review round 1 (B1, M3, M5, m1, m2, m4, m5, m8, m9)
+// ---------------------------------------------------------------------------
+await testAsync('B1 · an Undo tap (no undoId) or the model\'s undo while a send is pending cancels the SEND; the archive stays; a receipt Undo naming the archive still undoes it', async () => {
+  addThread('b1a', 'Parth Nikumbh <parth@example.edu>', 'Thanks', 'Thanks for the class.');
+  addThread('b1b', 'Maya Chen <maya@example.edu>', 'Lab', 'Room change.');
+  const sid = 'voice:b1';
+  await turn({ sessionId: sid, event: 'open', focusPatch: focusOn('b1a', ['b1a', 'b1b']), voice: { attention: 'screen' } });
+  const archived = await turn({ sessionId: sid, userText: 'Archive it.', voice: { attention: 'screen' } });
+  await turn({ sessionId: sid, userText: 'Send it.', draftPatch: { ...replyDraft('b1b'), to: ['maya@example.edu'] }, voice: { attention: 'screen' } });
+  assert.ok(doc(sid).pendingSend);
+  const tap = await turn({ sessionId: sid, event: 'card_action', draftPatch: null, voice: { attention: 'screen', cardAction: { kind: 'undo', threadId: 'b1a' } } });
+  assert.deepEqual(tap.of('tool_started').map((e) => e.name), ['undo_send']);
+  assert.deepEqual(tap.types.filter((x) => ['send_cancelled', 'draft', 'undone'].includes(x)), ['send_cancelled', 'draft']);
+  assert.equal(doc(sid).pendingSend, undefined, 'the send was cancelled');
+  assert.ok(!gmail.threads.get('b1a').messages[0].labelIds.includes('INBOX'), 'the archive stays');
+  assert.equal(doc(sid).undoStack.length, 1);
+  // the model's undo_last_action without an id: the same rule
+  await turn({ sessionId: sid, userText: 'Send it.', voice: { attention: 'screen' } });
+  const model = await turn({ sessionId: sid, userText: 'Hmm, undo that please', draftPatch: null, voice: { attention: 'screen', reflex: false } }, [{ toolCalls: [{ id: 'toolu_b1', name: 'undo_last_action', args: {} }] }]);
+  assert.equal(model.of('send_cancelled').length, 1);
+  assert.equal(doc(sid).pendingSend, undefined);
+  // the receipt's Undo names the archive: that one is undone, even with a send pending
+  await turn({ sessionId: sid, userText: 'Send it.', voice: { attention: 'screen' } });
+  const named = await turn({ sessionId: sid, event: 'card_action', draftPatch: null, voice: { attention: 'screen', cardAction: { kind: 'undo', threadId: 'b1a', undoId: archived.of('action')[0].undo.id } } });
+  assert.deepEqual([named.of('undone')[0].kind, named.of('undone')[0].threadIds], ['archive', ['b1a']]);
+  assert.ok(doc(sid).pendingSend, 'the send is left alone');
+  await sendCommit.undoPendingSend('u1', sid);
+});
+
+await testAsync('M3 · voice queue: an email opened outside it joins it right after where the user was; next / previous step through the queue — never a relative navigate', async () => {
+  for (const id of ['q3a', 'q3b', 'q3c', 'q3x', 'q3y']) addThread(id, 'Sarah Chen <sarah@corp.com>', `Mail ${id}`, `Note ${id}.`);
+  const sid = 'voice:m3';
+  await turn({ sessionId: sid, event: 'open', focusPatch: focusOn('q3a', ['q3a', 'q3b', 'q3c']), voice: { attention: 'screen' } });
+  const opened = await turn({ sessionId: sid, userText: 'Open the one about the contract' }, [{ toolCalls: [{ id: 'toolu_m3', name: 'open_thread', args: { thread_id: 'q3x' } }] }, { text: 'From Sarah — note.' }]);
+  assert.deepEqual([opened.of('focus')[0].focus.queue, opened.of('focus')[0].focus.index], [['q3a', 'q3x', 'q3b', 'q3c'], 1]);
+  const next = await turn({ sessionId: sid, userText: 'Next.', voice: { attention: 'screen' } });
+  assert.deepEqual(next.of('navigate')[0].target, { kind: 'thread', threadId: 'q3b' });
+  const back = await turn({ sessionId: sid, userText: 'Go back.', voice: { attention: 'screen' } });
+  assert.deepEqual(back.of('navigate')[0].target, { kind: 'thread', threadId: 'q3x' });
+  // an inbox row / a card outside the queue opened by hand (focus_changed): it joins the queue too
+  const tapped = await turn({ sessionId: sid, event: 'focus_changed', focusPatch: { folder: 'inbox', threadId: 'q3y', queue: ['whatever'], index: 0, queueSource: 'folder' }, voice: { attention: 'screen' } });
+  assert.deepEqual([doc(sid).focus.queue, doc(sid).focus.threadId], [['q3a', 'q3x', 'q3y', 'q3b', 'q3c'], 'q3y']);
+  assert.equal(tapped.of('item')[0].header.position.index, 3);
+  const skip = await turn({ sessionId: sid, userText: 'Skip.', voice: { attention: 'screen' } });
+  assert.deepEqual(skip.of('navigate').map((e) => e.target), [{ kind: 'thread', threadId: 'q3b' }]);
+  // at the inbox: "next" starts with the first email still to do
+  await turn({ sessionId: sid, userText: 'Go to the inbox' }, [{ toolCalls: [{ id: 'toolu_m3i', name: 'go_to_inbox', args: {} }] }]);
+  const fromInbox = await turn({ sessionId: sid, userText: 'Next.', voice: { attention: 'screen' } });
+  assert.deepEqual(fromInbox.of('navigate')[0].target, { kind: 'thread', threadId: 'q3a' });
+  assert.ok(![opened, next, back, tapped, skip, fromInbox].some((t) => t.of('navigate').some((e) => e.target.kind === 'next' || e.target.kind === 'previous')));
+  assert.deepEqual(loopModule.mergeFocus({ folder: 'inbox', queue: ['a'], index: 0, threadId: 'a', queueSource: 'voice', handled: [] }, { threadId: 'z', queue: ['z'], queueSource: 'voice' }, { acceptQueue: true }).queue, ['z'], 'open: the client list, as it is');
+  assert.deepEqual(loopModule.mergeFocus({ folder: 'inbox', queue: [], index: -1, queueSource: 'folder' }, { threadId: 'z', queue: ['a', 'b'], queueSource: 'voice' }, { acceptQueue: true }).queue, ['z', 'a', 'b'], 'open on a thread outside the list: it comes first');
+});
+
+await testAsync('M5 + m8 · tapped Send / Discard are card_action turns under the lock: Send opens the gate and is acked (Brief earcon, Full "Sending to …"); Discard clears the draft', async () => {
+  addThread('m5a', 'Parth Nikumbh <parth@example.edu>', 'Office hours', 'Can we meet?');
+  const sid = 'voice:m5';
+  const draft = { type: 'reply', threadId: 'm5a', to: ['parth@example.edu'], subject: 'Re: Office hours', body: 'Thursday at 3 works.' };
+  const brief = await turn({ sessionId: sid, event: 'card_action', focusPatch: focusOn('m5a'), draftPatch: draft, voice: { attention: 'screen', cardAction: { kind: 'send', threadId: 'm5a' } } });
+  assert.equal(brief.calls.length, 0);
+  assert.equal(brief.of('send_pending').length, 1, 'a tap on Send is the user\'s own decision');
+  assert.deepEqual(brief.of('speak'), [{ type: 'speak', text: '', kind: 'ack', ref: { threadId: 'm5a' }, earcon: 'sent' }]);
+  await sendCommit.undoPendingSend('u1', sid);
+  const full = await turn({ sessionId: sid, event: 'card_action', draftPatch: draft, voice: { attention: 'eyes-free', cardAction: { kind: 'send', threadId: 'm5a' } } });
+  assert.deepEqual(full.of('speak').map((e) => [e.text, e.earcon]), [['Sending to Parth Nikumbh.', 'sent']]);
+  await sendCommit.undoPendingSend('u1', sid);
+  const discard = await turn({ sessionId: sid, event: 'card_action', draftPatch: draft, voice: { attention: 'eyes-free', cardAction: { kind: 'discard_draft', threadId: 'm5a' } } });
+  assert.deepEqual(discard.of('draft_cleared')[0], { type: 'draft_cleared', reason: 'discarded' });
+  assert.deepEqual(discard.of('speak').map((e) => e.text), ['Discarded the draft.']);
+  assert.equal(doc(sid).draft, undefined);
+  assert.deepEqual(http.parseCardAction({ kind: 'send', threadId: 'm5a' }), { kind: 'send', threadId: 'm5a' });
+  assert.deepEqual(cards.cardCall({ kind: 'discard_draft', threadId: 'm5a' }), { tool: 'discard_draft', args: {} });
+});
+
+await testAsync('m1 + m4 · undone names its kind and refreshes the card of what came back; "previous" in Full says "Back to …", never "Next, from"', async () => {
+  addThread('m4a', 'Parth Nikumbh <parth@example.edu>', 'One', 'First note.');
+  addThread('m4b', 'Maya Chen <maya@example.edu>', 'Two', 'Second note.');
+  const sid = 'voice:m4';
+  await turn({ sessionId: sid, event: 'open', focusPatch: focusOn('m4a', ['m4a', 'm4b']), voice: { attention: 'eyes-free' } });
+  await turn({ sessionId: sid, userText: 'This one deserves a star', voice: { attention: 'eyes-free' } }, [{ toolCalls: [{ id: 'toolu_m4s', name: 'star_email', args: {} }] }]);
+  const undo = await turn({ sessionId: sid, userText: 'Undo.', voice: { attention: 'eyes-free' } });
+  assert.deepEqual([undo.of('undone')[0].kind, undo.of('undone')[0].refocused], ['star', false]);
+  assert.deepEqual(undo.of('item').map((e) => [e.header.threadId, e.header.starred]), [['m4a', false]]);
+  await turn({ sessionId: sid, userText: 'Skip.', voice: { attention: 'eyes-free' } });
+  const prev = await turn({ sessionId: sid, userText: 'Previous.', voice: { attention: 'eyes-free' } });
+  assert.deepEqual(prev.of('speak').map((e) => e.text), ['Back to Parth Nikumbh — First note.']);
+  assert.equal(policy.introLine({ who: 'Parth', fromUser: false, subject: 's', words: 2, images: 0, body: 'Hi there.' }, { attention: 'screen', afterMove: 'back' }), 'From Parth — Hi there.', 'Brief: just the intro');
+});
+
+await testAsync('m5 · the report names its selection (the cursor follows it); Read after a finished read starts over; "keep reading" after a stop goes on', async () => {
+  addThread('m5r', 'Ana Ruiz <ana@x.org>', 'Plan', 'First note.', [rawMessage('m5r-m2', 'm5r', { from: 'Bob Stone <bob@corp.com>', subject: 'Re: Plan', body: 'Second note.\n\nWith two paragraphs.' })]);
+  const sid = 'voice:m5r';
+  const all = await turn({ sessionId: sid, userText: 'Read me the whole thread', focusPatch: focusOn('m5r') }, [{ toolCalls: [{ id: 'toolu_m5r', name: 'read_email_aloud', args: { which: 'all' } }] }]);
+  const plan = all.of('reading')[0].plan;
+  doc(sid).readCursor = undefined; // a cursor lost (another instance): the report alone is enough
+  const report = (place, state) => ({ threadId: 'm5r', hash: plan.hash, which: 'all', place, state, at: Date.now() });
+  await turn({ sessionId: sid, userText: 'Who is Bob?', voice: { reading: report({ message: 1, block: 0, sentence: 0 }, 'paused') } }, [{ text: 'A colleague.' }]);
+  assert.deepEqual([doc(sid).readCursor.which, doc(sid).readCursor.place], ['all', { message: 1, block: 0, sentence: 0 }]);
+  const goOn = await turn({ sessionId: sid, userText: 'Keep reading.', voice: { reading: report({ message: 1, block: 0, sentence: 0 }, 'ended') } });
+  assert.deepEqual([goOn.of('reading')[0].reason, goOn.of('reading')[0].plan.which], ['resume', 'all'], 'a stopped read goes on from its marker');
+  const again = await turn({ sessionId: sid, event: 'card_action', voice: { cardAction: { kind: 'read', threadId: 'm5r' }, reading: report({ message: 1, block: 1, sentence: 0 }, 'ended') } });
+  assert.deepEqual([again.of('reading')[0].reason, again.of('reading')[0].startAt], ['tool', { message: 0, block: 0, sentence: 0 }], 'Read after the read ended starts over');
+  const stale = await turn({ sessionId: sid, event: 'card_action', voice: { cardAction: { kind: 'read', threadId: 'm5r' } } });
+  assert.equal(stale.of('reading')[0].reason, 'tool', 'no report this turn: an old cursor is not resumed by a tap');
+  assert.deepEqual(http.parseReadingReport({ ...report({ message: 0, block: 0, sentence: 0 }, 'paused'), messageId: 'm5r-m2', which: 'message' }).which, 'message');
+});
+
+await testAsync('m9 · reads and drafts act on the email the user saw (displayedThreadId), like the thread actions and the state block', async () => {
+  addThread('m9a', 'Sarah Chen <sarah@corp.com>', 'Lunch', 'Lunch Friday?');
+  addThread('m9b', 'Bob Stone <bob@corp.com>', 'Budget', 'Numbers attached.');
+  const sid = 'voice:m9';
+  await turn({ sessionId: sid, userText: 'Skip.', focusPatch: focusOn('m9a', ['m9a', 'm9b']), voice: { attention: 'screen' } });
+  const t = await turn({ sessionId: sid, userText: 'What does it say? Reply that Friday works.', voice: { attention: 'screen', displayedThreadId: 'm9a' } }, [
+    { toolCalls: [{ id: 'toolu_m9a', name: 'get_email_content', args: {} }, { id: 'toolu_m9b', name: 'prepare_draft', args: { type: 'reply', to: 'sarah@corp.com', subject: 'Re: Lunch', body: 'Friday works.' } }] },
+    { text: 'Drafted.' },
+  ]);
+  const results = t.calls[1].messages[t.calls[1].messages.length - 1].content.filter((b) => b.type === 'tool_result');
+  assert.match(results[0].content, /Lunch Friday\?/, 'get_email_content read the displayed email');
+  assert.equal(t.of('draft')[0].draft.threadId, 'm9a', 'the reply is in the displayed email\'s thread');
+  assert.deepEqual(t.of('tool_started').map((e) => e.threadId), ['m9a', 'm9a']);
 });
 
 await testAsync('review 1+3+12+A · undo windows start when the action happens; "undo" after commitAt still cancels; the draft comes back', async () => {

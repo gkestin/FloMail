@@ -32,6 +32,8 @@ export interface ReflexState {
   sendCommitting?: boolean;
   /** When the last undoable action happened — only while its undo window is still open. */
   lastActionAt?: number;
+  /** No email is open but the voice queue has emails still to do ("next" starts there). */
+  queueAhead?: boolean;
   /** A batch preview is waiting for confirmation: every word must reach the model. */
   batchPending: boolean;
   /** The app's literal question that still stands for this turn (loop.ts standingOffer), if any. */
@@ -124,7 +126,8 @@ function undoAction(state: ReflexState): ReflexAction {
 }
 
 function threadAction(utterance: string, state: ReflexState): ReflexAction | null {
-  if (!state.hasThread) return null;
+  // At the inbox with emails still to do in the voice queue, "next" starts on the first of them.
+  if (!state.hasThread) return state.queueAhead && NEXT.test(utterance) ? tool('go_to_next_email') : null;
   if (ARCHIVE.test(utterance)) return tool('archive_email');
   if (NEXT.test(utterance)) return tool('go_to_next_email');
   if (PREVIOUS.test(utterance)) return tool('go_to_previous_email');

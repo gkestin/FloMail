@@ -24,7 +24,7 @@ import { buildReadPlan, firstPlace, isPlace, paragraphsOf, sentencesOf, step, wo
 import { changedSentences, isBrief, numberWord, sendQuestion } from '../speech-policy';
 import type { AgentContext, AgentTool, ReadCursor, ToolResult } from '../types';
 import { currentDraft } from './draft';
-import { boolArg, describeThread, fail, isToolResult, requireTargetThread, stringArg } from './helpers';
+import { boolArg, describeThread, draftThread, fail, isToolResult, requireTargetThread, stringArg } from './helpers';
 
 /** At most this many spoken parts of a draft per read-back. */
 export const MAX_PARTS_PER_READ = 40;
@@ -81,12 +81,17 @@ export function resumePlace(plan: ReadPlan, report: Pick<ReadingReport, 'place' 
 }
 
 /** The place this turn knows for a thread: the client's report of this turn, else the session's read cursor. */
-export function knownPlace(ctx: Pick<AgentContext, 'reading' | 'session'>, threadId: string): (ReadCursor & { state: ReadingReport['state'] }) | null {
+export function knownPlace(ctx: Pick<AgentContext, 'reading' | 'session'>, threadId: string, options: { reportOnly?: boolean } = {}): (ReadCursor & { state: ReadingReport['state'] }) | null {
   const cursor = ctx.session.readCursor?.threadId === threadId ? ctx.session.readCursor : undefined;
   const report = ctx.reading?.threadId === threadId ? ctx.reading : undefined;
-  if (report && (!cursor || cursor.hash === report.hash)) {
-    return { threadId, which: cursor?.which ?? 'latest', messageId: cursor?.messageId, hash: report.hash, place: report.place, at: report.at, state: report.state };
+  if (report) {
+    // The report names its own selection (C0.1); older clients' reports borrow the cursor's when it is the same text.
+    const same = cursor?.hash === report.hash ? cursor : undefined;
+    const which = report.which ?? same?.which ?? 'latest';
+    const messageId = report.messageId ?? same?.messageId;
+    return { threadId, which, ...(messageId ? { messageId } : {}), hash: report.hash, place: report.place, at: report.at, state: report.state };
   }
+  if (options.reportOnly) return null;
   return cursor ? { ...cursor, state: cursor.state ?? 'paused' } : null;
 }
 
@@ -118,9 +123,13 @@ async function readEmailAloud(ctx: AgentContext, args: Record<string, unknown>):
   const thread = await requireTargetThread(ctx, args);
   if (isToolResult(thread)) return thread;
   const now = ctx.now.getTime();
-  // "Keep reading" (resume=true) continues from the known place; so does a card's Read when that read has a place left.
+  // "Keep reading" (resume=true) continues from the known place (a stopped read's marker included).
+  // A card's Read continues only a read the client reports as paused or still going in THIS turn;
+  // after a finished ('ended') read — or with only an old cursor — Read starts from the beginning.
   const resume = boolArg(args, 'resume');
-  const known = resume || stringArg(args, 'thread_id') ? knownPlace(ctx, thread.id) : null;
+  const tapped = !resume && !!stringArg(args, 'thread_id');
+  const reported = tapped ? knownPlace(ctx, thread.id, { reportOnly: true }) : null;
+  const known = resume ? knownPlace(ctx, thread.id) : reported && reported.state !== 'ended' ? reported : null;
   let plan: ReadPlan | null = null;
   let startAt: ReadPlace | null = null;
   if (known) {
@@ -213,7 +222,7 @@ export function presentDraftParts(draft: EmailDraft, thread: EmailThread | null,
 async function readDraftAloud(ctx: AgentContext, args: Record<string, unknown>): Promise<ToolResult> {
   const current = await currentDraft(ctx);
   if (!current) return fail('There is no draft right now. Call prepare_draft first.');
-  const thread = ctx.session.focus.threadId ? await ctx.getFocusThread() : null;
+  const thread = await draftThread(ctx, current.draft);
   const read = boolArg(args, 'read');
   const all = presentDraftParts(current.draft, thread, { read, brief: isBrief(ctx.attention), before: read ? undefined : ctx.draftRevision?.before });
   const parts = all.slice(0, MAX_PARTS_PER_READ);

@@ -13,6 +13,7 @@ import { NO_ADVANCE, advanceAfterRemoval, advanceTarget, arriveAt, continueInVoi
 import { persistLastAction, persistUndoState, pruneUndoStack, recordAction, speakAck } from './record';
 import { getSession } from '../session';
 import { undoSnooze, undoUnsnooze } from './snooze';
+import { cancelSend } from './send';
 
 interface SimpleAction {
   kind: UndoableActionKind;
@@ -112,6 +113,9 @@ async function reverse(ctx: AgentContext, last: Reversible): Promise<void> {
   for (const id of last.threadIds) await fn(ctx.accessToken, id);
 }
 
+/** A batch undo refreshes at most this many cards (the rest refresh when they are opened). */
+const MAX_ITEMS_AFTER_UNDO = 20;
+
 /** Keeps a thread fetched this turn truthful after a reversal (its card is about to be shown again). */
 function reflectReversal(thread: EmailThread, entry: Pick<UndoEntry, 'kind' | 'undoData'>): void {
   const labels = new Set(thread.labels || []);
@@ -151,6 +155,10 @@ async function undoFromStack(ctx: AgentContext, args: Record<string, unknown>): 
   const now = Date.now();
   const stack = pruneUndoStack(live?.undoStack ?? ctx.session.undoStack, now);
   const undoId = stringArg(args, 'undo_id');
+  // While a send is pending, a bare "undo" — spoken, typed, the model's, or a tap that names no
+  // action — always cancels the SEND, never another action (VOICE-UX §7.7, §11). A claimed send
+  // still goes to cancelSend, which answers truthfully ("too late").
+  if (!undoId && (live?.pendingSend ?? ctx.session.pendingSend)) return { ...(await cancelSend(ctx)), endTurn: true };
   const entry = undoId ? stack.find((e) => e.id === undoId) : stack[stack.length - 1];
   if (!entry) {
     // A receipt's Undo the server refuses is a failure the screen keeps (L7); a bare "undo" with nothing left is an answer.
@@ -184,6 +192,8 @@ async function undoFromStack(ctx: AgentContext, args: Record<string, unknown>): 
   } else if (back !== focus) {
     setFocus(ctx, back);
   }
+  // The other emails that came back get a fresh card header (inInbox, starred …), so the screen is right without a refetch.
+  for (const id of entry.threadIds.slice(0, MAX_ITEMS_AFTER_UNDO)) if (!(refocused && id === entry.focusFrom)) await arriveAt(ctx, id);
   ctx.log({ kind: 'undo', label: `Undid: ${entry.label}`, threadId: first });
   return { content: `Undone: ${entry.label}.${where}`, endTurn: true };
 }

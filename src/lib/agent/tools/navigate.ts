@@ -10,7 +10,7 @@
  * tool result and the model introduces it in one line.
  */
 import type { AgentContext, AgentTool, JSONSchema, SessionFocus, ToolResult } from '../types';
-import { LAST_ONE, arriveAt, continueHint, introLineFor, isVoiceQueue, setFocus } from './focus';
+import { LAST_ONE, arriveAt, continueHint, introLineFor, isVoiceQueue, setFocus, withThreadInQueue } from './focus';
 import { MORE_PROPERTY, boolArg, describeThread, fail, ok, stringArg, voiceResult } from './helpers';
 
 /** Pure: where next / previous goes from queue position `pos`. Voice queue: "next" skips handled emails; "previous" does not (so it finds them). */
@@ -28,12 +28,23 @@ function atEdge(ctx: AgentContext, direction: 1 | -1): ToolResult {
 }
 
 async function step(ctx: AgentContext, direction: 1 | -1, args: Record<string, unknown> = {}): Promise<ToolResult> {
+  // Voice queue: an email on screen that is not in it joins it first, so the step is real (never a relative guess).
+  if (isVoiceQueue(ctx.session.focus) && ctx.session.focus.threadId && ctx.session.focus.index < 0) {
+    setFocus(ctx, withThreadInQueue(ctx.session.focus, ctx.session.focus.threadId, -1));
+  }
   const { queue, index, threadId } = ctx.session.focus;
   const word = direction === 1 ? 'next' : 'previous';
   // A card's skip / previous moves on from that card's email (the one the user was looking at).
   const from = stringArg(args, 'from_thread');
   const fromPos = from ? queue.indexOf(from) : -1;
   const pos = fromPos >= 0 ? fromPos : index >= 0 ? index : threadId ? queue.indexOf(threadId) : -1;
+  // Voice queue at the inbox (nothing open): "next" starts at its first unhandled email.
+  if (isVoiceQueue(ctx.session.focus) && pos < 0) {
+    if (direction === -1 || !queue.length) return atEdge(ctx, direction);
+    const first = stepTarget(ctx.session.focus, -1, 1);
+    if (first >= queue.length) return atEdge(ctx, 1);
+    return moveTo(ctx, first, direction, args);
+  }
   if (!queue.length || pos < 0) {
     ctx.emit({ type: 'navigate', target: { kind: direction === 1 ? 'next' : 'previous' } });
     ctx.log({ kind: 'navigate', label: `Moved to the ${word} email` });
@@ -41,6 +52,11 @@ async function step(ctx: AgentContext, direction: 1 | -1, args: Record<string, u
   }
   const target = stepTarget(ctx.session.focus, pos, direction);
   if (target < 0 || target >= queue.length) return atEdge(ctx, direction);
+  return moveTo(ctx, target, direction, args);
+}
+
+async function moveTo(ctx: AgentContext, target: number, direction: 1 | -1, args: Record<string, unknown>): Promise<ToolResult> {
+  const { queue } = ctx.session.focus;
   const nextId = queue[target];
   setFocus(ctx, { ...ctx.session.focus, threadId: nextId, index: target });
   ctx.emit({ type: 'navigate', target: { kind: 'thread', threadId: nextId } });
@@ -49,8 +65,10 @@ async function step(ctx: AgentContext, direction: 1 | -1, args: Record<string, u
   ctx.log({ kind: 'navigate', label: `Opened ${label}`, threadId: nextId });
   const content = `Now viewing ${label} (${target + 1} of ${queue.length}).`;
   if (ctx.mode !== 'voice') return ok(content, true);
-  const intro = introLineFor(ctx, arrival, true);
-  if (!intro || boolArg(args, 'more')) return ok(`${content}${continueHint(ctx, arrival, true)}`);
+  // "previous" goes back: Full says "Back to Parth —", never "Next, from" (VOICE-UX §8.1).
+  const how = direction === 1 ? true : 'back';
+  const intro = introLineFor(ctx, arrival, how);
+  if (!intro || boolArg(args, 'more')) return ok(`${content}${continueHint(ctx, arrival, how)}`);
   return { content, intro: { threadId: nextId, text: intro }, endTurn: true };
 }
 
@@ -71,8 +89,9 @@ async function openThread(ctx: AgentContext, args: Record<string, unknown>): Pro
   if (!threadId) return fail('thread_id is required (from search_emails results or the queue).');
   const thread = await ctx.getThread(threadId).catch(() => null);
   if (!thread) return fail('Could not open that thread (not found).');
-  const index = ctx.session.focus.queue.indexOf(threadId);
-  setFocus(ctx, { ...ctx.session.focus, threadId, index });
+  // Voice queue: the opened email joins it right after the one the user was on (so next / previous step from it).
+  const focus = withThreadInQueue(ctx.session.focus, threadId, ctx.session.focus.index);
+  setFocus(ctx, { ...focus, threadId, index: focus.queue.indexOf(threadId) });
   ctx.emit({ type: 'navigate', target: { kind: 'thread', threadId } });
   const arrival = await arriveAt(ctx, threadId);
   ctx.log({ kind: 'navigate', label: `Opened ${describeThread(thread)}`, threadId });

@@ -165,8 +165,12 @@ export interface IntroFacts {
 export interface IntroOptions {
   attention: AttentionMode | undefined;
   style?: Pick<VoiceStyle, 'intros' | 'instructions'>;
-  /** The email came into focus because the user moved on (an action, a skip): Full says "Next, from …". */
-  afterMove: boolean;
+  /**
+   * How the email came into focus: `true` = the user moved on (an action, a skip) — Full
+   * says "Next, from …"; 'back' = "previous" — Full says "Back to …"; false = opened by
+   * hand or on open — "From …".
+   */
+  afterMove: boolean | 'back';
 }
 
 /**
@@ -186,7 +190,8 @@ export function introLine(facts: IntroFacts, options: IntroOptions): string | nu
   if (style.intros === 'short') return capitalize(content);
   let prefix = facts.fromUser ? `Your message to ${facts.who}` : `From ${facts.who}`;
   if (style.intros === 'full' && !effects.noSubject && facts.subject) prefix = `${prefix}, about ${facts.subject}`;
-  if (options.afterMove && !isBrief(options.attention) && !effects.noNext) prefix = `Next, ${lowerFirst(prefix)}`;
+  if (options.afterMove === 'back' && !isBrief(options.attention)) prefix = facts.fromUser ? `Back to your message to ${facts.who}` : `Back to ${facts.who}`;
+  else if (options.afterMove === true && !isBrief(options.attention) && !effects.noNext) prefix = `Next, ${lowerFirst(prefix)}`;
   return `${prefix} — ${content}`;
 }
 

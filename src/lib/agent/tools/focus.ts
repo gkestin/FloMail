@@ -66,6 +66,18 @@ export function reinsertAfterCurrent(focus: SessionFocus, id: string): SessionFo
   return { ...focus, queue, index: focus.threadId ? queue.indexOf(focus.threadId) : -1 };
 }
 
+/**
+ * Pure, voice queue: `threadId` is in the queue — if it was not (opened by hand from
+ * search, an inbox row, a thread outside the list), it is inserted right after
+ * position `after` (-1 = at the front), unhandled.
+ */
+export function withThreadInQueue(focus: SessionFocus, threadId: string, after: number): SessionFocus {
+  if (!isVoiceQueue(focus) || focus.queue.includes(threadId)) return focus;
+  const at = Math.min(Math.max(after + 1, 0), focus.queue.length);
+  const queue = [...focus.queue.slice(0, at), threadId, ...focus.queue.slice(at)];
+  return { ...focus, queue, index: focus.threadId ? queue.indexOf(focus.threadId) : -1 };
+}
+
 /** Pure focus math: drop `removed` from the queue (voice queue: flag them) and advance past the open thread if it was removed. */
 export function removeFromQueue(focus: SessionFocus, removed: readonly string[]): QueueRemoval {
   if (isVoiceQueue(focus)) return flagHandled(focus, removed);
@@ -174,7 +186,7 @@ export async function advanceAfterRemoval(ctx: AgentContext, removed: readonly s
  * (the speech policy's prefix: "Next, from Maya Chen —", or what the user's
  * preferences make of it), so its line sounds like the app's own.
  */
-export function continueHint(ctx: AgentContext, arrival?: Arrival, afterMove = true): string {
+export function continueHint(ctx: AgentContext, arrival?: Arrival, afterMove: boolean | 'back' = true): string {
   if (ctx.mode !== 'voice') return '';
   const facts = arrival?.thread ? introFacts(arrival.thread, ctx.userEmail) : null;
   const opening = facts ? introPrefix(facts, { attention: ctx.attention, style: ctx.voiceStyle, afterMove }) : '';
@@ -189,7 +201,7 @@ export const LAST_ONE = 'That was the last one.';
  * said without a model call (speech-policy.ts introLine: the body verbatim when
  * short, the cached gist when long). Null when only a model can write it.
  */
-export function introLineFor(ctx: AgentContext, arrival: Arrival | undefined, afterMove: boolean): string | null {
+export function introLineFor(ctx: AgentContext, arrival: Arrival | undefined, afterMove: boolean | 'back'): string | null {
   if (!arrival?.thread) return arrival?.cachedIntro ?? null;
   const facts = introFacts(arrival.thread, ctx.userEmail, gistOf(arrival.cachedIntro));
   return facts ? introLine(facts, { attention: ctx.attention, style: ctx.voiceStyle, afterMove }) : null;

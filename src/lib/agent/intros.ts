@@ -144,7 +144,7 @@ export async function ensureIntros(o: EnsureIntrosOptions): Promise<Map<string, 
  * introLine): a short email needs no gist (its body is read), a long one uses the
  * cached gist, or one written inline (one fast-model call, else a code-written line).
  */
-export async function introNow(ctx: AgentContext, threadId: string, afterMove = false): Promise<string | null> {
+export async function introNow(ctx: AgentContext, threadId: string, afterMove: boolean | 'back' = false): Promise<string | null> {
   const [thread, cached] = await Promise.all([ctx.getThread(threadId).catch(() => null), cachedIntroFor(ctx, threadId).catch(() => null)]);
   if (!thread) return cached;
   const facts = introFacts(thread, ctx.userEmail, gistOf(cached));

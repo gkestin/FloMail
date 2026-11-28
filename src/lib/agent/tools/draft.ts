@@ -14,7 +14,8 @@ import { isDraftMessage } from '../prompt';
 import { applyDraftPatch, buildDraft, type DraftArgs, type DraftPatch } from '../draft-builder';
 import { attachRefsFromGmailDraft, draftForStorage, needsAttachmentFetch } from '../draft-storage';
 import type { AgentContext, AgentTool, ToolResult } from '../types';
-import { describeThread, errorText, fail, ok, stringArg } from './helpers';
+import { isBrief } from '../speech-policy';
+import { currentThread, currentThreadId, describeThread, errorText, fail, ok, stringArg } from './helpers';
 
 /**
  * Attachments that reference a message (a forward's originals, an adopted
@@ -94,9 +95,9 @@ export interface CurrentDraft {
  */
 export async function currentDraft(ctx: AgentContext): Promise<CurrentDraft | null> {
   if (ctx.session.draft) return { draft: ctx.session.draft, adopted: false };
-  const threadId = ctx.session.focus.threadId;
+  const threadId = currentThreadId(ctx);
   if (!threadId) return null;
-  const thread = await ctx.getFocusThread();
+  const thread = await currentThread(ctx);
   if (!thread?.messages.some(isDraftMessage)) return null;
   try {
     const found = await getDraftForThread(ctx.accessToken, threadId);
@@ -143,7 +144,8 @@ function summarise(draft: EmailDraft): string {
 async function prepareDraft(ctx: AgentContext, args: Record<string, unknown>): Promise<ToolResult> {
   const a = draftArgs(args);
   if (!a.body?.trim()) return fail('prepare_draft needs a body.');
-  const thread = ctx.session.focus.threadId ? await ctx.getFocusThread() : null;
+  // "Reply to it" = the email the user was looking at (voice.displayedThreadId), like every thread action.
+  const thread = await currentThread(ctx, args);
   const type = a.type === 'new' ? 'new' : a.type;
   const previous = ctx.session.draft;
   let draft = buildDraft({ ...a, type }, type === 'new' ? undefined : thread || undefined, ctx.userEmail);
@@ -203,6 +205,8 @@ async function discardDraft(ctx: AgentContext): Promise<ToolResult> {
   }
   clearDraft(ctx, 'discarded');
   ctx.log({ kind: 'draft', label: `Discarded the draft to ${current.to.join(', ')}`, threadId: current.threadId });
+  // Voice: the draft block leaving the card is the confirmation when the user can see it; listening only, one sentence.
+  if (ctx.mode === 'voice') return { content: 'Draft discarded. Nothing was sent.', endTurn: true, ...(isBrief(ctx.attention) ? {} : { spoken: 'Discarded the draft.' }) };
   return ok('Draft discarded. Nothing was sent.');
 }
 

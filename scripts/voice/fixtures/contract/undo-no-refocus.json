@@ -1,7 +1,7 @@
 {
   "$schema": "FloMail voice contract fixture v1 (docs/VOICE-UX.md §19 C0)",
   "name": "undo-no-refocus",
-  "description": "Brief: \"Archive it.\", \"Skip.\", then \"Undo.\" — the undone email is not the one just left, so it goes back into the queue right after the current email and the focus does not move (undone{refocused:false} → ack \"Undone.\" → focus with the new queue order).",
+  "description": "Brief: \"Archive it.\", \"Skip.\", then \"Undo.\" — the undone email is not the one just left, so it goes back into the queue right after the current email and the focus does not move (undone{refocused:false} → ack \"Undone.\" → focus with the new queue order); then the card of the email that came back (item, inInbox true) so the screen can refresh it.",
   "volatile": [
     "undoUntil",
     "undo.id",
@@ -407,6 +407,33 @@
             "queueSource": "voice",
             "handled": [],
             "threadId": "fx-klarna"
+          }
+        },
+        {
+          "type": "item",
+          "header": {
+            "threadId": "fx-parth",
+            "from": {
+              "name": "Parth Nikumbh",
+              "email": "parth@example.edu"
+            },
+            "subject": "Thanks for the class",
+            "date": 1795793880000,
+            "snippet": "Hi Greg,\n\nThanks for a great class today. Could we talk abou",
+            "messageCount": 1,
+            "unread": true,
+            "starred": false,
+            "hasAttachments": false,
+            "latestMessageId": "fx-parth-m1",
+            "inInbox": true,
+            "wordCount": 22,
+            "hasUnsubscribe": false,
+            "hasDraft": false,
+            "imageCount": 0,
+            "position": {
+              "index": 3,
+              "total": 3
+            }
           }
         },
         {
