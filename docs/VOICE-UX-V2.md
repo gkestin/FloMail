@@ -134,3 +134,45 @@ M1 `voice.lane` model + selectors alongside the old fields (new `14-lane` tests 
 5. **AI-added phrases in drafts (do it if the build allows, last milestone M10):** `prepare_draft`/`update_draft` take `added?: string[]` (phrases the user did not say); the server keeps only exact substrings of the body; the draft shows them dotted-underlined until the user edits or sends; Full mode speaks them in one clause before "Send it?".
 6. The collapsed lane plus an outcome row is ~92 px over the faded body bottom; accepted (no reflowing padding).
 7. For the rendering workstream (not this build): in voice mode, dark-adapt light HTML newsletters so a dimmed body is not a grey slab.
+
+## 12. The flow model — what is shown, heard and kept, step by step (draft 4; overrides §§1–11 where they differ)
+
+Greg, after reviewing the direction: many equally prominent things on screen confuse; if the summary is being heard, the full email shown beside it (even in grey) competes with it; context like who sent it and the subject should stay; the rest should be one step away, shown when asked for by voice or tap. Decide from the psychology of someone moving through email: what they have just decided to look at, what is already in short-term memory, what each step needs to be enough for.
+
+### 12.1 Fundamentals this follows
+- **One entry point.** The eye needs a single most-prominent thing to land on; equal prominence forces a search (visual hierarchy). At any moment exactly one block is prominent: the thing being spoken, or the thing the user chose to look at.
+- **Hear one text, see that text.** When narration and on-screen text are the same, highlighting the narrated words helps (signalling); showing *different* text while narrating — the full email under a spoken summary — competes for the same verbal channel and lowers comprehension (redundancy / split-attention). While the summary plays, the only body text on screen is the summary.
+- **Gist first, depth on demand (progressive disclosure, information scent).** Triage decisions are made from who + what + the ask; most emails never need a full read. Identity (sender, subject, thread size, recipients) is the strongest scent and always stays; the summary is the second layer; the body is the third, one tap or one phrase away.
+- **Short-term memory is short.** Something just heard is held for seconds; after that, a recognition cue beats recall. So the summary stays (muted) as the user's external memory until they move to something else; then it contracts to one line, still one tap away — never deleted, never re-spoken unless asked.
+- **User-initiated change may be big; system-initiated change must be small.** Opening the email, starting a reply, or showing results may transform the stage; things the system does on its own (a summary arriving, a receipt) are one onset in a known place.
+- **Each step must be enough.** After the summary, everything needed to decide is in reach without looking for it: the actions for this email, "Show email", "Read it", and the mic.
+
+### 12.2 Structure: identity card + one stage
+Every email view has an **identity card** (always visible: avatar, sender, time, "N msgs", "to you + 23 others", category chip when known) and **one stage** under it. The stage shows exactly one of:
+- **the conversation** (the lane: AI summary, your words, answers, notes) — the default for an email that has a summary;
+- **a document** (the email body, a draft, a page, results) — when the user asks to see or hear it, or when the email is short enough to be its own summary.
+When a document holds the stage, the conversation becomes the overlay lane (phone, §10–11) or the side column (desktop). The action bar and dock stay fixed (§10.1).
+
+### 12.3 States of one email visit
+| State | Stage | Visible besides the identity card | Heard | Kept afterwards |
+|---|---|---|---|---|
+| **A. Arrival** (first visit, email > ~60 words) | conversation | "AI summary" block — large, the only body text, tinted sentence by sentence as spoken; under it two quiet affordances: "Show email · 2 min" and "▶ Read it"; action bar with the predicted primary | "From Maya — <summary>" | the summary stays, untinted (external memory) |
+| **B. Short email** (≤ ~60 words) | document | the email body itself (it is as short as a summary), read in place with the tint (§11.2); no AI summary | "From Parth —" + the email | the email |
+| **C. Show email** (tap or "show me / let me see it") | document | the body (sender's text, full contrast); the summary contracts to a one-line chip at the top of the stage: "AI summary · Maya's update for the lab… ›" | nothing | chip |
+| **D. Read it** | document, reading mode | as C, with the reading highlight and the transport; identity compacts only on scroll (sticky) | the email | the place (marker) |
+| **E. Ask** (a question in A) | conversation | your words, then the answer (tinted while spoken) appear under the summary; the summary contracts to its one-line chip above them | the answer | answer stays until you act |
+| **E′. Ask** (a question in C/D) | document | lane overlay (phone) / side column (desktop) with your words + answer; body dims (§10.10); place kept | the answer | answer in the lane |
+| **F. Reply** | draft document | identity becomes "Replying to Maya · subject · N msgs · Show email"; summary chip available; lane for the exchange (§10, D-states) | "Send it to Maya?" | draft |
+| **G. Revisit** (previous, undo, reopen, queue click on a seen email) | as last left | if the body had been shown → C; else the summary contracted to one line + "Show email"; earlier exchanges behind "Earlier ›" | nothing in Brief; "Back to Maya's lab update." in Full | — |
+| **H. Noise / newsletter** | conversation | one-line summary + the predicted action (Archive / Unsubscribe) | "From Klarna — a sale; nothing for you." | — |
+
+Lists (inbox brief, catch-up, search results) are documents; their rows already carry one-line gists; the row being spoken is tinted.
+
+### 12.4 Desktop
+Same model: the main column holds the identity card and the stage. In A/B/E/G/H the stage is centred (max 66 ch). When a document takes the stage **and** a conversation exists, the conversation moves to a 380 px side column (user-initiated change); when there is no conversation yet, no side column is shown. The queue rail stays on the left.
+
+### 12.5 What changes from §10–11
+- The email body is **not shown by default** for emails with a summary (A, H); it is one tap/phrase away ("Show email", "Read it"). The Read control moves from the identity line to the affordance row under the summary (and stays in the document view's header once the body is shown).
+- The lane is the stage in A/E/H/G, so on phone it is not an overlay there — it sits directly under the identity card (the eye path is identity → summary). It becomes the overlay only when a document holds the stage.
+- Dimming applies only when a document holds the stage and the conversation is live (E′, D-interrupt).
+- "Show email" is the label of the expand affordance (not a chevron) — it says what you get.
