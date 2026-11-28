@@ -11,6 +11,8 @@ import type { AIDraftingPreferences, EmailThread } from '@/types';
 import { adminDb } from '@/lib/server/firebase-admin';
 import { contactNotesToPrompt, touchContactFromThread } from '@/lib/intelligence/contacts';
 import { getStylePromptText } from '@/lib/intelligence/style-profile';
+import { DEFAULT_VOICE_STYLE, type VoiceStyle } from './types';
+import { coerceVoiceStyle } from './voice-style';
 
 /** What the stable system prompt needs: the same for every turn of this user. */
 export interface StableUserContext {
@@ -85,4 +87,14 @@ export function touchFocusThreadContacts(uid: string, thread: EmailThread | null
   touchContactFromThread(uid, thread, userEmail).catch((e) => {
     console.warn('[agent/context] contact touch failed', e instanceof Error ? e.message : e);
   });
+}
+
+/** The user's voice preferences (users/{uid}/settings/voiceStyle); the defaults when absent or unreadable. */
+export async function loadVoiceStyle(uid: string): Promise<VoiceStyle> {
+  const stored = await safe('voiceStyle', adminDb().doc(`users/${uid}/settings/voiceStyle`).get());
+  return stored?.exists ? coerceVoiceStyle(stored.data()) : { ...DEFAULT_VOICE_STYLE, instructions: [] };
+}
+
+export async function saveVoiceStyle(uid: string, style: VoiceStyle): Promise<void> {
+  await adminDb().doc(`users/${uid}/settings/voiceStyle`).set(style);
 }

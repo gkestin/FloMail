@@ -25,7 +25,7 @@ import { getCachedBrief } from '@/lib/intelligence/brief';
 import { briefToSpoken } from '@/lib/intelligence/brief-text';
 import { getAccessTokenForUser } from '@/lib/server/google-tokens';
 import type { ClientTurnMetrics, ServerTurnMetrics, VoiceTurnEvent, VoiceTurnExtras } from '@/lib/voice/contract';
-import { loadStableUserContext, loadThreadContactNotes, touchFocusThreadContacts } from './context';
+import { loadStableUserContext, loadThreadContactNotes, loadVoiceStyle, touchFocusThreadContacts } from './context';
 import { recordAgentError, recordTurnMetrics } from './diagnostics';
 import type { EventSink } from './events';
 import { introNow } from './intros';
@@ -57,20 +57,27 @@ import { detectReadOffer, expressesSendIntent, isAffirmative, matchReflex, speak
 import type { CarriedBlock } from './request';
 import { claimTurn, getSession, loadOrCreateSession, saveSessionMerged } from './session';
 import { appendSessionLog } from './session-log';
+import { cardCall, cardNote, failureWords, retryFor } from './card-actions';
+import { failureLine } from './speech-policy';
 import { asData, plainLabel } from './text';
+import { describeThread, spokenFirstName } from './tools/helpers';
 import { findRun, joinRun, replayRun, runInterrupted, runKey, runSink, startRun, supersedeOrphans, type TurnRun } from './turn-runs';
 import { takeWarmThread } from './thread-cache';
 import { getTool, statusLabelFor, toolsForMode } from './tools';
+import { arriveAt, introLineFor } from './tools/focus';
+import { knownPlace, readingStateOf } from './tools/read-aloud';
 import type {
   AgentContext,
   AgentMode,
   AgentSession,
+  Earcon,
   HistoryToolCall,
   LastOffer,
   LedgerEntry,
   RecentTurn,
   SegmentBlock,
   SessionFocus,
+  SpeakKind,
   SpeakRef,
   ToolResult,
   UIEvent,
@@ -125,6 +132,8 @@ export interface ContextParams {
   focusPatch?: Partial<SessionFocus>;
   /** Draft as edited on screen (null clears it). */
   draftPatch?: EmailDraft | null;
+  /** The client's list becomes the session's queue (the voice `open` event only). */
+  acceptQueue?: boolean;
 }
 
 export interface RunTurnParams extends ContextParams {
@@ -178,29 +187,34 @@ interface LiveContext {
 
 /**
  * Merge a client focus patch into the session focus (used here and by PATCH /api/agent/session).
- * A triage (priority) queue is server-owned: the client's folder-ordered list must not
- * replace it. Only an explicit priority patch, or go_to_inbox (which resets queueSource
- * to 'folder' server-side), leaves triage. threadId/folder still apply and index is
- * recomputed against the kept queue.
+ * Server-owned queues keep their list: a triage (priority) queue is left only by an
+ * explicit priority patch or go_to_inbox (which resets queueSource to 'folder'
+ * server-side); the voice queue (docs/VOICE-UX.md §16.6c) takes the client's list
+ * only on the voice `open` event (`acceptQueue`), which starts it with nothing
+ * handled. threadId/folder still apply and index is recomputed against the kept queue.
  */
-export function mergeFocus(current: SessionFocus, patch: Partial<SessionFocus>): SessionFocus {
-  const keepPriorityQueue = current.queueSource === 'priority' && patch.queueSource !== 'priority';
+export function mergeFocus(current: SessionFocus, patch: Partial<SessionFocus>, options: { acceptQueue?: boolean } = {}): SessionFocus {
+  const keepQueue = options.acceptQueue
+    ? false
+    : (current.queueSource === 'priority' && patch.queueSource !== 'priority') || current.queueSource === 'voice';
   const effective: Partial<SessionFocus> = { ...patch };
-  if (keepPriorityQueue) {
+  if (keepQueue) {
     delete effective.queue;
     delete effective.queueSource;
+    delete effective.handled;
   }
   const next: SessionFocus = { ...current, ...effective };
   if (!Array.isArray(next.queue)) next.queue = current.queue;
+  if (options.acceptQueue && next.queueSource === 'voice') next.handled = [];
   if (next.threadId && next.queue.length) next.index = next.queue.indexOf(next.threadId);
   else if (!next.threadId) next.index = -1;
   return next;
 }
 
-function applyFocusPatch(session: AgentSession, patch: Partial<SessionFocus> | undefined, dirty: Set<keyof AgentSession>): void {
+function applyFocusPatch(session: AgentSession, patch: Partial<SessionFocus> | undefined, dirty: Set<keyof AgentSession>, acceptQueue?: boolean): void {
   if (!patch) return;
   dirty.add('focus');
-  session.focus = mergeFocus(session.focus, patch);
+  session.focus = mergeFocus(session.focus, patch, { acceptQueue });
 }
 
 function applyDraftPatch(session: AgentSession, patch: EmailDraft | null | undefined, dirty: Set<keyof AgentSession>): void {
@@ -235,7 +249,7 @@ function buildContext(params: ContextParams, session: AgentSession, accessToken:
     mode: params.mode,
     session,
     accessToken,
-    now: new Date(),
+    now: new Date(Date.now()), // (Date.now, not new Date(): a test clock can move both)
     tz: params.tz,
     emit: (event: UIEvent) => params.sink.emit(event),
     getFocusThread: () => (session.focus.threadId ? getThread(session.focus.threadId) : Promise.resolve(null)),
@@ -261,9 +275,10 @@ const DOC_WINS_UNLESS_DIRTY = ['draft', 'focus', 'segment', 'receipts', 'lastOff
  * What to store, given this request's session (`mine`) and the document as it
  * is right now (`fresh`). Pure — it may run more than once. The live document
  * wins for everything another request may have changed meanwhile:
- * - `pendingSend` / `lastAction` are ALWAYS taken from the document: they are
- *   written through the moment they change (armSend, recordAction, undo,
- *   commit), so memory can only be stale (an Undo may have landed mid-turn).
+ * - `pendingSend` / `lastAction` / `undoStack` are ALWAYS taken from the
+ *   document: they are written through the moment they change (armSend,
+ *   recordAction, undo, commit), so memory can only be stale (an Undo may have
+ *   landed mid-turn).
  * - `draft` / `focus` / `segment` / `receipts` / `lastOffer` / `readCursor` /
  *   `pendingBatch` are taken from the document unless this request set them
  *   (a button action never touches the conversation).
@@ -283,6 +298,7 @@ export function mergeForSave(mine: AgentSession, fresh: AgentSession | null, liv
   next.recentTurns = (fresh.recentTurns || []).map((t) => (t.turnId === live.turnId ? { ...t, status: 'done' as const, spoken: (live.turnSpoken || '').slice(0, MAX_STORED_SPOKEN_CHARS) } : t));
   next.pendingSend = fresh.pendingSend;
   next.lastAction = fresh.lastAction;
+  next.undoStack = fresh.undoStack;
   const target = next as unknown as Record<string, unknown>;
   const source = fresh as unknown as Record<string, unknown>;
   for (const key of DOC_WINS_UNLESS_DIRTY) if (!dirty.has(key)) target[key] = source[key];
@@ -330,7 +346,7 @@ export async function withAgentContext<T>(params: ContextParams, fn: (ctx: Agent
     getAccessTokenForUser(params.uid),
   ]);
   const live = buildContext(params, session, accessToken);
-  applyFocusPatch(session, params.focusPatch, live.dirty);
+  applyFocusPatch(session, params.focusPatch, live.dirty, params.acceptQueue);
   applyDraftPatch(session, params.draftPatch, live.dirty);
   // Kick off the focus-thread fetch now so nothing later waits for Gmail first.
   if (session.focus.threadId) void live.ctx.getFocusThread();
@@ -463,12 +479,22 @@ export function sealToolResult(name: string, content: string): string {
   return UNTRUSTED_RESULT_TOOLS.has(name) ? `<untrusted_data tool="${name}">\n${safe}\n</untrusted_data>` : safe;
 }
 
+/**
+ * Which email a tool call is ABOUT (docs/VOICE-V3.md §9.1): an explicit target
+ * (a card action's thread), else the focus thread when the call started; null = inbox level.
+ */
+function aboutThread(ctx: AgentContext, args: Record<string, unknown>): string | null {
+  return (typeof args.thread_id === 'string' && args.thread_id) || ctx.pronounThreadId || ctx.session.focus.threadId || null;
+}
+
 async function executeToolCall(ctx: AgentContext, call: HistoryToolCall): Promise<ToolResult> {
   const tool = getTool(call.name);
   if (!tool) return { content: `ERROR: Unknown tool "${plainLabel(call.name).slice(0, 60)}".` };
   if (tool.modes && !tool.modes.includes(ctx.mode)) return { content: `ERROR: "${call.name}" is not available in ${ctx.mode} mode.` };
   const label = statusLabelFor(tool, call.args);
-  ctx.emit({ type: 'tool_started', name: call.name, label });
+  const threadId = aboutThread(ctx, call.args);
+  const focusBefore = ctx.session.focus.threadId;
+  ctx.emit({ type: 'tool_started', name: call.name, label, threadId });
   let result: ToolResult;
   try {
     result = await tool.execute(ctx, call.args);
@@ -478,9 +504,23 @@ async function executeToolCall(ctx: AgentContext, call: HistoryToolCall): Promis
   const summary = asData(result.content).slice(0, TOOL_SUMMARY_CHARS); // for the receipt chip: neutralised, without the data fence
   result = { ...result, content: sealToolResult(call.name, result.content) };
   const ok = !isFailure(result);
-  ctx.emit({ type: 'tool_finished', name: call.name, label, ok, summary });
+  // Voice: a failure that may pass on a second try carries the card action that repeats it (the client retries once, then offers Retry).
+  const retry = !ok && result.retryable && ctx.mode === 'voice' ? retryFor(call.name, call.args, threadId) : undefined;
+  ctx.emit({ type: 'tool_finished', name: call.name, label, ok, summary, threadId, ...(retry ? { retry } : {}) });
   if (!ok) console.warn('[agent/loop] tool failed', call.name, result.content);
+  // "It" meant the email on screen only until the focus moves: a further call acts on the focus.
+  if (ctx.session.focus.threadId !== focusBefore) ctx.pronounThreadId = undefined;
   return result;
+}
+
+/** One plain sentence for a failed action (the policy's words for card-able actions; else the tool's own, cleaned). */
+async function failureSpeech(state: TurnState, call: HistoryToolCall, result: ToolResult, threadId: string | null): Promise<{ text: string; ref?: SpeakRef; earcon?: Earcon }> {
+  const { ctx } = state;
+  const words = result.retryable ? failureWords(call.name) : undefined;
+  if (!words || !threadId || ctx.mode !== 'voice') return { text: speakableFailure(result.content) };
+  const thread = await ctx.getThread(threadId).catch(() => null);
+  const line = failureLine({ ...words, who: spokenFirstName(thread), retry: !!state.params.voice?.cardAction?.retry }, ctx.attention);
+  return { text: line.text, ref: { threadId }, earcon: line.earcon };
 }
 
 function maybeEmitModelNotice(ctx: AgentContext, notice: string | undefined): void {
@@ -492,13 +532,28 @@ function maybeEmitModelNotice(ctx: AgentContext, notice: string | undefined): vo
   ctx.emit({ type: 'notice', text: notice });
 }
 
-/** A line the model did not write. Voice: a `speak` event (also the caption). Text: plain assistant text. */
-function say(state: TurnState, text: string, kind: 'canned' | 'intro' = 'canned', ref?: SpeakRef): void {
+/**
+ * A line the model did not write. Voice: a `speak` event (also the caption);
+ * an `ack` may be sound only ('' + earcon). Text: plain assistant text (acks are
+ * voice only). Every word said is recorded as what the agent said this turn.
+ */
+function say(state: TurnState, text: string, kind: SpeakKind = 'canned', ref?: SpeakRef, earcon?: Earcon): void {
   const line = text.trim();
-  if (!line) return;
-  if (state.ctx.mode === 'voice') state.ctx.emit(ref ? { type: 'speak', text: line, kind, ref } : { type: 'speak', text: line, kind });
-  else state.ctx.emit({ type: 'assistant_text', text: line, final: true });
-  state.spoken.push(line);
+  if (!line && !(earcon && state.ctx.mode === 'voice')) return;
+  if (state.ctx.mode === 'voice') {
+    state.ctx.emit({ type: 'speak', text: line, kind, ...(ref ? { ref } : {}), ...(earcon ? { earcon } : {}) });
+  } else if (kind !== 'ack') {
+    state.ctx.emit({ type: 'assistant_text', text: line, final: true });
+  } else {
+    return;
+  }
+  if (line) state.spoken.push(line);
+}
+
+/** Speaks what a tool left for after tool_finished: its canned line(s), then the intro of the email now in focus. */
+function sayToolEnding(state: TurnState, spoken: string[], intro: ToolResult['intro']): void {
+  if (spoken.length) say(state, spoken.join(' '));
+  if (intro) say(state, intro.text, 'intro', { threadId: intro.threadId });
 }
 
 // ---------------------------------------------------------------------------
@@ -519,6 +574,25 @@ export function standingOffer(session: Pick<AgentSession, 'lastOffer' | 'focus' 
   return offer;
 }
 
+/** The client reader's report moves the session's read cursor (same email, same plan); a report without a cursor starts one. */
+function followReader(ctx: AgentContext): void {
+  const report = ctx.reading;
+  if (!report || report.threadId !== ctx.session.focus.threadId) return;
+  const cursor = ctx.session.readCursor;
+  if (cursor && cursor.threadId === report.threadId && cursor.hash !== report.hash) return; // another text: the server's plan wins
+  const base = cursor ?? { threadId: report.threadId, which: 'latest' as const, hash: report.hash };
+  ctx.patchSession({ readCursor: { ...base, place: report.place, state: report.state, at: report.at } });
+}
+
+/** The previous turn ended by starting a read (its last message is read_email_aloud's result). */
+function endedWithRead(segment: AgentSession['segment']): boolean {
+  const messages = segment.messages;
+  const last = messages[messages.length - 1];
+  const call = messages[messages.length - 2];
+  if (!last || !call || last.role !== 'user' || call.role !== 'assistant') return false;
+  return call.content.some((b) => b.type === 'tool_use' && b.name === 'read_email_aloud');
+}
+
 /** Everything that may rewrite stored conversation happens here, once, before anything is appended. */
 function beginTurn(state: TurnState): void {
   const { ctx, live, params } = state;
@@ -530,11 +604,14 @@ function beginTurn(state: TurnState): void {
     state.offer = standingOffer(session, !!params.voice?.interrupted, now);
     ctx.patchSession({ lastOffer: undefined }); // an offer only stands for the very next turn
   }
-  if (session.readCursor && session.readCursor.threadId !== session.focus.threadId) ctx.patchSession({ readCursor: undefined });
+  // A cursor of another email, or one written before reading plans (no place), is gone.
+  if (session.readCursor && (session.readCursor.threadId !== session.focus.threadId || !session.readCursor.place)) ctx.patchSession({ readCursor: undefined });
+  followReader(ctx);
   if (session.pendingBatch && now - session.pendingBatch.at > BATCH_PENDING_MS) ctx.patchSession({ pendingBatch: undefined });
   if (params.voice?.interrupted) {
     const outcome = applyInterruption(session.segment, params.voice.interrupted.spokenText);
-    if (outcome !== 'none') state.interruption = outcome;
+    // Read audio is never the agent's interrupted reply (VOICE-UX §7.6.6): a cut-off read is the reader's place, not a barge-in.
+    if (outcome !== 'none' && !(outcome === 'noted' && endedWithRead(session.segment))) state.interruption = outcome;
   }
   const closed = rollSegment(session, now, ctx.tz);
   const trimmed = trimSegment(session, now, ctx.tz);
@@ -584,7 +661,7 @@ async function ensureOpened(state: TurnState, focus: SessionFocus = state.ctx.se
 }
 
 /** The state block for this turn; marks the app's notes as shown and remembers which draft the model has seen. */
-function buildStateBlock(state: TurnState, thread: EmailThread | null): SegmentBlock {
+function buildStateBlock(state: TurnState, thread: EmailThread | null, displayed?: EmailThread | null): SegmentBlock {
   const { ctx, live } = state;
   const session = ctx.session;
   const notes = [...(session.pendingContext || [])];
@@ -593,7 +670,9 @@ function buildStateBlock(state: TurnState, thread: EmailThread | null): SegmentB
   const sig = session.draft ? draftSignature(session.draft) : undefined;
   const draftUnchanged = !!sig && sig === session.segment.draftSig;
   session.segment.draftSig = sig;
-  return textBlock(stateBlock({ now: ctx.now, tz: ctx.tz, session, thread, notes, draftUnchanged, interruption: state.interruption }));
+  const shown = ctx.pronounThreadId ? { threadId: ctx.pronounThreadId, label: displayed ? describeThread(displayed) : 'another email' } : undefined;
+  const reading = ctx.mode === 'voice' && thread && thread.id === session.focus.threadId ? readingStateOf(ctx, thread) : undefined;
+  return textBlock(stateBlock({ now: ctx.now, tz: ctx.tz, session, thread, notes, draftUnchanged, interruption: state.interruption, displayed: shown, reading }));
 }
 
 /**
@@ -644,8 +723,10 @@ async function runToolCalls(state: TurnState, calls: HistoryToolCall[]): Promise
   const focusBefore = ctx.session.focus.threadId;
   const outcomes: ToolOutcome[] = [];
   const canned: string[] = [];
+  let intro: ToolResult['intro'];
   let endTurn = false;
   let interrupted = false;
+  const said = state.spoken.length;
   for (const call of calls) {
     const skip = await whyNotRun(state, call, ctx.session.focus.threadId !== focusBefore, endTurn);
     if (skip) {
@@ -660,15 +741,18 @@ async function runToolCalls(state: TurnState, calls: HistoryToolCall[]): Promise
     if (result.endTurn) {
       endTurn = true;
       if (result.spoken) canned.push(result.spoken);
+      if (result.intro) intro = result.intro;
     }
     if (TOOLS_THAT_SHOW_THE_DRAFT.has(call.name) && !isFailure(result) && ctx.session.draft) {
       ctx.session.segment.draftSig = draftSignature(ctx.session.draft);
     }
   }
-  // Speak first: the canned line must not wait for bookkeeping.
-  if (endTurn) say(state, canned.join(' '));
+  // Speak first: the canned line and the intro must not wait for bookkeeping.
+  if (endTurn) sayToolEnding(state, canned, intro);
   await handover(state, focusBefore, outcomes, endTurn || interrupted);
-  if (endTurn && canned.length) appendAssistant(ctx.session.segment, canned.join(' '));
+  // What the app said for the tools (acks, canned lines, the intro) is the assistant's words of this turn.
+  const appSaid = state.spoken.slice(said).join(' ');
+  if (endTurn && appSaid) appendAssistant(ctx.session.segment, appSaid);
   return endTurn || interrupted;
 }
 
@@ -684,6 +768,8 @@ async function runModelSteps(state: TurnState, system: string): Promise<void> {
     if (params.signal?.aborted) break;
     let partial = '';
     const callStartedAt = Date.now();
+    // Attribution: the model's words of this step are about the email in focus when the step started.
+    const about = ctx.session.focus.threadId ?? null;
     let step: ModelStep;
     try {
       step = await provider.step({
@@ -697,7 +783,7 @@ async function runModelSteps(state: TurnState, system: string): Promise<void> {
         maxTokens: MAX_TOKENS,
         signal: params.signal,
         onText: (delta) => {
-          ctx.emit({ type: 'assistant_text', text: delta, final: false });
+          ctx.emit({ type: 'assistant_text', text: delta, final: false, threadId: about });
           params.onSpokenDelta?.(!partial && state.spoken.length ? ` ${delta}` : delta);
           partial += delta;
         },
@@ -710,7 +796,7 @@ async function runModelSteps(state: TurnState, system: string): Promise<void> {
     }
     timer.modelCall(resolved.modelId, step, callStartedAt);
     if (step.text) {
-      ctx.emit({ type: 'assistant_text', text: step.text, final: true });
+      ctx.emit({ type: 'assistant_text', text: step.text, final: true, threadId: about });
       state.spoken.push(step.text);
     }
     const index = appendAssistant(seg, step.text, step.toolCalls);
@@ -723,11 +809,15 @@ async function runModelSteps(state: TurnState, system: string): Promise<void> {
 
 async function runModelTurn(state: TurnState, text: string): Promise<void> {
   const { ctx, params } = state;
-  const [stable, thread] = await Promise.all([loadStableUserContext(ctx.uid), ctx.getFocusThread()]);
+  const [stable, thread, displayed] = await Promise.all([
+    loadStableUserContext(ctx.uid),
+    ctx.getFocusThread(),
+    ctx.pronounThreadId ? ctx.getThread(ctx.pronounThreadId).catch(() => null) : Promise.resolve(null),
+  ]);
   // Contact memory accrues passively: fire-and-forget, errors swallowed (cached thread, no extra Gmail call).
   touchFocusThreadContacts(ctx.uid, thread, ctx.userEmail);
   const lead = await ensureOpened(state);
-  appendUserBlocks(ctx.session.segment, [...lead, buildStateBlock(state, thread), textBlock(text)]);
+  appendUserBlocks(ctx.session.segment, [...lead, buildStateBlock(state, thread, displayed), textBlock(text)]);
   // THE SEND GATE (tools/send.ts): only the user's own words of this turn can open it —
   // an explicit request to send, or "yes" to the app's literal send question.
   ctx.sendAuthorized = expressesSendIntent(text) || (state.offer?.kind === 'send' && isAffirmative(text));
@@ -737,6 +827,7 @@ async function runModelTurn(state: TurnState, text: string): Promise<void> {
     userName: ctx.userName,
     draftingPreferences: stable.draftingPreferences,
     styleProfileText: stable.styleProfileText,
+    voiceStyle: ctx.voiceStyle,
   });
   await runModelSteps(state, system);
 }
@@ -760,7 +851,7 @@ function reflexFor(state: TurnState, text: string): ReflexAction | null {
     lastActionAt: lastAction && lastAction.undoUntil > Date.now() ? lastAction.at : undefined,
     batchPending: !!session.pendingBatch,
     lastOffer: state.offer?.kind,
-    readCursor: session.readCursor,
+    canResume: !!session.focus.threadId && !!knownPlace(ctx, session.focus.threadId),
   });
 }
 
@@ -772,13 +863,20 @@ function reflexCallId(): string {
 async function runReflexTool(state: TurnState, call: HistoryToolCall): Promise<ToolResult> {
   const { ctx, timer } = state;
   const focusBefore = ctx.session.focus.threadId;
+  const about = aboutThread(ctx, call.args);
   const startedAt = Date.now();
   const result = await executeToolCall(ctx, call);
   timer.tool(Date.now() - startedAt);
-  say(state, result.spoken ?? (isFailure(result) ? speakableFailure(result.content) : ''));
+  if (isFailure(result) && result.spoken === undefined) {
+    const failure = await failureSpeech(state, call, result, about);
+    say(state, failure.text, 'canned', failure.ref, failure.earcon);
+  } else {
+    sayToolEnding(state, result.spoken ? [result.spoken] : [], result.intro);
+  }
   const focusNow = ctx.session.focus.threadId;
-  if (!result.endTurn && focusNow && focusNow !== focusBefore) {
-    const intro = await introNow(ctx, focusNow);
+  if (!result.intro && !result.endTurn && focusNow && focusNow !== focusBefore) {
+    // No model here to introduce the email that came on screen: its intro is written now (fast model, or code).
+    const intro = await introNow(ctx, focusNow, true);
     if (intro) say(state, intro, 'intro', { threadId: focusNow });
   }
   return result;
@@ -811,6 +909,11 @@ async function runReflexTurn(state: TurnState, text: string, action: ReflexActio
   if (action.kind === 'tool') {
     call = { id: reflexCallId(), name: action.tool, args: action.args };
     result = await runReflexTool(state, call);
+  } else if (action.kind === 'attention') {
+    // The user's own word overrides the client's measurement until the page is hidden or 2 min pass (client-side).
+    ctx.attention = action.mode;
+    ctx.emit({ type: 'attention', mode: action.mode });
+    say(state, 'Okay.');
   } else {
     say(state, action.text);
   }
@@ -853,10 +956,15 @@ async function runEventTurn(state: TurnState, event: VoiceTurnEvent): Promise<vo
   const seg = ctx.session.segment;
   const threadId = ctx.session.focus.threadId;
   const alreadyCovered = seg.messages.length > 0;
-  if (event === 'focus_changed' && (!threadId || alreadyCovered)) return;
+  // `open`: the client's list is now the server's voice queue — say so first (queueSource 'voice', nothing handled).
+  if (event === 'open' && ctx.mode === 'voice') ctx.emit({ type: 'focus', focus: ctx.session.focus });
+  if (event === 'focus_changed' && !threadId) return;
+  // The card of the email on screen comes first (its intro, if any, follows).
+  const arrival = threadId ? await arriveAt(ctx, threadId) : undefined;
+  if (event === 'focus_changed' && alreadyCovered) return;
   if (!threadId) say(state, await briefLine(ctx.uid, ctx.now.getTime()));
   else if (alreadyCovered) say(state, READY_LINE);
-  else say(state, (await introNow(ctx, threadId)) ?? READY_LINE, 'intro', { threadId });
+  else say(state, introLineFor(ctx, arrival, false) ?? (await introNow(ctx, threadId, false)) ?? READY_LINE, 'intro', { threadId });
   const lead = await ensureOpened(state);
   appendUserBlocks(seg, [...lead, textBlock(EVENT_NOTES[event])]);
   appendAssistant(seg, state.spoken.join(' '));
@@ -879,8 +987,23 @@ function rememberOffer(state: TurnState): void {
   ctx.patchSession({ lastOffer: { kind: 'read', threadId: ctx.session.focus.threadId, at: Date.now() } });
 }
 
+/**
+ * A tap or key on a card (docs/VOICE-UX.md §16.6a): the same tool as the spoken
+ * command, on the card's own email, recorded like a reflex turn. Never gated by
+ * "Instant commands" or a pending batch: a tap is the user's explicit choice.
+ */
+async function runCardActionTurn(state: TurnState): Promise<void> {
+  const action = state.params.voice?.cardAction;
+  if (!action) return;
+  const call = cardCall(action);
+  const note = cardNote(action);
+  if ('error' in call) return runReflexTurn(state, note, { kind: 'say', text: call.error });
+  return runReflexTurn(state, note, { kind: 'tool', tool: call.tool, args: call.args });
+}
+
 async function runPath(state: TurnState): Promise<void> {
   const { params } = state;
+  if (params.event === 'card_action' && params.mode === 'voice') return runCardActionTurn(state);
   if (params.event && params.mode === 'voice') return runEventTurn(state, params.event);
   const text = (params.userText || '').trim();
   if (!text) return;
@@ -978,6 +1101,8 @@ async function claimOrKnown(ctx: AgentContext, turnId: string): Promise<RecentTu
 /** Loads, runs and saves one turn under the session lock. `run` is its in-process record when it has a turn id. */
 async function executeTurn(params: RunTurnParams, turnId: string | undefined, run: TurnRun | undefined): Promise<TurnResult> {
   const timer = new TurnTimer(params.startedAt ?? Date.now(), turnId);
+  // How the user wants the agent to talk: read while the lock and the session load (voice only).
+  const style = params.mode === 'voice' ? loadVoiceStyle(params.uid) : Promise.resolve(undefined);
   const lock = await acquireSessionLock(`${params.uid}/${params.sessionId}`, params.lockWaitMs ?? SESSION_LOCK_WAIT_MS);
   if (!lock.acquired) return answerStillWorking(params, timer);
   const out: { spoken: string[]; session: AgentSession | null; duplicate: boolean } = { spoken: [], session: null, duplicate: false };
@@ -994,6 +1119,16 @@ async function executeTurn(params: RunTurnParams, turnId: string | undefined, ru
       }
       live.turnId = turnId;
       const state: TurnState = { ctx, live, params, timer, spoken: out.spoken, background: [], run };
+      ctx.say = (line) => say(state, line.text, line.kind, line.ref, line.earcon);
+      if (params.mode === 'voice') {
+        // Brief (looking) or Full (listening only), as the client measured it; absent = Full (VOICE-UX §10).
+        ctx.attention = params.voice?.attention;
+        ctx.reading = params.voice?.reading;
+        ctx.voiceStyle = await style;
+        // "It" / "this" = the email whose card the user saw when they started speaking (VOICE-UX §16.6b).
+        const shown = params.voice?.displayedThreadId;
+        if (shown && shown !== ctx.session.focus.threadId && !params.event) ctx.pronounThreadId = shown;
+      }
       out.session = ctx.session;
       await runInContext(state);
     });
@@ -1026,7 +1161,17 @@ async function executeTurn(params: RunTurnParams, turnId: string | undefined, ru
  * never saw the turn, the session's `recentTurns` stops a second execution and
  * the client gets a resync instead.
  */
-export async function runTurn(params: RunTurnParams): Promise<TurnResult> {
+/**
+ * Voice `open`: the list the client shows becomes the session's own voice queue
+ * (queueSource 'voice', nothing handled). On every other turn the server keeps it.
+ */
+function withVoiceQueue(params: RunTurnParams): RunTurnParams {
+  if (params.mode !== 'voice' || params.event !== 'open' || !params.focusPatch?.queue) return params;
+  return { ...params, focusPatch: { ...params.focusPatch, queueSource: 'voice' }, acceptQueue: true };
+}
+
+export async function runTurn(input: RunTurnParams): Promise<TurnResult> {
+  const params = withVoiceQueue(input);
   const turnId = params.turnId ?? params.voice?.turnId;
   const sessionKey = `${params.uid}/${params.sessionId}`;
   if (!turnId) {

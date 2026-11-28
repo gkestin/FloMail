@@ -12,8 +12,10 @@
  */
 import 'server-only';
 import type { ThreadMeta } from '@/lib/intelligence/gmail-lite';
-import { DEFAULT_VOICE_ID, ELEVENLABS_SPEED_MAX, ELEVENLABS_SPEED_MIN, ELEVENLABS_TTS_MODEL } from '@/lib/voices';
+import { DEFAULT_VOICE_ID, ELEVENLABS_TTS_MODEL } from '@/lib/voices';
 import {
+  NATIVE_SPEED_RANGE,
+  SPEED_RANGE,
   STT_PROVIDER_ORDER,
   TTS_PROVIDER_ORDER,
   TTS_SAMPLE_RATE,
@@ -72,7 +74,7 @@ export function parseTokenRequest(body: Record<string, unknown>, sessionId: stri
       stt: isStt(prefer.stt) ? prefer.stt : 'auto',
       tts: isTts(prefer.tts) ? prefer.tts : 'auto',
       ttsVoice: typeof prefer.ttsVoice === 'string' ? prefer.ttsVoice : undefined,
-      ttsSpeed: typeof prefer.ttsSpeed === 'number' && Number.isFinite(prefer.ttsSpeed) ? prefer.ttsSpeed : undefined,
+      ttsSpeed: typeof prefer.ttsSpeed === 'number' && Number.isFinite(prefer.ttsSpeed) ? clamp(prefer.ttsSpeed, SPEED_RANGE.min, SPEED_RANGE.max) : undefined,
     },
     threadId: typeof body.threadId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(body.threadId) ? body.threadId : undefined,
     exclude: { stt: list(exclude.stt, isStt), tts: list(exclude.tts, isTts) },
@@ -150,6 +152,20 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
+/**
+ * The speed a TTS grant carries (docs/VOICE-V3.md §9.8, VOICE-UX §8.5): the
+ * vendor's NATIVE, pitch-preserving speed — Aura's `speed` query parameter
+ * (0.7–1.5), ElevenLabs' voice_settings.speed (0.7–1.2). Always present (1 when
+ * nothing was asked), so the client never has to make up speed with
+ * playbackRate, which changes pitch. `clamped` = the request was outside the vendor's range.
+ */
+export function nativeSpeed(provider: 'deepgram-aura' | 'elevenlabs', requested: number | undefined): { speed: number; clamped: boolean } {
+  const { min, max } = NATIVE_SPEED_RANGE[provider];
+  const asked = typeof requested === 'number' && Number.isFinite(requested) ? requested : 1;
+  const speed = Math.round(clamp(asked, min, max) * 100) / 100;
+  return { speed, clamped: Math.abs(speed - asked) > 1e-9 };
+}
+
 // ---------------------------------------------------------------------------
 // Minting
 // ---------------------------------------------------------------------------
@@ -205,11 +221,13 @@ async function sttGrant(id: SttProviderId, env: GrantEnv, deepgram: () => Promis
   return { provider: 'elevenlabs-scribe', ...(await mintElevenLabs(env.elevenLabsKey, 'realtime_scribe')), ...SCRIBE, keyterms };
 }
 
-async function ttsGrant(id: TtsProviderId, env: GrantEnv, deepgram: () => Promise<Minted>, prefer: VoiceTokenRequest['prefer']): Promise<TtsGrant> {
-  const speed = prefer?.ttsSpeed;
-  if (id === 'webspeech') return speed ? { provider: 'webspeech', lang: WEBSPEECH_LANG, rate: clamp(speed, 0.5, 2) } : { provider: 'webspeech', lang: WEBSPEECH_LANG };
-  // Aura applies no speed server-side: the grant leaves it out and the client adjusts playback.
-  if (id === 'deepgram-aura') return { provider: 'deepgram-aura', ...(await deepgram()), url: AURA.url, model: auraModel(prefer?.ttsVoice), sampleRate: TTS_SAMPLE_RATE };
+async function ttsGrant(id: TtsProviderId, env: GrantEnv, deepgram: () => Promise<Minted>, prefer: VoiceTokenRequest['prefer'], notes: string[]): Promise<TtsGrant> {
+  const requested = prefer?.ttsSpeed;
+  if (id === 'webspeech') return requested ? { provider: 'webspeech', lang: WEBSPEECH_LANG, rate: clamp(requested, 0.5, 2) } : { provider: 'webspeech', lang: WEBSPEECH_LANG };
+  const native = nativeSpeed(id, requested);
+  if (native.clamped && requested !== undefined) notes.push(`${PROVIDER_NAMES[id]} speaks at ${native.speed}× at most here (asked for ${requested}×).`);
+  // Aura: the client opens the socket with &speed=<speed> (the vendor's own, pitch-safe rate).
+  if (id === 'deepgram-aura') return { provider: 'deepgram-aura', ...(await deepgram()), url: AURA.url, model: auraModel(prefer?.ttsVoice), sampleRate: TTS_SAMPLE_RATE, speed: native.speed };
   if (!env.elevenLabsKey) throw new Error('ELEVENLABS_API_KEY is not configured');
   const voiceId = elevenLabsVoiceId(prefer?.ttsVoice);
   return {
@@ -219,7 +237,8 @@ async function ttsGrant(id: TtsProviderId, env: GrantEnv, deepgram: () => Promis
     model: ELEVENLABS_TTS_MODEL,
     voiceId,
     sampleRate: TTS_SAMPLE_RATE,
-    ...(speed ? { speed: clamp(speed, ELEVENLABS_SPEED_MIN, ELEVENLABS_SPEED_MAX) } : {}),
+    // ElevenLabs: voice_settings.speed of every context the client opens.
+    speed: native.speed,
   };
 }
 
@@ -261,7 +280,7 @@ export async function mintGrants({ request, env, keyterms }: MintOptions): Promi
   const termsP = sttPlan.some((id) => id !== 'webspeech') ? keyterms().catch(() => buildKeyterms([])) : Promise.resolve(buildKeyterms([]));
   const [stt, tts] = await Promise.all([
     firstGrant(sttPlan, async (id) => sttGrant(id, env, deepgram, await termsP), notes),
-    firstGrant(ttsPlan, (id) => ttsGrant(id, env, deepgram, request.prefer), notes),
+    firstGrant(ttsPlan, (id) => ttsGrant(id, env, deepgram, request.prefer, notes), notes),
   ]);
   return {
     ...(stt ? { stt } : {}),

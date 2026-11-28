@@ -23,8 +23,8 @@
  */
 import 'server-only';
 import { FieldValue, Timestamp, type DocumentReference, type DocumentSnapshot } from 'firebase-admin/firestore';
-import { adminDb } from './firebase-admin';
-import { getAccessTokenForUser } from './google-tokens';
+import { adminDb } from '@/lib/server/firebase-admin';
+import { getAccessTokenForUser } from '@/lib/server/google-tokens';
 import { snoozeThread, unsnoozeThread } from '@/lib/gmail';
 
 export const SNOOZED_COLLECTION = 'snoozedEmails';

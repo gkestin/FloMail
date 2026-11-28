@@ -2,9 +2,11 @@
  * Small shared helpers for tool implementations.
  */
 import type { EmailThread } from '@/types';
+import { displayName, firstName } from '@/lib/intelligence/heuristics';
 import { formatClock } from '../memory';
-import { plainLabel } from '../text';
-import type { AgentContext, ToolResult } from '../types';
+import { spokenDuration } from '../speech-policy';
+import { plainLabel, sentMessages } from '../text';
+import { ACTION_UNDO_WINDOW_MS, UNDO_STACK_MAX_AGE_MS, type AgentContext, type ToolResult } from '../types';
 
 export function ok(content: string, endTurn?: boolean): ToolResult {
   return endTurn ? { content, endTurn } : { content };
@@ -32,6 +34,37 @@ export function shortSubject(thread: EmailThread | null | undefined, max = 60): 
 /** "'Re: budget' from Sarah" — used in labels and ledger lines. */
 export function describeThread(thread: EmailThread | null | undefined): string {
   return `'${shortSubject(thread)}' from ${senderName(thread)}`;
+}
+
+function latestSender(thread: EmailThread | null | undefined): { name?: string; email: string } | undefined {
+  if (!thread) return undefined;
+  const sent = sentMessages(thread);
+  return (sent[sent.length - 1] || thread.messages[thread.messages.length - 1])?.from;
+}
+
+/** How a spoken line names the sender of an email: a first name or a brand ("Parth", "Klarna"). */
+export function spokenFirstName(thread: EmailThread | null | undefined): string {
+  const from = latestSender(thread);
+  return (from && plainLabel(firstName(from))) || 'someone';
+}
+
+/** How an intro names the sender: the full display name ("Maya Chen"). */
+export function spokenFullName(thread: EmailThread | null | undefined): string {
+  const from = latestSender(thread);
+  return (from && plainLabel(displayName(from))) || 'someone';
+}
+
+/**
+ * The email a thread action acts on: an explicit `thread_id` (a card action's
+ * own thread), else the email the user was looking at when they spoke ("it" =
+ * what they saw, ctx.pronounThreadId), else the focus.
+ */
+export async function requireTargetThread(ctx: AgentContext, args: Record<string, unknown> = {}): Promise<EmailThread | ToolResult> {
+  const id = stringArg(args, 'thread_id') || ctx.pronounThreadId || ctx.session.focus.threadId;
+  if (!id) return fail('No email is open. Ask the user to open one, or use open_thread / search_emails.');
+  const thread = id === ctx.session.focus.threadId ? await ctx.getFocusThread() : await ctx.getThread(id).catch(() => null);
+  if (!thread) return fail('Could not load that email. It may have been moved or deleted.');
+  return thread;
 }
 
 export async function requireFocusThread(ctx: AgentContext): Promise<EmailThread | ToolResult> {
@@ -94,6 +127,11 @@ export function alreadyDone(ctx: AgentContext, statement: string, kind: string, 
   const at = lastDoneAt(ctx, kind, threadId);
   const text = `${statement}${at ? ` (${clockOf(ctx, at)})` : ''}.`;
   return ctx.mode === 'voice' ? { content: `${text} Nothing was changed.`, spoken: text } : { content: `${text} Nothing was changed.` };
+}
+
+/** How long an action can be undone, for the model: voice walks the undo stack, text has the banner's window. */
+export function undoableText(ctx: Pick<AgentContext, 'mode'>): string {
+  return ctx.mode === 'voice' ? `Undoable: "undo" reverses it (for ${spokenDuration(UNDO_STACK_MAX_AGE_MS)}).` : `Undoable for ${spokenDuration(ACTION_UNDO_WINDOW_MS)}.`;
 }
 
 export function lowerFirst(text: string): string {

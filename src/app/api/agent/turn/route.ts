@@ -3,8 +3,11 @@
  * UIEvents (`data: <json>\n\n`) in the order they happen. Body:
  *   { sessionId, mode: 'text' | 'voice', tz, modelId?, focus?, draft?,
  *     text?: string,                      // the final utterance exactly as displayed
- *     event?: 'open' | 'focus_changed',   // voice, no words: session opened / user navigated by hand
- *     voice?: { interrupted?: { spokenText }, client?: ClientTurnMetrics, reflex?: boolean, turnId?: string } }
+ *     event?: 'open' | 'focus_changed' | 'card_action',  // voice, no words: session opened / opened by hand / a card button or key
+ *     voice?: { interrupted?: { spokenText }, client?: ClientTurnMetrics, reflex?: boolean, turnId?: string,
+ *               attention?, reading?, cardAction?, displayedThreadId? } }   (src/lib/voice/contract.ts VoiceTurnExtras)
+ * Card buttons and keys come here as `card_action` turns (under the session lock, like any turn);
+ * /api/agent/action keeps the undo_send fast path and the text-mode buttons.
  * `voice.turnId` (or a top-level `turnId`, any mode) makes the turn idempotent:
  * a re-sent request with the same id is never executed twice — it joins the
  * running turn, replays its events, or gets a resync of the current state.
@@ -47,8 +50,9 @@ export async function POST(req: NextRequest): Promise<Response> {
     const mode = parseMode(body.mode);
     const event = mode === 'voice' ? parseTurnEvent(body.event) : undefined;
     const text = event ? undefined : requireText(body.text);
-    if (body.event !== undefined && !event) throw new HttpError(400, "event must be 'open' or 'focus_changed' (voice mode only)");
+    if (body.event !== undefined && !event) throw new HttpError(400, "event must be 'open', 'focus_changed' or 'card_action' (voice mode only)");
     const voice = mode === 'voice' ? parseVoiceExtras(body.voice) : undefined;
+    if (event === 'card_action' && !voice?.cardAction) throw new HttpError(400, 'card_action needs voice.cardAction { kind, threadId }');
     const { response, sink } = createSseResponse();
 
     if (text !== undefined && !isMeaningfulUtterance(text)) {

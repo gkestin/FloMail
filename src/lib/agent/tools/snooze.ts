@@ -1,5 +1,5 @@
 /**
- * snooze_email / unsnooze_email. Executes immediately and is undoable (5 s),
+ * snooze_email / unsnooze_email. Executes immediately and is undoable (ACTION_UNDO_WINDOW_MS),
  * replacing v1's confirmation card.
  *
  * Preset table = THE shared table in lib/snooze-options.ts (same as the picker;
@@ -14,10 +14,11 @@ import { clearUnsnoozedLabel } from '@/lib/gmail';
 import { deleteSnoozeRecord, getSnoozeRecord, snoozeThreadForUser, unsnoozeThreadForUser, unsnoozedRecordRef } from '@/lib/server/snooze';
 import { SNOOZE_OPTION_IDS, formatSnoozeTime, isSnoozeOptionId, resolveAgentSnoozeDate } from '@/lib/snooze-options';
 import type { EmailThread } from '@/types';
-import type { AgentContext, AgentTool, LastAction, ToolResult } from '../types';
-import { MORE_PROPERTY, boolArg, describeThread, errorText, fail, isToolResult, ok, requireFocusThread, stringArg } from './helpers';
+import { ACTION_UNDO_WINDOW_MS, type AgentContext, type AgentTool, type LastAction, type ToolResult } from '../types';
+import { actionAck, spokenDuration, spokenWhen } from '../speech-policy';
+import { MORE_PROPERTY, boolArg, describeThread, errorText, fail, isToolResult, ok, requireTargetThread, spokenFirstName, stringArg, undoableText } from './helpers';
 import { NO_ADVANCE, advanceAfterRemoval, continueInVoice } from './focus';
-import { recordAction } from './record';
+import { recordAction, speakAck } from './record';
 
 function safeTz(tz?: string): string | undefined {
   if (!tz) return undefined;
@@ -52,7 +53,7 @@ export async function applyUnsnooze(ctx: AgentContext, threadId: string): Promis
  * Reverses a snooze (used by undo_last_action): back to the inbox, record gone,
  * and no "Unsnoozed" badge / label — the user never saw it leave.
  */
-export async function undoSnooze(ctx: AgentContext, last: LastAction): Promise<void> {
+export async function undoSnooze(ctx: AgentContext, last: Pick<LastAction, 'threadIds'>): Promise<void> {
   for (const id of last.threadIds) {
     await unsnoozeThreadForUser({ uid: ctx.uid, threadId: id, accessToken: ctx.accessToken });
     await clearUnsnoozedLabel(ctx.accessToken, id).catch(() => undefined);
@@ -62,7 +63,7 @@ export async function undoSnooze(ctx: AgentContext, last: LastAction): Promise<v
 }
 
 /** Reverses an unsnooze by re-snoozing with the saved wake-up time (used by undo_last_action). */
-export async function undoUnsnooze(ctx: AgentContext, last: LastAction): Promise<void> {
+export async function undoUnsnooze(ctx: AgentContext, last: Pick<LastAction, 'threadIds' | 'undoData'>): Promise<void> {
   const until = typeof last.undoData?.snoozeUntil === 'number' ? new Date(last.undoData.snoozeUntil) : null;
   if (!until || until.getTime() <= ctx.now.getTime()) throw new Error('the original snooze time has passed');
   for (const id of last.threadIds) {
@@ -82,7 +83,7 @@ async function snoozeEmail(ctx: AgentContext, args: Record<string, unknown>): Pr
     if (Number.isNaN(parsed.getTime())) return fail('custom_date must be an ISO 8601 datetime with a timezone offset.');
     if (parsed.getTime() <= ctx.now.getTime() + 60_000) return fail('That time is in the past. Pick a future time.');
   }
-  const thread = await requireFocusThread(ctx);
+  const thread = await requireTargetThread(ctx, args);
   if (isToolResult(thread)) return thread;
   const tz = safeTz(ctx.tz);
   const until = resolveAgentSnoozeDate(option, customDate, ctx.now, tz);
@@ -95,7 +96,7 @@ async function snoozeEmail(ctx: AgentContext, args: Record<string, unknown>): Pr
   try {
     await applySnooze(ctx, thread, until);
   } catch (e) {
-    return fail(`Could not snooze: ${errorText(e)}. The email is still in your inbox.`);
+    return { ...fail(`Could not snooze: ${errorText(e)}. The email is still in your inbox.`), retryable: true };
   }
   thread.labels = (thread.labels || []).filter((l) => l !== 'INBOX');
   await recordAction(ctx, {
@@ -104,11 +105,12 @@ async function snoozeEmail(ctx: AgentContext, args: Record<string, unknown>): Pr
     label: `Snoozed ${describeThread(thread)} until ${when}`,
     undoData: { snoozeUntil: until.getTime() },
   });
+  const inFocus = thread.id === ctx.session.focus.threadId;
+  speakAck(ctx, thread.id, actionAck({ kind: 'snooze', inFocus, who: spokenFirstName(thread), when: spokenWhen(until, ctx.now, tz) }, ctx.attention, ctx.voiceStyle));
   const advance = ctx.session.focus.folder === 'inbox' ? await advanceAfterRemoval(ctx, [thread.id]) : NO_ADVANCE;
-  const content = `Snoozed until ${when}. It will return to the inbox then. Undoable for five seconds.${advance.hint}`;
+  const content = `Snoozed until ${when}. It will return to the inbox then. ${undoableText(ctx)}${advance.hint}`;
   if (ctx.mode !== 'voice') return ok(content, advance.moved);
-  const voice = await continueInVoice(ctx, `Snoozed until ${when} — ${describeThread(thread)}.`, advance, boolArg(args, 'more'));
-  return { content, ...voice };
+  return { content, ...continueInVoice(ctx, advance, boolArg(args, 'more')) };
 }
 
 /** Idempotency: the thread is out of the inbox and its snooze record already points at (about) this time. */
@@ -118,8 +120,8 @@ async function isSnoozedUntil(ctx: AgentContext, thread: EmailThread, until: Dat
   return !!record && Math.abs(record.snoozeUntil.toMillis() - until.getTime()) < 60_000;
 }
 
-async function unsnoozeEmail(ctx: AgentContext): Promise<ToolResult> {
-  const thread = await requireFocusThread(ctx);
+async function unsnoozeEmail(ctx: AgentContext, args: Record<string, unknown> = {}): Promise<ToolResult> {
+  const thread = await requireTargetThread(ctx, args);
   if (isToolResult(thread)) return thread;
   const record = await getSnoozeRecord(ctx.uid, thread.id);
   const isSnoozed = !!record || (thread.labels || []).some((l) => /snoozed/i.test(l) && !/unsnoozed/i.test(l));
@@ -139,13 +141,15 @@ async function unsnoozeEmail(ctx: AgentContext): Promise<ToolResult> {
     label: `Unsnoozed ${describeThread(thread)}`,
     undoData: record ? { snoozeUntil: record.snoozeUntil.toMillis() } : undefined,
   });
-  return ok(`${describeThread(thread)} is back in the inbox. Undoable for five seconds.`);
+  speakAck(ctx, thread.id, actionAck({ kind: 'unsnooze', inFocus: true, who: spokenFirstName(thread) }, ctx.attention, ctx.voiceStyle));
+  const content = `${describeThread(thread)} is back in the inbox. ${undoableText(ctx)}`;
+  return ctx.mode === 'voice' ? { content, endTurn: true } : ok(content);
 }
 
 export const snoozeEmailTool: AgentTool = {
   name: 'snooze_email',
   description:
-    'Snooze the open email: it leaves the inbox and returns at the chosen time. Executes immediately (undoable for five seconds) — no confirmation step. Safe to repeat. ' +
+    `Snooze the open email: it leaves the inbox and returns at the chosen time. Executes immediately (undoable for ${spokenDuration(ACTION_UNDO_WINDOW_MS)}) — no confirmation step. Safe to repeat. ` +
     'Presets (user local time): later_today = 6 PM today if before 3 PM, else ~4 hours from now; tomorrow = tomorrow 8 AM; this_weekend = Saturday 8 AM; next_week = Monday 8 AM; in_30_minutes; in_1_hour; in_3_hours. ' +
     'For any other specific time ("tomorrow at noon", "Friday 3pm") use custom with custom_date computed from the current date/time.',
   input_schema: {
@@ -166,5 +170,5 @@ export const unsnoozeEmailTool: AgentTool = {
   description: 'Bring a snoozed email back to the inbox now.',
   input_schema: { type: 'object', properties: {}, required: [] },
   statusLabel: 'Unsnoozing…',
-  execute: async (ctx) => unsnoozeEmail(ctx),
+  execute: async (ctx, args) => unsnoozeEmail(ctx, args),
 };

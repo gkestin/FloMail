@@ -10,14 +10,16 @@
  * "archive it and snooze the next" — goes to the model.
  */
 import type { SnoozeOptionId } from '@/lib/snooze-options';
-import type { LastOffer, ReadCursor } from './types';
+import type { AttentionMode, LastOffer } from './types';
 
 export type ReflexAction =
   | { kind: 'tool'; tool: string; args: Record<string, unknown> }
   /** A spoken answer that needs no tool ("no" to an offer). */
   | { kind: 'say'; text: string }
   /** "stop" / "wait" with nothing to stop: the client already cut the audio; nothing to do or say. */
-  | { kind: 'silent' };
+  | { kind: 'silent' }
+  /** "I'm not looking" / "I'm looking": switch Brief / Full (docs/VOICE-UX.md §10). */
+  | { kind: 'attention'; mode: AttentionMode };
 
 export interface ReflexState {
   hasThread: boolean;
@@ -34,8 +36,8 @@ export interface ReflexState {
   batchPending: boolean;
   /** The app's literal question that still stands for this turn (loop.ts standingOffer), if any. */
   lastOffer?: LastOffer['kind'];
-  /** Where a capped read-aloud of the email on screen stopped. */
-  readCursor?: Pick<ReadCursor, 'which' | 'messageId' | 'nextPart'>;
+  /** A read of the email on screen has a place (the client's report or the session's cursor): "keep reading" continues it. */
+  canResume?: boolean;
 }
 
 export const MAX_REFLEX_WORDS = 6;
@@ -66,6 +68,8 @@ const YES = /^(yes|yeah|yep|yup|sure|go ahead|do it|go for it|sounds good|looks 
 const NO = /^(no|nope|nah|not now|not yet|no thanks|dont)$/;
 const STOP = /^(stop|stop talking|cancel|never mind|nevermind|wait|hold on|pause|quiet|be quiet)$/;
 const SNOOZE = /^snooze( (it|this|that))?( (until|till|til|to|for))? (.+)$/;
+const NOT_LOOKING = /^(im|i am) (not looking|just listening|listening)( at (it|the screen|my phone))?( now| only)?$/;
+const LOOKING = /^(im|i am) (looking|watching)( at (it|the screen|my phone))?( now)?$/;
 
 const SNOOZE_PRESETS: ReadonlyArray<[RegExp, SnoozeOptionId]> = [
   [/^tomorrow( morning)?$/, 'tomorrow'],
@@ -108,12 +112,15 @@ function stopAction(utterance: string, state: ReflexState): ReflexAction | null 
   return { kind: 'silent' };
 }
 
-/** A bare "undo" reverses the NEWER of a pending send and the last action still inside its window. */
+/**
+ * A bare "undo" in voice (docs/VOICE-UX.md §7.7, §11): while a send is pending it
+ * always cancels the SEND (never another action); otherwise it pops the newest
+ * entry of the undo stack. A send already claimed by a committer still goes to
+ * undo_send, which answers truthfully ("too late"). "Undo the archive" (named)
+ * is UNDO_ACTION and reaches undo_last_action.
+ */
 function undoAction(state: ReflexState): ReflexAction {
-  if (state.sendCommitting && state.lastActionAt === undefined) return tool('undo_send');
-  const sendAt = state.sendPending ? state.sendArmedAt ?? 0 : -1;
-  const actionAt = state.lastActionAt ?? -1;
-  return tool(sendAt >= 0 && sendAt >= actionAt ? 'undo_send' : 'undo_last_action');
+  return tool(state.sendPending || state.sendCommitting ? 'undo_send' : 'undo_last_action');
 }
 
 function threadAction(utterance: string, state: ReflexState): ReflexAction | null {
@@ -123,10 +130,8 @@ function threadAction(utterance: string, state: ReflexState): ReflexAction | nul
   if (PREVIOUS.test(utterance)) return tool('go_to_previous_email');
   // With a draft on screen "read it" is ambiguous (the email or the draft): the model decides.
   if (READ.test(utterance)) return state.hasDraft ? null : tool('read_email_aloud', { which: 'latest' });
-  if (KEEP_READING.test(utterance) && state.readCursor) {
-    const { which, messageId, nextPart } = state.readCursor;
-    return tool('read_email_aloud', { which, ...(messageId ? { message_id: messageId } : {}), from_part: nextPart });
-  }
+  // Only with a place to continue from; otherwise the model hears "no read-aloud is in progress" (VOICE-UX edge case 13).
+  if (KEEP_READING.test(utterance) && state.canResume) return tool('read_email_aloud', { resume: true });
   const snooze = SNOOZE.exec(utterance);
   const preset = snooze ? snoozePreset(snooze[snooze.length - 1]) : null;
   return preset ? tool('snooze_email', { snooze_until: preset }) : null;
@@ -158,13 +163,15 @@ export function matchReflex(text: string, state: ReflexState): ReflexAction | nu
   if (echoed) return echoed;
   const utterance = normalizeUtterance(text);
   if (!utterance || utterance.split(' ').length > MAX_REFLEX_WORDS) return null;
+  if (NOT_LOOKING.test(utterance)) return { kind: 'attention', mode: 'eyes-free' };
+  if (LOOKING.test(utterance)) return { kind: 'attention', mode: 'screen' };
   if (STOP.test(utterance)) return stopAction(utterance, state);
   if (UNDO_SEND.test(utterance)) return tool('undo_send');
   if (UNDO_ACTION.test(utterance)) return tool('undo_last_action');
   if (UNDO.test(utterance)) return undoAction(state);
   if (state.lastOffer && (YES.test(utterance) || NO.test(utterance))) return answerToOffer(YES.test(utterance), state);
   if (SEND.test(utterance)) return state.hasDraft && !state.sendPending ? tool('send_email', { confirm: 'confirmed' }) : null;
-  if (READ_DRAFT.test(utterance)) return state.hasDraft ? tool('read_draft_aloud') : null;
+  if (READ_DRAFT.test(utterance)) return state.hasDraft ? tool('read_draft_aloud', { read: true }) : null;
   return threadAction(utterance, state);
 }
 

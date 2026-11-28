@@ -13,6 +13,8 @@ import { getCachedBrief } from '@/lib/intelligence/brief';
 import { FAST_MODEL, structuredCall } from '@/lib/intelligence/llm';
 import { adminDb } from '@/lib/server/firebase-admin';
 import { INTRO_TOOL, MAX_INTRO_THREADS, buildIntroPrompt, fallbackIntro, introFromBrief, introRow, lastMessageIdOf, parseIntros, type IntroRow } from './intro-text';
+import { gistOf, introFacts } from './item';
+import { introLine } from './speech-policy';
 import { warmThread } from './thread-cache';
 import type { AgentContext, InboxBrief } from './types';
 
@@ -137,12 +139,19 @@ export async function ensureIntros(o: EnsureIntrosOptions): Promise<Map<string, 
   return out;
 }
 
-/** The intro of one thread right now: cached if possible, otherwise written inline (one fast-model call). */
-export async function introNow(ctx: AgentContext, threadId: string): Promise<string | null> {
-  const cached = await cachedIntroFor(ctx, threadId);
-  if (cached) return cached;
-  const thread = await ctx.getThread(threadId).catch(() => null);
-  if (!thread) return null;
+/**
+ * The spoken intro of one thread right now, by the speech policy (speech-policy.ts
+ * introLine): a short email needs no gist (its body is read), a long one uses the
+ * cached gist, or one written inline (one fast-model call, else a code-written line).
+ */
+export async function introNow(ctx: AgentContext, threadId: string, afterMove = false): Promise<string | null> {
+  const [thread, cached] = await Promise.all([ctx.getThread(threadId).catch(() => null), cachedIntroFor(ctx, threadId).catch(() => null)]);
+  if (!thread) return cached;
+  const facts = introFacts(thread, ctx.userEmail, gistOf(cached));
+  if (!facts) return cached;
+  const options = { attention: ctx.attention, style: ctx.voiceStyle, afterMove };
+  const quick = introLine(facts, options);
+  if (quick) return quick;
   const intros = await ensureIntros({
     uid: ctx.uid,
     accessToken: ctx.accessToken,
@@ -151,5 +160,5 @@ export async function introNow(ctx: AgentContext, threadId: string): Promise<str
     known: new Map([[threadId, thread]]),
     signal: ctx.signal,
   }).catch(() => new Map<string, string>());
-  return intros.get(threadId) ?? null;
+  return introLine({ ...facts, gist: gistOf(intros.get(threadId)) }, options);
 }
