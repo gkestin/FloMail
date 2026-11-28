@@ -151,4 +151,38 @@ export async function run({ test, load, assert }) {
     assert.equal(st.summaryLine(s.voice.lane, 'm')?.role, 'summary');
     assert.ok(!s.voice.lane.some((x) => x.kind === 'note'));
   });
+
+  await test('M9: mail source chips are the emails whose content the brain read this turn (get_email of another thread), not search rows; ≤ 3', () => {
+    let s = vm.initialAgentView('voice');
+    s = vm.applyUIEvents(s, [focus, { type: 'item', header: maya }, { type: 'item', header: { ...maya, threadId: 'd', from: { name: 'Dana Ortiz', email: 'dana@x.edu' }, date: Date.UTC(2026, 8, 4, 15) } }]);
+    s = vm.commitLiveUser(s, 'When did Dana agree to the deadline?', 'm');
+    s = vm.applyUIEvents(s, [
+      { type: 'tool_started', name: 'get_email', label: 'Reading…', threadId: 'd', readOnly: true },
+      { type: 'tool_finished', name: 'get_email', label: 'Reading…', ok: true, threadId: 'd' },
+      { type: 'tool_started', name: 'get_email', label: 'Reading…', threadId: 'm', readOnly: true },
+      { type: 'tool_finished', name: 'get_email', label: 'Reading…', ok: true, threadId: 'm' },
+      { type: 'assistant_text', text: 'On September 4th, in her reply to you.', final: true, threadId: 'm' },
+      { type: 'turn_done' },
+    ]);
+    const src = s.voice.lane.filter((x) => x.kind === 'sources');
+    assert.equal(src.length, 1);
+    assert.deepEqual(src[0].mail.map((m) => m.threadId), ['d'], 'the focus is not its own source');
+    assert.match(src[0].mail[0].label, /^Dana Ortiz · Sep 4$/);
+    // A turn that read nothing else gets no chips.
+    s = vm.commitLiveUser(s, 'Thanks.', 'm');
+    s = vm.applyUIEvents(s, [{ type: 'assistant_text', text: 'Sure.', final: true, threadId: 'm' }, { type: 'turn_done' }]);
+    assert.equal(s.voice.lane.filter((x) => x.kind === 'sources').length, 1);
+  });
+
+  await test('conversation: a side question (web) and the next question about the email both stay on its stage ("back to" dividers left out)', () => {
+    let s = vm.initialAgentView('voice');
+    s = vm.applyUIEvents(s, [focus, { type: 'item', header: { ...maya, summary } }, { type: 'speak', kind: 'intro', text: said, ref: { threadId: 'm' }, summary: { ...summary, spans } }, { type: 'turn_done' }]);
+    s = vm.commitLiveUser(s, 'Weather in Boston?', 'm');
+    s = vm.applyUIEvents(s, [{ type: 'web_results', id: 'w', query: 'Boston weather', aboutThreadId: null, results: [] }, { type: 'assistant_text', text: 'About 40 degrees.', final: true, threadId: null, webId: 'w' }, { type: 'turn_done' }]);
+    s = vm.commitLiveUser(s, 'Who is Dana?', 'm');
+    s = vm.applyUIEvents(s, [{ type: 'assistant_text', text: 'The course head.', final: true, threadId: 'm' }, { type: 'turn_done' }]);
+    const lines = st.conversationLines(s.voice.lane, 'm');
+    const kinds = lines.map((x) => (x.kind === 'divider' ? `divider ${x.subject}` : x.kind === 'assistant' ? `ai ${x.role}` : x.kind));
+    assert.deepEqual(kinds, ['ai summary', 'divider web:w', 'user', 'ai answer', 'user', 'ai answer']);
+  });
 }

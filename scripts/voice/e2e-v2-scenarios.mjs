@@ -31,6 +31,7 @@ const KLARNA_BODY = 'Shop now and pay later at millions of stores. With the Klar
 export const V2_THREADS = [
   { id: 'fx-maya', from: 'Maya Chen <maya@example.edu>', subject: 'December lab schedule + room change', labels: ['INBOX', 'UNREAD'], body: MAYA_BODY, to: 24, earlier: [{ from: 'Maya Chen <maya@example.edu>', body: MAYA_EARLIER }] },
   { id: 'fx-parth', from: 'Parth Nikumbh <parth@example.edu>', subject: 'Happy Thanksgiving!!!', labels: ['INBOX', 'UNREAD'], body: PARTH_BODY },
+  { id: 'fx-dana', from: 'Dana Ortiz <dana@example.edu>', subject: 'Re: writeup deadline', labels: ['INBOX'], body: 'Maya — moving the writeups to the 12th at 5 pm works for me. Several students asked; it is fair.\n\nDana' },
   { id: 'fx-klarna', from: 'Klarna <news@klarna.com>', subject: 'Use Klarna everywhere', labels: ['INBOX'], body: KLARNA_BODY, headers: { 'List-Unsubscribe': '<https://klarna.example/unsubscribe>' } },
 ];
 
@@ -158,6 +159,26 @@ export function v2Turns() {
       ],
     },
     { request: { text: 'Did it go?' }, events: [{ type: 'send_committed', draftId: 'd-maya', to: ['maya@example.edu'] }, { type: 'speak', kind: 'canned', text: 'Yes — sent.', ref: { threadId: 'fx-maya' } }, { type: 'turn_done' }] },
+    {
+      request: { text: "What's the weather in Boston on the 14th?" },
+      events: [
+        { type: 'tool_started', name: 'web', label: 'Searching the web…', threadId: 'fx-maya', callId: 'toolu_w', readOnly: true, spokenLabel: 'One sec — searching the web.' },
+        { type: 'web_results', id: 'web-b', query: 'Boston weather December 14', aboutThreadId: null, results: [{ ref: 'w1', title: 'Boston, MA Forecast', host: 'forecast.weather.gov', url: 'https://forecast.weather.gov/boston', date: '2026-11-27' }, { ref: 'w2', title: 'Boston 10-Day', host: 'weather.com', url: 'https://weather.com/boston', date: '2026-11-27' }] },
+        { type: 'tool_finished', name: 'web', label: 'Searching the web…', ok: true, threadId: 'fx-maya', callId: 'toolu_w' },
+        { type: 'assistant_text', text: 'Too far out for a forecast — the 14th usually runs about 40 degrees in Boston.', final: true, threadId: 'fx-maya', webId: 'web-b' },
+        { type: 'turn_done' },
+      ],
+    },
+    {
+      request: { text: 'When did Dana agree to the deadline?' },
+      events: [
+        { type: 'tool_started', name: 'get_email', label: 'Reading Dana’s email…', threadId: 'fx-dana', readOnly: true },
+        { type: 'item', header: { threadId: 'fx-dana', from: { name: 'Dana Ortiz', email: 'dana@example.edu' }, subject: 'Re: writeup deadline', date: Date.UTC(2026, 10, 24, 15), snippet: 'Maya — moving the writeups', messageCount: 1, unread: false, starred: false, hasAttachments: false, latestMessageId: 'fx-dana-m1', inInbox: true, wordCount: 20 } },
+        { type: 'tool_finished', name: 'get_email', label: 'Reading Dana’s email…', ok: true, threadId: 'fx-dana' },
+        { type: 'assistant_text', text: 'On Monday the 24th — she wrote that the 12th at 5 pm works for her.', final: true, threadId: 'fx-maya' },
+        { type: 'turn_done' },
+      ],
+    },
     {
       request: { text: "Email Dana that I'll be late tomorrow." },
       events: [
@@ -533,6 +554,75 @@ export function v2Scenarios({ sleep, waitTrace, turnsDone, shot }) {
           results.push({ name: '§9.6 the outcome row does not move between the collapsed and the expanded lane', pass: top1 !== null && top1 === top2, detail: `${top1} → ${top2}${lane ? '' : ' (no lane line on this stage)'}` });
         }
         await docOk(page, results, 'triage');
+        return results;
+      },
+    },
+    {
+      id: 'v2-sources',
+      ui: 'v2',
+      mail: v2Mail,
+      turns: () => v2Turns(),
+      title: 'v2 sources: a web answer is an AI turn ("AI · web") with its sources row; an answer from another email gets its mail chip; the chip opens it',
+      async run({ page, flux, desktop }) {
+        const results = [];
+        await waitTrace(page, turnsDone(1), 30_000);
+        await sleep(300);
+        flux.say("What's the weather in Boston on the 14th?", 1600);
+        await page.waitForSelector('[data-testid="vf-lane-ai"][data-speaking]', { timeout: 15_000 }).catch(() => undefined);
+        await waitTrace(page, turnsDone(2), 20_000);
+        await sleep(500);
+        await shot(page, 'v2-web-answer', desktop);
+        const web = await page.evaluate(() => {
+          const line = [...document.querySelectorAll('[data-testid="vf-lane-ai"]')].find((e) => /40 degrees/.test(e.textContent ?? ''));
+          return { label: line?.querySelector('div')?.textContent ?? '', sources: line ? [...line.querySelectorAll('button, a')].map((b) => b.textContent).join(' | ') : '', sheet: !!document.querySelector('[data-testid="vf-sheet"]'), stage: document.querySelector('[data-testid="vf-stage"]')?.getAttribute('data-stage') };
+        });
+        results.push({ name: 'web answer: an AI turn labelled "AI · web" with its sources row (no answer sheet)', pass: /AI · web/.test(web.label) && /forecast\.weather\.gov/.test(web.sources) && !web.sheet, detail: JSON.stringify(web) });
+        flux.say('When did Dana agree to the deadline?', 1500);
+        await waitTrace(page, turnsDone(3), 20_000);
+        await sleep(600);
+        await shot(page, 'v2-mail-sources', desktop);
+        const chips = await page.evaluate(() => [...document.querySelectorAll('[data-testid="vf-lane-chip"]')].map((c) => `${c.getAttribute('data-thread-id')}:${c.textContent}`));
+        results.push({ name: '§11.3 mail source chip for the email the answer read (Dana Ortiz · date), not the focus', pass: chips.length === 1 && /^fx-dana:Dana Ortiz · [A-Z][a-z]{2} \d{1,2}/.test(chips[0]), detail: chips.join(' | ') || 'none' });
+        await page.click('[data-testid="vf-lane-chip"]').catch(() => undefined);
+        await waitTrace(page, `(t) => t.some((e) => e.type === 'displayed' && e.threadId === 'fx-dana')`, 8000);
+        const shown = await page.evaluate(() => document.querySelector('[data-testid="voice-focus"]')?.getAttribute('data-displayed'));
+        results.push({ name: 'the chip opens that email', pass: shown === 'fx-dana', detail: shown });
+        await docOk(page, results, 'sources');
+        return results;
+      },
+    },
+    {
+      id: 'v2-receipts',
+      ui: 'v2',
+      mail: v2Mail,
+      turns: () => {
+        const archive = (from, to, index, handled) => ({
+          request: { event: 'card_action', voice: { cardAction: { kind: 'archive', threadId: from } } },
+          events: [
+            { type: 'action', action: 'archive', threadIds: [from], label: `Archived '${header[from].subject}' from ${header[from].from.name}`, undoUntil: 0, undo: { id: `u-${from}`, expiresAt: 4102444800000 } },
+            { type: 'speak', kind: 'ack', text: '', earcon: 'done', ref: { threadId: from } },
+            ...(to ? [focus(to, index, handled), { type: 'navigate', target: { kind: 'thread', threadId: to } }, item(to)] : [{ type: 'navigate', target: { kind: 'inbox' } }]),
+            { type: 'turn_done' },
+          ],
+        });
+        return [{ request: { event: 'open' }, events: [focus('fx-maya', 0), item('fx-maya'), { type: 'turn_done' }] }, archive('fx-maya', 'fx-parth', 1, ['fx-maya']), archive('fx-parth', 'fx-klarna', 2, ['fx-maya', 'fx-parth']), archive('fx-klarna', null, 3, QUEUE)];
+      },
+      title: 'v2 receipts: three archives in a row merge — "Archived 3 · Undo last" in the outcome row, one record in the lane',
+      async run({ page, desktop }) {
+        const results = [];
+        await waitTrace(page, turnsDone(1), 30_000);
+        await sleep(400);
+        for (let i = 0; i < 3; i++) {
+          await page.keyboard.press('e');
+          await waitTrace(page, turnsDone(2 + i), 10_000);
+          await sleep(250);
+        }
+        await sleep(500);
+        await shot(page, 'v2-receipt-undo', desktop);
+        const pin = await page.evaluate(() => document.querySelector('[data-testid="vf-pin"]')?.textContent ?? null);
+        const records = await page.evaluate(() => [...document.querySelectorAll('[data-testid="vf-lane-receipt"]')].map((r) => r.textContent));
+        results.push({ name: '§10.7 fast triage merges receipts: "Archived 3 · Undo last"', pass: /Archived 3/.test(pin ?? '') && /Undo last/.test(pin ?? ''), detail: pin ?? 'none' });
+        if (desktop) results.push({ name: 'the lane keeps one muted record ("Archived 3")', pass: records.length === 0 || records.filter((r) => /Archived/.test(r)).length === 1, detail: records.join(' | ') || 'no side column (no conversation)' });
         return results;
       },
     },

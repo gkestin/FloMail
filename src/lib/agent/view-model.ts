@@ -644,7 +644,7 @@ export interface VoiceItems {
   /** Caption key → where its words went. */
   routes: Record<string, VoiceRoute>;
   /** The turn in progress: emails acted on, a tool failed, an undo brought the email just left back, the focus moved, a results set came. */
-  turn: { acted: string[]; failed: boolean; refocused: boolean; moved?: boolean; results?: string };
+  turn: { acted: string[]; failed: boolean; refocused: boolean; moved?: boolean; results?: string; /** Emails other than the focus whose content the brain read in this turn (mail source chips, VOICE-UX-V2 §11.3). */ read?: string[] };
   /** An error that is not an action's (the turn failed, a request was refused): the dock's caption for DOCK_ALERT_MS. */
   alert: { id: string; text: string; at: number } | null;
   /** One line for the status line (provider fallback, auto-pause …). */
@@ -1112,6 +1112,8 @@ function applyVoiceItems(prev: AgentViewState, next: AgentViewState, event: UIEv
         const threadId = event.threadId ?? undefined;
         const over = (f: VoiceFailure): boolean => f.kind !== 'send' && f.threadId === threadId && (f.tool === tool || (!!what && f.what === what));
         if (v.failures.some(over)) v = { ...v, failures: v.failures.filter((f) => !over(f)) };
+        // Content of another email entered the brain's context: it is a source of this turn's answer (§11.3).
+        if (/^get_email(_content)?$/.test(event.name) && threadId && threadId !== v.focusThreadId && !(v.turn.read ?? []).includes(threadId)) v = { ...v, turn: { ...v.turn, read: [...(v.turn.read ?? []), threadId] } };
         break;
       }
       // Only a failure the server names (`what`, §13.16) or offers to retry is shown; a refusal (the T5 gate

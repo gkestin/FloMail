@@ -192,20 +192,21 @@ export function conversationStart(lane: readonly LaneItem[], threadId: string): 
 }
 
 /**
- * The lines of the displayed email's conversation: from its latest divider (left out) up to the
- * next email's divider — side questions asked meanwhile (web, a search) stay in, with their own
- * dividers.
+ * The lines of the displayed email's conversation: everything since it last came up after another
+ * email — its own lines and the side questions asked while it was on screen (web, a search, with
+ * their dividers); its own dividers ("back to …") left out. Empty when it has no line yet.
  */
 export function conversationLines(lane: readonly LaneItem[], threadId: string): LaneItem[] {
-  const at = conversationStart(lane, threadId);
-  if (at < 0) return [];
-  const out: LaneItem[] = [];
-  for (let i = at + 1; i < lane.length; i++) {
+  const key = `email:${threadId}`;
+  let start = -1;
+  for (let i = lane.length - 1; i >= 0; i--) {
     const x = lane[i];
-    if (x.kind === 'divider' && x.target.kind === 'email' && x.subject !== `email:${threadId}`) break;
-    out.push(x);
+    if (x.kind !== 'divider') continue;
+    if (x.subject === key) start = i;
+    else if (x.target.kind === 'email') break;
   }
-  return out;
+  if (start < 0) return [];
+  return lane.slice(start + 1).filter((x) => !(x.kind === 'divider' && x.subject === key));
 }
 
 /** Lines about the email from before the current visit (§12.3 G: they fold behind "Earlier ›"); talk only. */

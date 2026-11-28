@@ -385,10 +385,17 @@ export function applyLane(prev: AgentViewState, next: AgentViewState, event: UIE
       if (v.alert && v.alert !== prev.voice.alert) return pushNote(v, event.text, null, now, undefined, 'error');
       return v;
     case 'turn_done': {
+      // Mail sources (§10.5, §11.3): emails other than the focus whose content entered the brain's context
+      // in this turn — never every search row; at most 3, under the answer.
+      const read = (prev.voice.turn.read ?? []).filter((id) => id !== v.focusThreadId).slice(0, 3);
+      const answered = v.lane.some((x) => x.kind === 'assistant' && x.turn === v.laneTurn && x.role !== 'summary' && x.role !== 'status');
       // Mail hits that did not take the focus (a search during a read): chips under the answer.
       const shown = prev.voice.turn.results ? v.results[prev.voice.turn.results] : undefined;
       let w = v;
-      if (shown && !shown.closed && shown.rows.length > 0 && !prev.voice.turn.moved) {
+      if (read.length && answered) {
+        const mail = read.map((threadId) => ({ threadId, label: sourceLabel(v, threadId) }));
+        w = pushLane(w, { kind: 'sources', mail }, null, now, { divider: false });
+      } else if (shown && !shown.closed && shown.rows.length > 0 && !prev.voice.turn.moved) {
         const mail = shown.rows.slice(0, 3).map((r) => ({ threadId: r.threadId, label: `${r.from.name?.trim() || r.from.email} · ${r.label || r.subject}`, ref: r.ref, resultsId: shown.id }));
         w = pushLane(w, { kind: 'sources', mail }, null, now, { divider: false });
       }
@@ -397,6 +404,16 @@ export function applyLane(prev: AgentViewState, next: AgentViewState, event: UIE
     default:
       return v;
   }
+}
+
+/** "Dana Ortiz · Sep 4" for a mail source chip: its card's header, else a results row, else the email. */
+function sourceLabel(v: VoiceItems, threadId: string): string {
+  const h = v.cards[threadId]?.header;
+  const row = Object.values(v.results).flatMap((r) => r.rows).find((r) => r.threadId === threadId);
+  const who = h ? h.from.name?.trim() || h.from.email : row ? row.from.name?.trim() || row.from.email : 'Email';
+  const at = h?.date ?? (row?.date ? Date.parse(String(row.date)) : NaN);
+  const when = Number.isFinite(at) && at > 0 ? new Date(at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : row?.label ?? '';
+  return when ? `${who} · ${when}` : who;
 }
 
 /** At or below this many words an email's intro is the email read aloud (VOICE-UX §4.2). */
