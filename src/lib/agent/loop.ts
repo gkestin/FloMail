@@ -64,7 +64,7 @@ import { describeThread, spokenFirstName } from './tools/helpers';
 import { findRun, joinRun, replayRun, runInterrupted, runKey, runSink, startRun, supersedeOrphans, type TurnRun } from './turn-runs';
 import { takeWarmThread } from './thread-cache';
 import { getTool, statusLabelFor, toolsForMode } from './tools';
-import { arriveAt, introLineFor } from './tools/focus';
+import { arriveAt, introLineFor, withThreadInQueue } from './tools/focus';
 import { knownPlace, readingStateOf } from './tools/read-aloud';
 import type {
   AgentContext,
@@ -203,9 +203,12 @@ export function mergeFocus(current: SessionFocus, patch: Partial<SessionFocus>, 
     delete effective.queueSource;
     delete effective.handled;
   }
-  const next: SessionFocus = { ...current, ...effective };
+  let next: SessionFocus = { ...current, ...effective };
   if (!Array.isArray(next.queue)) next.queue = current.queue;
   if (options.acceptQueue && next.queueSource === 'voice') next.handled = [];
+  // Voice queue: an email opened by hand that is not in it joins it right after where the user was,
+  // so "next" / "previous" always step through the queue from it (never a relative guess).
+  if (next.threadId && next.queueSource === 'voice') next = withThreadInQueue(next, next.threadId, options.acceptQueue ? -1 : current.index);
   if (next.threadId && next.queue.length) next.index = next.queue.indexOf(next.threadId);
   else if (!next.threadId) next.index = -1;
   return next;
@@ -579,9 +582,12 @@ function followReader(ctx: AgentContext): void {
   const report = ctx.reading;
   if (!report || report.threadId !== ctx.session.focus.threadId) return;
   const cursor = ctx.session.readCursor;
-  if (cursor && cursor.threadId === report.threadId && cursor.hash !== report.hash) return; // another text: the server's plan wins
-  const base = cursor ?? { threadId: report.threadId, which: 'latest' as const, hash: report.hash };
-  ctx.patchSession({ readCursor: { ...base, place: report.place, state: report.state, at: report.at } });
+  const same = cursor && cursor.threadId === report.threadId && cursor.hash === report.hash ? cursor : undefined;
+  // Another text and no selection to rebuild it from: the server's plan wins (the report is ignored).
+  if (cursor && cursor.threadId === report.threadId && !same && !report.which) return;
+  const which = report.which ?? same?.which ?? 'latest';
+  const messageId = report.messageId ?? same?.messageId;
+  ctx.patchSession({ readCursor: { threadId: report.threadId, which, ...(messageId ? { messageId } : {}), hash: report.hash, place: report.place, state: report.state, at: report.at } });
 }
 
 /** The previous turn ended by starting a read (its last message is read_email_aloud's result). */
@@ -841,8 +847,10 @@ function reflexFor(state: TurnState, text: string): ReflexAction | null {
   if (params.mode !== 'voice' || params.voice?.reflex === false) return null;
   const session = ctx.session;
   const { pendingSend, lastAction } = session;
+  const handled = new Set(session.focus.handled || []);
   return matchReflex(text, {
     hasThread: !!session.focus.threadId,
+    queueAhead: session.focus.queueSource === 'voice' && session.focus.queue.some((id) => !handled.has(id)),
     hasDraft: !!session.draft,
     // Pending until a committer claims it — never a clock test (the client may hold the commit while the agent speaks).
     sendPending: sendIsPending(pendingSend),
@@ -876,7 +884,7 @@ async function runReflexTool(state: TurnState, call: HistoryToolCall): Promise<T
   const focusNow = ctx.session.focus.threadId;
   if (!result.intro && !result.endTurn && focusNow && focusNow !== focusBefore) {
     // No model here to introduce the email that came on screen: its intro is written now (fast model, or code).
-    const intro = await introNow(ctx, focusNow, true);
+    const intro = await introNow(ctx, focusNow, call.name === 'go_to_previous_email' ? 'back' : true);
     if (intro) say(state, intro, 'intro', { threadId: focusNow });
   }
   return result;
@@ -959,11 +967,11 @@ async function runEventTurn(state: TurnState, event: VoiceTurnEvent): Promise<vo
   // `open`: the client's list is now the server's voice queue — say so first (queueSource 'voice', nothing handled).
   if (event === 'open' && ctx.mode === 'voice') ctx.emit({ type: 'focus', focus: ctx.session.focus });
   if (event === 'focus_changed' && !threadId) return;
-  // The card of the email on screen comes first (its intro, if any, follows).
+  // The card of the email on screen comes first; its intro follows (VOICE-UX §7.10) — also for an email opened
+  // by hand again: the user chose it, so it is introduced. Only a re-opened session on a covered email just says it is ready.
   const arrival = threadId ? await arriveAt(ctx, threadId) : undefined;
-  if (event === 'focus_changed' && alreadyCovered) return;
   if (!threadId) say(state, await briefLine(ctx.uid, ctx.now.getTime()));
-  else if (alreadyCovered) say(state, READY_LINE);
+  else if (event === 'open' && alreadyCovered) say(state, READY_LINE);
   else say(state, introLineFor(ctx, arrival, false) ?? (await introNow(ctx, threadId, false)) ?? READY_LINE, 'intro', { threadId });
   const lead = await ensureOpened(state);
   appendUserBlocks(seg, [...lead, textBlock(EVENT_NOTES[event])]);
@@ -995,7 +1003,8 @@ function rememberOffer(state: TurnState): void {
 async function runCardActionTurn(state: TurnState): Promise<void> {
   const action = state.params.voice?.cardAction;
   if (!action) return;
-  const call = cardCall(action);
+  // An Undo that names no action while a send is pending cancels the send (VOICE-UX §7.7).
+  const call = action.kind === 'undo' && !action.undoId && state.ctx.session.pendingSend ? { tool: 'undo_send', args: {} } : cardCall(action);
   const note = cardNote(action);
   if ('error' in call) return runReflexTurn(state, note, { kind: 'say', text: call.error });
   return runReflexTurn(state, note, { kind: 'tool', tool: call.tool, args: call.args });

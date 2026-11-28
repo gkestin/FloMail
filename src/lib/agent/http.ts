@@ -49,7 +49,7 @@ export function parseTurnEvent(value: unknown): VoiceTurnEvent | undefined {
 }
 
 const THREAD_ID = /^[A-Za-z0-9_-]{1,64}$/;
-const CARD_KINDS: readonly CardActionKind[] = ['archive', 'snooze', 'star', 'unstar', 'move_to_inbox', 'skip', 'previous', 'read', 'read_draft', 'undo'];
+const CARD_KINDS: readonly CardActionKind[] = ['archive', 'snooze', 'star', 'unstar', 'move_to_inbox', 'skip', 'previous', 'read', 'read_draft', 'undo', 'send', 'discard_draft'];
 
 function threadIdOf(value: unknown): string | undefined {
   return typeof value === 'string' && THREAD_ID.test(value) ? value : undefined;
@@ -69,7 +69,11 @@ export function parseReadingReport(value: unknown): ReadingReport | undefined {
   const state = r.state === 'reading' || r.state === 'paused' || r.state === 'ended' ? r.state : undefined;
   if (!threadId || !hash || message === undefined || block === undefined || sentence === undefined || !state) return undefined;
   const at = typeof r.at === 'number' && Number.isFinite(r.at) && r.at > 0 ? r.at : Date.now();
-  return { threadId, hash, place: { message, block, sentence }, state, at };
+  const report: ReadingReport = { threadId, hash, place: { message, block, sentence }, state, at };
+  if (r.which === 'latest' || r.which === 'all' || r.which === 'message') report.which = r.which;
+  const messageId = shortId(r.messageId);
+  if (messageId) report.messageId = messageId;
+  return report;
 }
 
 /** `voice.cardAction` of a card_action turn; anything malformed is dropped (the route then answers 400). */

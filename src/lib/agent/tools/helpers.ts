@@ -60,11 +60,29 @@ export function spokenFullName(thread: EmailThread | null | undefined): string {
  * what they saw, ctx.pronounThreadId), else the focus.
  */
 export async function requireTargetThread(ctx: AgentContext, args: Record<string, unknown> = {}): Promise<EmailThread | ToolResult> {
-  const id = stringArg(args, 'thread_id') || ctx.pronounThreadId || ctx.session.focus.threadId;
+  const id = currentThreadId(ctx, args);
   if (!id) return fail('No email is open. Ask the user to open one, or use open_thread / search_emails.');
   const thread = id === ctx.session.focus.threadId ? await ctx.getFocusThread() : await ctx.getThread(id).catch(() => null);
   if (!thread) return fail('Could not load that email. It may have been moved or deleted.');
   return thread;
+}
+
+/** The id of "the current email" for a thread-scoped tool: an explicit thread_id, else what the user saw (pronoun), else the focus. */
+export function currentThreadId(ctx: Pick<AgentContext, 'pronounThreadId' | 'session'>, args: Record<string, unknown> = {}): string | undefined {
+  return stringArg(args, 'thread_id') || ctx.pronounThreadId || ctx.session.focus.threadId;
+}
+
+/** "The current email" (see currentThreadId), or null when none is open or it cannot be loaded. */
+export async function currentThread(ctx: AgentContext, args: Record<string, unknown> = {}): Promise<EmailThread | null> {
+  const id = currentThreadId(ctx, args);
+  if (!id) return null;
+  return id === ctx.session.focus.threadId ? ctx.getFocusThread() : ctx.getThread(id).catch(() => null);
+}
+
+/** The thread a draft replies in (for how its recipients are named), when it is loaded or loadable. */
+export async function draftThread(ctx: AgentContext, draft: { threadId?: string }): Promise<EmailThread | null> {
+  if (!draft.threadId) return null;
+  return draft.threadId === ctx.session.focus.threadId ? ctx.getFocusThread() : ctx.getThread(draft.threadId).catch(() => null);
 }
 
 export async function requireFocusThread(ctx: AgentContext): Promise<EmailThread | ToolResult> {

@@ -42,6 +42,11 @@ export function cardCall(action: CardAction): CardCall | { error: string } {
       return { tool: 'read_draft_aloud', args: { read: true } };
     case 'undo':
       return { tool: 'undo_last_action', args: action.undoId ? { undo_id: action.undoId } : {} };
+    case 'send':
+      // A tap on Send is the user's own decision: the turn opens the send gate for it (loop.ts runReflexTurn).
+      return { tool: 'send_email', args: { confirm: 'confirmed' } };
+    case 'discard_draft':
+      return { tool: 'discard_draft', args: {} };
     default:
       return { error: 'That button does nothing here.' };
   }

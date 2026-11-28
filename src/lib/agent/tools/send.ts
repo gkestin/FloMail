@@ -17,7 +17,7 @@ import { replaceSessionFields } from '../session';
 import { sendAck, spokenDuration } from '../speech-policy';
 import { SEND_UNDO_WINDOW_MS, sendIsPending, type AgentContext, type AgentTool, type LastOffer, type PendingSend, type ToolResult } from '../types';
 import { currentDraft, syncGmailDraft, type CurrentDraft } from './draft';
-import { errorText, fail } from './helpers';
+import { draftThread, errorText, fail } from './helpers';
 import { sendQuestionFor, spokenRecipients } from './read-aloud';
 
 function pendingFromDraft(draft: EmailDraft, draftId: string, now: number): PendingSend {
@@ -46,8 +46,7 @@ export function sendOffer(ctx: AgentContext, draft: EmailDraft, heardInMs: numbe
 
 /** The gate is closed: put the question to the user in the app's own words and stop. */
 async function askToSend(ctx: AgentContext, draft: EmailDraft): Promise<ToolResult> {
-  const thread = ctx.session.focus.threadId ? await ctx.getFocusThread() : null;
-  const question = sendQuestionFor(draft, thread);
+  const question = sendQuestionFor(draft, await draftThread(ctx, draft));
   ctx.patchSession({ lastOffer: sendOffer(ctx, draft, GATE_QUESTION_MS) });
   return {
     content: `Not sent: the user has not asked in their own words, in this turn, to send this draft. The app is asking them now ("${question}"). Do not call send_email again until they answer.`,
@@ -100,8 +99,7 @@ export async function armSend(ctx: AgentContext, given?: CurrentDraft): Promise<
   if (ctx.mode !== 'voice') return { content };
   // Voice: the ack (earcon "sent"; Full adds "Sending to Parth.") is the whole confirmation; the model adds nothing.
   if (ctx.say) {
-    const thread = synced.threadId && synced.threadId === ctx.session.focus.threadId ? await ctx.getFocusThread() : null;
-    const line = sendAck(spokenRecipients(synced.to, thread), ctx.attention, ctx.voiceStyle);
+    const line = sendAck(spokenRecipients(synced.to, await draftThread(ctx, synced)), ctx.attention, ctx.voiceStyle);
     ctx.say({ text: line.text, kind: 'ack', ...(synced.threadId ? { ref: { threadId: synced.threadId } } : {}), earcon: line.earcon });
   }
   return { content, endTurn: true };

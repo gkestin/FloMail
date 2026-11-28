@@ -7,7 +7,7 @@ import type { EmailMessage, EmailThread } from '@/types';
 import { messageBodyText } from '../prompt';
 import { stripQuotedAndSignature } from '../text';
 import type { AgentContext, AgentTool, ToolResult } from '../types';
-import { fail, isToolResult, ok, requireFocusThread, stringArg, stringArrayArg } from './helpers';
+import { currentThreadId, fail, isToolResult, ok, requireTargetThread, stringArg, stringArrayArg } from './helpers';
 
 const MAX_READ_CHARS = 6000;
 /** One tool result never carries more than this, however many messages were asked for. */
@@ -31,7 +31,7 @@ function pickMessages(thread: EmailThread, which: string | undefined): EmailMess
 }
 
 async function getEmailContent(ctx: AgentContext, args: Record<string, unknown>): Promise<ToolResult> {
-  const thread = await requireFocusThread(ctx);
+  const thread = await requireTargetThread(ctx, args);
   if (isToolResult(thread)) return thread;
   const picked = pickMessages(thread, stringArg(args, 'message_number'));
   if (!picked.length) return fail('This thread has no messages.');
@@ -48,7 +48,7 @@ async function getEmailContent(ctx: AgentContext, args: Record<string, unknown>)
 async function showSummary(ctx: AgentContext, args: Record<string, unknown>): Promise<ToolResult> {
   const text = stringArg(args, 'summary');
   if (!text?.trim()) return fail('summary text is required.');
-  const threadId = ctx.session.focus.threadId;
+  const threadId = currentThreadId(ctx, args);
   if (!threadId) return fail('No thread is open to summarise.');
   const sourceMessageIds = stringArrayArg(args, 'source_message_ids') || [];
   ctx.emit({ type: 'summary', text: text.trim(), sourceMessageIds, threadId });
