@@ -969,6 +969,7 @@ function gateRefusal(state: TurnState, call: HistoryToolCall): string | null {
       webTainted: !!ctx.session.segment.webTainted,
       offerRun: run ? { name: run.tool, args: run.args } : undefined,
       batchPending: !!ctx.session.pendingBatch,
+      targetIsRef: typeof call.args.thread === 'string' && /^r\d+$/i.test(call.args.thread.trim()),
       knownUrls: knownUrls(ctx.session),
     },
   );

@@ -14,7 +14,7 @@ import { recallSessionTool } from './recall';
 import { browseUrlTool, searchEmailsTool, webSearchTool } from './search';
 import { sendEmailTool, undoSendTool } from './send';
 import { snoozeEmailTool, unsnoozeEmailTool } from './snooze';
-import { V2_TOOLS, type ToolsetId } from './v2';
+import { invalidActionTool, invalidRefTool, V2_TOOLS, type ToolsetId } from './v2';
 import { archiveRowsTool, catchUpTool, closeResultsTool, goBackTool, openRefTool, resultsMoreTool, searchMailRunTool } from './results';
 import { archiveThreadsTool, unsubscribeEmailTool } from './unsubscribe';
 import { followUpEmailTool, labelEmailTool, listVipsTool, setVipTool, unlabelEmailTool } from './filing';
@@ -67,7 +67,7 @@ function dedupeByName(...lists: AgentTool[][]): AgentTool[] {
 }
 
 /** Code-only tools of the tools layer (reflexes, card actions, offers, v2 routes); never offered as themselves. */
-const INTERNAL_TOOLS: AgentTool[] = [archiveRowsTool, searchMailRunTool, catchUpTool, openRefTool, goBackTool, resultsMoreTool, closeResultsTool, unsubscribeEmailTool, archiveThreadsTool, labelEmailTool, unlabelEmailTool, markReadTool, markUnreadTool, followUpEmailTool, setVipTool, listVipsTool, webRunTool, openPageTool, readPageTool];
+const INTERNAL_TOOLS: AgentTool[] = [invalidRefTool, invalidActionTool, archiveRowsTool, searchMailRunTool, catchUpTool, openRefTool, goBackTool, resultsMoreTool, closeResultsTool, unsubscribeEmailTool, archiveThreadsTool, labelEmailTool, unlabelEmailTool, markReadTool, markUnreadTool, followUpEmailTool, setVipTool, listVipsTool, webRunTool, openPageTool, readPageTool];
 
 /** The v1 set, exactly as before the consolidation (the bake-off baseline). */
 export const ALL_TOOLS: AgentTool[] = dedupeByName(BRAIN_TOOLS, INTELLIGENCE_TOOLS);

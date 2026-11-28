@@ -2,7 +2,7 @@
   "$schema": "FloMail voice contract fixture v2 — tools layer (docs/VOICE-TOOLS.md §14). match \"partial\": types and order exact; given fields must match; others unchecked.",
   "name": "tools-unresolvable-ref",
   "milestone": "S9",
-  "match": "partial",
+  "match": "exact",
   "description": "Two results on the card; \"Unsubscribe from the third one.\" → the model calls unsubscribe {thread: \"r3\"}. A ref that names no row FAILS (\"There's no r3 in these results\") — it never falls back to the email on screen (the one the user left, which has a one-click list): no pending_action, nothing archived, nothing posted; the model asks which one. (The T5 gate also treats every ref target as another email — strict.)",
   "volatile": [
     "undoUntil",
@@ -45,10 +45,6 @@
           "INBOX"
         ],
         "date": "2026-11-24T14:00:00.000Z",
-        "headers": {
-          "List-Unsubscribe": "<https://lists.example.edu/u?m=1>",
-          "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"
-        },
         "body": "Hi all,\n\nThe Thursday section moves to SC 304 starting next week. Writeups for the final lab are due on December 12th.\n\nThanks,\nMaya"
       },
       {
@@ -82,12 +78,10 @@
       }
     ],
     "http": {
-      "POST https://parth.example/u": 200,
-      "POST https://lists.example.edu/u?m=1": 200
+      "POST https://parth.example/u": 200
     },
     "dns": {
-      "parth.example": "93.184.216.41",
-      "lists.example.edu": "93.184.216.42"
+      "parth.example": "93.184.216.41"
     },
     "intros": {
       "fx-parth": "From Parth: he wants to talk about his final project on Thursday."
@@ -118,25 +112,57 @@
         {
           "type": "focus",
           "focus": {
+            "folder": "inbox",
             "threadId": "fx-parth",
-            "queueSource": "voice"
+            "queue": [
+              "fx-parth"
+            ],
+            "index": 0,
+            "queueSource": "voice",
+            "handled": []
           }
         },
         {
           "type": "item",
           "header": {
-            "threadId": "fx-parth"
+            "threadId": "fx-parth",
+            "from": {
+              "name": "Parth Nikumbh",
+              "email": "parth@example.edu"
+            },
+            "subject": "Thanks for the class",
+            "date": 1795730400000,
+            "snippet": "Hi Greg,\n\nThanks for a great class today. Could we talk abou",
+            "messageCount": 1,
+            "unread": true,
+            "starred": false,
+            "hasAttachments": false,
+            "latestMessageId": "fx-parth-m1",
+            "inInbox": true,
+            "wordCount": 22,
+            "hasUnsubscribe": true,
+            "hasDraft": false,
+            "imageCount": 0,
+            "position": {
+              "index": 1,
+              "total": 1
+            }
           }
         },
         {
           "type": "speak",
+          "text": "From Parth Nikumbh — Hi Greg, Thanks for a great class today. Could we talk about my final project during office hours on Thursday? Best, Parth",
           "kind": "intro",
           "ref": {
             "threadId": "fx-parth"
           }
         },
         {
-          "type": "turn_metrics"
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
         },
         {
           "type": "turn_done"
@@ -174,8 +200,11 @@
         {
           "type": "tool_started",
           "name": "search_mail",
+          "label": "Searching mail…",
+          "threadId": "fx-parth",
+          "callId": "toolu_fx_bad_ref_search",
           "readOnly": true,
-          "callId": "toolu_fx_bad_ref_search"
+          "spokenLabel": "One sec — searching your mail."
         },
         {
           "type": "tool_status",
@@ -185,40 +214,112 @@
         {
           "type": "results",
           "results": {
+            "id": "res-zhb8b5",
             "kind": "search",
-            "total": 2,
-            "mode": "card",
+            "filterLine": "Maya Chen · “lab” · all mail · 2",
+            "query": {
+              "person": "Maya",
+              "about": "the lab",
+              "intent": "find"
+            },
             "rows": [
               {
                 "ref": "r1",
-                "threadId": "fx-maya-lab"
+                "threadId": "fx-maya-lab",
+                "messageId": "fx-maya-lab-m1",
+                "from": {
+                  "name": "Maya Chen",
+                  "email": "maya@example.edu"
+                },
+                "date": 1795528800000,
+                "subject": "December lab schedule + room change",
+                "label": "December lab schedule room change",
+                "snippet": "Hi all, The Thursday section moves to SC 304 starting next",
+                "messageCount": 1,
+                "unread": false,
+                "hasAttachments": false,
+                "badges": [
+                  "inbox"
+                ]
               },
               {
                 "ref": "r2",
-                "threadId": "fx-maya-rubric"
+                "threadId": "fx-maya-rubric",
+                "messageId": "fx-maya-rubric-m1",
+                "from": {
+                  "name": "Maya Chen",
+                  "email": "maya@example.edu"
+                },
+                "date": 1793718000000,
+                "subject": "Re: Lab report rubric",
+                "label": "Lab report rubric",
+                "snippet": "Here is the rubric for the lab reports. Ten points for the a",
+                "messageCount": 1,
+                "unread": false,
+                "hasAttachments": false,
+                "badges": [
+                  "archived"
+                ]
               }
-            ]
+            ],
+            "total": 2,
+            "hasMore": false,
+            "confident": false,
+            "mode": "card",
+            "at": 1795793880000
           }
         },
         {
           "type": "focus",
           "focus": {
+            "folder": "inbox",
             "subject": "results",
-            "queueSource": "results"
+            "resultsId": "res-zhb8b5",
+            "queue": [
+              "fx-maya-lab",
+              "fx-maya-rubric"
+            ],
+            "index": -1,
+            "queueSource": "results",
+            "handled": [],
+            "stack": [
+              {
+                "folder": "inbox",
+                "threadId": "fx-parth",
+                "queue": [
+                  "fx-parth"
+                ],
+                "index": 0,
+                "queueSource": "voice",
+                "handled": []
+              }
+            ]
           }
         },
         {
           "type": "tool_finished",
           "name": "search_mail",
-          "ok": true
+          "label": "Searching all mail for Maya · lab…",
+          "ok": true,
+          "summary": "volatile",
+          "threadId": "fx-parth",
+          "callId": "toolu_fx_bad_ref_search",
+          "trace": "Searched all mail: from Maya Chen, about “lab” → 2 results"
         },
         {
           "type": "speak",
+          "text": "Two from Maya about the lab.",
           "kind": "canned",
-          "text": "Two from Maya about the lab."
+          "ref": {
+            "resultsId": "res-zhb8b5"
+          }
         },
         {
-          "type": "turn_metrics"
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
         },
         {
           "type": "turn_done"
@@ -257,27 +358,38 @@
         {
           "type": "tool_started",
           "name": "unsubscribe",
+          "label": "Unsubscribing…",
+          "threadId": "fx-parth",
           "callId": "toolu_fx_bad_ref_unsub"
         },
         {
           "type": "tool_finished",
           "name": "unsubscribe",
+          "label": "Unsubscribing…",
           "ok": false,
-          "what": "find a third result",
-          "callId": "toolu_fx_bad_ref_unsub"
+          "summary": "volatile",
+          "threadId": "fx-parth",
+          "callId": "toolu_fx_bad_ref_unsub",
+          "what": "find a third result"
         },
         {
           "type": "assistant_text",
           "text": "There are only two — which one?",
-          "final": false
+          "final": false,
+          "threadId": null
         },
         {
           "type": "assistant_text",
           "text": "There are only two — which one?",
-          "final": true
+          "final": true,
+          "threadId": null
         },
         {
-          "type": "turn_metrics"
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
         },
         {
           "type": "turn_done"

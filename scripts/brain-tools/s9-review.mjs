@@ -6,13 +6,26 @@ export async function run(h) {
   const { test, testAsync, assert, jiti, root, turn, doc, store, gmail, addThread, focusOn, toolsFixtures, replyDraft } = h;
   const people = await jiti.import(path.join(root, 'src/lib/agent/people.ts'));
   const sendCommit = await jiti.import(path.join(root, 'src/lib/agent/send-commit.ts'));
-  const runFixture = makeRunner({ ...h, forgetPeople: people.forgetPeople });
+  const tools = await jiti.import(path.join(root, 'src/lib/agent/tools/index.ts'));
+  const gate = await jiti.import(path.join(root, 'src/lib/agent/gate.ts'));
+  const guarded = await jiti.import(path.join(root, 'src/lib/server/guarded-fetch.ts'));
+  const dnsOf = (table) => async (host) => (table[host] ? [{ address: table[host], family: table[host].includes(':') ? 6 : 4 }] : Promise.reject(new Error('ENOTFOUND')));
+  const runFixture = makeRunner({
+    ...h,
+    forgetPeople: people.forgetPeople,
+    extra: {
+      before: (f) => {
+        guarded.setHostResolver(dnsOf(f.setup.dns || {}));
+        gmail.http = new Map(Object.entries(f.setup.http || {}));
+        gmail.posts = [];
+      },
+    },
+  });
+  const fixture = (name) => toolsFixtures.find((x) => x.milestone === 'S9' && x.name === name);
   const until = async (cond, what) => {
     for (let i = 0; i < 200 && !cond(); i++) await new Promise((r) => setTimeout(r, 5));
     assert.ok(cond(), what);
   };
-  void runFixture;
-  void toolsFixtures;
 
   // ── B1: the reminder on a pending send never writes over a committer's claim ──
   await testAsync('S9 · B1: a reminder said while the send is being committed keeps the claim (undo says "too late", not "stopped") and goes on the thread directly', async () => {
@@ -82,5 +95,29 @@ export async function run(h) {
       assert.equal(doc(sid).pendingSend, undefined, first);
       assert.ok(store.get(`users/u1/followUps/${id}`)?.label?.startsWith('Reminder '), `${first}: the reminder was written once`);
     }
+  });
+
+  // ── B2: a ref that names no row fails; a ref target is never "the email on screen" for the gate ──
+  test('S9 · B2: an unresolvable result ref routes to a failure (never the email on screen); a resolvable one to its thread; the gate is strict for any ref target', () => {
+    const session = { results: { id: 'res-x', refs: [{ ref: 'r1', threadId: 'ta' }, { ref: 'r2', threadId: 'tb' }] } };
+    assert.deepEqual(tools.resolveCall('unsubscribe', { thread: 'r3' }, session).name, 'invalid_ref');
+    assert.deepEqual(tools.resolveCall('mail_act', { action: 'archive', thread: 'R9' }, session).args, { ref: 'r9', label: 'Working…' });
+    assert.deepEqual(tools.resolveCall('mail_act', { action: 'archive', thread: 'r2' }, session), { tool: tools.getTool('archive_email'), name: 'archive_email', args: { thread_id: 'tb' } });
+    assert.equal(tools.resolveCall('unsubscribe', { thread: 'r1' }, {}).name, 'invalid_ref', 'no results at all');
+    assert.deepEqual(tools.resolveCall('unsubscribe', { thread: 'r3' }).args, { thread_ref: 'r3' }, 'name lookups without a session keep the real tool');
+    assert.equal(tools.resolveCall('mail_act', { action: 'explode' }, session).name, 'invalid_action');
+    const call = { name: 'archive_email', args: { thread_id: 'ta' } };
+    assert.equal(gate.gateCall(call, { userText: 'That one too.', displayedThreadId: 'ta' }), null, 'lenient on the email on screen');
+    assert.match(gate.gateCall(call, { userText: 'That one too.', displayedThreadId: 'ta', targetIsRef: true }), /not the email on screen/, 'a ref target is another email');
+    assert.equal(gate.gateCall(call, { userText: 'Archive the first one.', displayedThreadId: 'ta', targetIsRef: true }), null, 'the user named it');
+  });
+
+  await testAsync('S9 · B2: contract fixture "tools-unresolvable-ref" — "unsubscribe from the third one" with two results does nothing (no pending item, nothing archived, nothing posted)', async () => {
+    const f = fixture('tools-unresolvable-ref');
+    await runFixture(f, { file: f.file });
+    assert.deepEqual(gmail.posts, []);
+    assert.ok(gmail.threads.get('fx-parth').messages.at(-1).labelIds.includes('INBOX'), 'the email on screen was not archived');
+    const session = store.get('users/ufx/agentSessions/voice:fx-bad-ref');
+    assert.ok(!session.pendingUnsubscribe && !Object.keys(session.pendingUnsubscribes || {}).length);
   });
 }

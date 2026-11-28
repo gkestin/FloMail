@@ -5,7 +5,8 @@
  * changes mail is held to the user's own words of this turn when it is risky:
  *
  *   strict  — the user's words this turn must name the action — for actions on
- *             emails other than the one on screen, batch confirms, unsubscribe,
+ *             emails other than the one on screen (any target named by a result
+ *             ref counts as another email), batch confirms, unsubscribe,
  *             forwards (send has its own gate, tools/send.ts), opening a URL, and
  *             EVERYTHING once a web page or web results entered the conversation
  *             (the segment's `webTainted` flag, until the segment rolls over);
@@ -90,6 +91,8 @@ export interface GateInput {
   offerRun?: InternalCall;
   /** A batch preview is waiting for the user's yes. */
   batchPending?: boolean;
+  /** The model named its target by a result ref ("r2"): never "the email on screen" for the lenient rule (B2). */
+  targetIsRef?: boolean;
   /** URLs the user may open: said verbatim this turn, or a web result of this session. */
   knownUrls?: readonly string[];
 }
@@ -132,7 +135,7 @@ export function gateCall(call: InternalCall, input: GateInput): string | null {
   if (input.offerRun && input.offerRun.name === call.name && isAffirmative(input.userText)) return null;
   if (kind === 'batch' && input.batchPending && isAffirmative(input.userText)) return null;
   const target = typeof call.args.thread_id === 'string' ? call.args.thread_id : undefined;
-  const otherEmail = !!target && target !== input.displayedThreadId;
+  const otherEmail = !!input.targetIsRef || (!!target && target !== input.displayedThreadId);
   const strict = ALWAYS_STRICT.has(kind) || otherEmail || !!input.webTainted || Array.isArray(call.args.thread_ids);
   if (!strict || NAMES[kind].test(words)) return null;
   const why = input.webTainted ? 'web content is in this conversation, so' : otherEmail ? 'it is not the email on screen, so' : '';
