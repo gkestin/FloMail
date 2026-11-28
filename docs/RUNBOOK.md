@@ -74,6 +74,16 @@ Design and measurements: `docs/VOICE-V3.md`. Server reference: `docs/runbook/bra
 - **Deploy the Firestore rules** (`firestore.rules`): two new server-written, owner-readable places — `agentSessions/{id}/log` and `threadIntros`.
 - Cloud Run keeps **`--min-instances 1 --cpu-boost`** (~$7/month idle): a cold start is still the single largest latency hit. `cloudbuild.yaml` also sets **`--session-affinity`**: turns of one voice session are ordered by a lock inside the server process, so a user's requests should land on the same instance (if they do not, the session's `rev` counter still keeps both turns).
 
+### 7a. Focus screen and tools (Nov 28 build)
+
+Design: `docs/VOICE-UX.md` (the focus screen) and `docs/VOICE-TOOLS.md` (search, web, tools). Nothing new to configure; what the bring-up does differently:
+
+- **Tool-set gate:** before deploying the app, `./scripts/v2-bringup.sh` runs the bake-off (old vs consolidated tool set on 187 recorded phrasings; prints its cost estimate first, ≈ $0.80, ≈ 2 min) and deploys voice with the new set only if it scores at least as well with zero wrong mail actions; otherwise it deploys the old set and says why. Re-run without it: `--skip-bakeoff`. Force the old set any time: `FLOMAIL_TOOLSET_VOICE=v1 ./deploy.sh`. Text chat stays on the old set. Details: `scripts/voice/README.md`.
+- **Firestore indexes:** new collection-group indexes (pending unsubscribes, follow-up reminders) are deployed before the app; the script waits until they are READY. The existing every-minute cron also commits pending unsubscribes and checks follow-up reminders — no new Scheduler job.
+- **Web search** uses Tavily `fast` (the key you have). Optional: put `EXA_API_KEY` in `.env.local` and it is used first (faster and more accurate in Nov 2026 benchmarks).
+- **To try:** "find the email from Maya about the lab" → "open the second one" → "back"; "what's new since this morning?"; "will it rain tomorrow?" → "open the first one"; "file this under …"; "remind me if he doesn't reply by Thursday"; "unsubscribe" (10 s to undo); while an email is being read, "who's Dana?" (it answers beside the text and resumes).
+- **To check soon:** Google's reported rule that from 2027-02-01 AI agents must reach Gmail through Workspace MCP servers or the Workspace CLI (Workspace AI Tools Addendum, modified 2026-11-24 — not yet confirmed by us). Mail access for the agent goes through one `MailBackend` seam, so a switch is local.
+
 ## 8. Inbox intelligence (optional pieces)
 
 - The **Brief** card (needs you / FYI / noise, waiting-on) appears at the top of the inbox automatically; "Start triage" walks the priority queue.
