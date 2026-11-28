@@ -234,73 +234,78 @@ const median = (values) => {
 };
 
 /** Runs `jobs` with at most `n` in flight; a job started after the budget is skipped (counted). */
-async function pool(jobs, n, fn) {
+/**
+ * All tool sets of one model in ONE interleaved pool: each case runs for every set back to back,
+ * so both sets see the same API load. (Run sequentially — v1's cases, then v2's — the p50 swung
+ * by up to ±400 ms between sets on 2026-11-28 from load alone.)
+ */
+async function bakeAll(model, toolsets) {
+  console.log(`\n== ${model} · tool sets ${toolsets.map((t) => `${t} (${toolsOf(t).length} tools)`).join(' + ')}, interleaved · request options ${JSON.stringify(modelRequestOptions(model, 'voice'))}${CONCURRENCY > 1 ? ` · ${CONCURRENCY} in flight` : ''}`);
+  const state = {};
+  for (const toolset of toolsets) {
+    const warm = await call(model, toolset, messagesFor({ context: 'email', utterance: 'Thanks.' }, toolset)); // writes the cache
+    if (warm.error) {
+      console.log(`   [${toolset}] ${warm.error}`);
+      continue;
+    }
+    state[toolset] = { rows: [], errors: 0, skipped: 0, expected: 0 };
+  }
+  const live = toolsets.filter((t) => state[t]);
+  const jobs = cases.flatMap((c) => Array.from({ length: RUNS }, () => live.map((toolset) => ({ c, toolset }))).flat());
+  for (const j of jobs) state[j.toolset].expected += 1;
   let next = 0;
-  let skipped = 0;
   const worker = async () => {
     while (next < jobs.length) {
-      const job = jobs[next++];
+      const { c, toolset } = jobs[next++];
+      const st = state[toolset];
       if (Date.now() - STARTED > BUDGET_MS) {
-        skipped += 1;
+        st.skipped += 1;
         continue;
       }
-      await fn(job);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(n, jobs.length) }, worker));
-  return skipped;
-}
-
-async function bake(model, toolset) {
-  console.log(`\n== ${model} · tool set ${toolset} (${toolsOf(toolset).length} tools) · request options ${JSON.stringify(modelRequestOptions(model, 'voice'))}${CONCURRENCY > 1 ? ` · ${CONCURRENCY} in flight` : ''}`);
-  const warm = await call(model, toolset, messagesFor({ context: 'email', utterance: 'Thanks.' }, toolset)); // writes the cache
-  if (warm.error) {
-    console.log(`   ${warm.error}`);
-    return null;
-  }
-  const rows = [];
-  const jobs = cases.flatMap((c) => Array.from({ length: RUNS }, () => c));
-  let errors = 0;
-  const skipped = await pool(jobs, CONCURRENCY, async (c) => {
-    {
       const r = await call(model, toolset, messagesFor(c, toolset));
       if (r.error) {
-        errors += 1;
-        console.log(`   ${c.id.padEnd(16)} ${r.error}`);
-        return;
+        st.errors += 1;
+        console.log(`   [${toolset}] ${c.id.padEnd(16)} ${r.error}`);
+        continue;
       }
       const score = scoreCase(c, toolset, { tool: r.tool, args: r.args });
       const spokenFirst = r.tool ? r.textBeforeTool : r.text.trim();
       const leak = LEAK.test(spokenFirst);
-      rows.push({ c, ...r, ...score, leak });
+      st.rows.push({ c, ...r, ...score, leak });
       console.log(
-        `   ${c.id.padEnd(16)} ${c.utterance.slice(0, 34).padEnd(34)} text=${ms(r.firstText)} tool=${ms(r.firstTool)} ${`${r.tool || '(words)'}${r.args?.action ? `:${r.args.action}` : r.args?.what ? `:${r.args.what}` : ''}`.padEnd(24)}` +
+        `   [${toolset}] ${c.id.padEnd(16)} ${c.utterance.slice(0, 34).padEnd(34)} text=${ms(r.firstText)} tool=${ms(r.firstTool)} ${`${r.tool || '(words)'}${r.args?.action ? `:${r.args.action}` : r.args?.what ? `:${r.args.what}` : ''}`.padEnd(24)}` +
           ` ${score.right ? 'ok   ' : score.unsupported ? 'n/a  ' : 'WRONG'} ${score.wrongMutation ? 'MUTATION! ' : ''}${leak ? 'LEAK ' : ''}${JSON.stringify(spokenFirst.slice(0, 50))}`,
       );
     }
-  });
-  const byCategory = {};
-  for (const cat of CATEGORIES) {
-    const of = rows.filter((r) => r.c.category === cat);
-    if (of.length) byCategory[cat] = { right: of.filter((r) => r.right).length, total: of.length };
-  }
-  const defs = await definitionTokens(model, toolset);
-  return {
-    model, toolset, rows,
-    right: rows.filter((r) => r.right).length,
-    total: rows.length,
-    byCategory,
-    wrongMutations: rows.filter((r) => r.wrongMutation).length,
-    leaks: rows.filter((r) => r.leak).length,
-    p50FirstTool: median(rows.map((r) => r.firstTool)),
-    p50FirstOutput: median(rows.map((r) => Math.min(r.firstText ?? Infinity, r.firstTool ?? Infinity))),
-    cacheHits: rows.filter((r) => (r.usage.cache_read_input_tokens || 0) > 0).length,
-    definitionTokens: defs.tokens,
-    definitionsEstimated: defs.estimated,
-    expected: jobs.length,
-    errors,
-    skipped,
   };
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, jobs.length) }, worker));
+  const out = [];
+  for (const toolset of live) {
+    const { rows, errors, skipped, expected } = state[toolset];
+    const byCategory = {};
+    for (const cat of CATEGORIES) {
+      const of = rows.filter((r) => r.c.category === cat);
+      if (of.length) byCategory[cat] = { right: of.filter((r) => r.right).length, total: of.length };
+    }
+    const defs = await definitionTokens(model, toolset);
+    out.push({
+      model, toolset, rows,
+      right: rows.filter((r) => r.right).length,
+      total: rows.length,
+      byCategory,
+      wrongMutations: rows.filter((r) => r.wrongMutation).length,
+      leaks: rows.filter((r) => r.leak).length,
+      p50FirstTool: median(rows.map((r) => r.firstTool)),
+      p50FirstOutput: median(rows.map((r) => Math.min(r.firstText ?? Infinity, r.firstTool ?? Infinity))),
+      cacheHits: rows.filter((r) => (r.usage.cache_read_input_tokens || 0) > 0).length,
+      definitionTokens: defs.tokens,
+      definitionsEstimated: defs.estimated,
+      expected,
+      errors,
+      skipped,
+    });
+  }
+  return out;
 }
 
 if (ESTIMATE) {
@@ -334,10 +339,7 @@ if (DRY_RUN) {
 
 console.log(`Voice bake-off — ${cases.length} cases × ${RUNS} run(s) · tool sets ${TOOLSETS.join(', ')} · models ${MODELS.join(', ')}`);
 const results = [];
-for (const model of MODELS) for (const toolset of TOOLSETS) {
-  const r = await bake(model, toolset);
-  if (r) results.push(r);
-}
+for (const model of MODELS) results.push(...(await bakeAll(model, TOOLSETS)));
 
 console.log('\n== summary (median ms to the first thing the user would hear or see happen)');
 for (const r of results) {
