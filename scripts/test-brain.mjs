@@ -2435,6 +2435,10 @@ await testAsync('echo + stop · the agent\'s own words followed by "Stop." cance
   delete doc(sid).pendingSend;
 });
 
+// ---- the tools layer (docs/VOICE-TOOLS.md): one module per server milestone ----
+const toolsLayer = await import('./brain-tools/index.mjs');
+await toolsLayer.run({ test, testAsync, assert, jiti, root, stubs, me, turn, doc, getSession, store, gmail, addThread, focusOn, replyDraft, scripted, runTurn, CollectSink, http, parseVoiceExtras, parseTurnEvent, buildStableSystem, toolsFixtures, fixtureRaw, b64url, json });
+
 console.warn = warn;
 console.log = log;
 globalThis.fetch = realFetch;

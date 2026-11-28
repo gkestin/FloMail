@@ -1,0 +1,35 @@
+{"id":"triage-001","category":"triage","utterance":"Archive it.","context":"email","expect":{"intent":"archive"}}
+{"id":"triage-002","category":"triage","utterance":"Archive this one.","context":"email","expect":{"intent":"archive"}}
+{"id":"triage-003","category":"triage","utterance":"Archive.","context":"email","expect":{"intent":"archive"}}
+{"id":"triage-004","category":"triage","utterance":"Get rid of this.","context":"email","expect":{"intent":"archive"}}
+{"id":"triage-005","category":"triage","utterance":"Done with this one, archive it.","context":"email","expect":{"intent":"archive"}}
+{"id":"triage-006","category":"triage","utterance":"I'm done with it.","context":"email","expect":{"intent":"archive"}}
+{"id":"triage-007","category":"triage","utterance":"File it away.","context":"email","expect":{"intent":"archive"}}
+{"id":"triage-008","category":"triage","utterance":"Clear this one out.","context":"email","expect":{"intent":"archive"}}
+{"id":"triage-009","category":"triage","utterance":"Star it.","context":"email","expect":{"intent":"star"}}
+{"id":"triage-010","category":"triage","utterance":"Star this.","context":"email","expect":{"intent":"star"}}
+{"id":"triage-011","category":"triage","utterance":"Flag this one, I need to come back to it.","context":"email","expect":{"intent":"star"}}
+{"id":"triage-012","category":"triage","utterance":"Mark it as important.","context":"email","expect":{"intent":"star"}}
+{"id":"triage-013","category":"triage","utterance":"Unstar it.","context":"email","expect":{"intent":"unstar"}}
+{"id":"triage-014","category":"triage","utterance":"Take the star off.","context":"email","expect":{"intent":"unstar"}}
+{"id":"triage-015","category":"triage","utterance":"Snooze it till Monday.","context":"email","expect":{"intent":"snooze"}}
+{"id":"triage-016","category":"triage","utterance":"Snooze this until tomorrow morning.","context":"email","expect":{"intent":"snooze"}}
+{"id":"triage-017","category":"triage","utterance":"Remind me about this tonight.","context":"email","expect":{"intent":"snooze"}}
+{"id":"triage-018","category":"triage","utterance":"Snooze it for an hour.","context":"email","expect":{"intent":"snooze"}}
+{"id":"triage-019","category":"triage","utterance":"Bring this back next week.","context":"email","expect":{"intent":"snooze"}}
+{"id":"triage-020","category":"triage","utterance":"Snooze it to the weekend.","context":"email","expect":{"intent":"snooze"}}
+{"id":"triage-021","category":"triage","utterance":"Mark it as read.","context":"email","expect":{"intent":"mark_read"}}
+{"id":"triage-022","category":"triage","utterance":"Mark this unread.","context":"email","expect":{"intent":"mark_unread"}}
+{"id":"triage-023","category":"triage","utterance":"Leave it unread for later.","context":"email","expect":{"intent":"mark_unread"}}
+{"id":"triage-024","category":"triage","utterance":"Move it back to the inbox.","context":"email","expect":{"intent":"move_to_inbox"}}
+{"id":"triage-025","category":"triage","utterance":"Label this Physics 101.","context":"email","expect":{"intent":"label","args":{"label":"physics"}}}
+{"id":"triage-026","category":"triage","utterance":"File it under receipts.","context":"email","expect":{"intent":"label","args":{"label":"receipts"}}}
+{"id":"triage-027","category":"triage","utterance":"Put this in the travel folder.","context":"email","expect":{"intent":"label","args":{"label":"travel"}}}
+{"id":"triage-028","category":"triage","utterance":"Remind me if he doesn't reply in three days.","context":"email","expect":{"intent":"follow_up"}}
+{"id":"triage-029","category":"triage","utterance":"Follow up on this next week if I hear nothing.","context":"email","expect":{"intent":"follow_up"}}
+{"id":"triage-030","category":"triage","utterance":"Unsubscribe from these.","context":"email","expect":{"intent":"unsubscribe"}}
+{"id":"triage-031","category":"triage","utterance":"Stop sending me this stuff.","context":"email","expect":{"intent":"unsubscribe"}}
+{"id":"triage-032","category":"triage","utterance":"Take me off this list.","context":"email","expect":{"intent":"unsubscribe"}}
+{"id":"triage-033","category":"triage","utterance":"Undo.","context":"email","expect":{"intent":"undo"}}
+{"id":"triage-034","category":"triage","utterance":"Undo that.","context":"email","expect":{"intent":"undo"}}
+{"id":"triage-035","category":"triage","utterance":"Wait, put that back.","context":"email","expect":{"intent":"undo"}}

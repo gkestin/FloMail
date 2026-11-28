@@ -1,0 +1,12 @@
+{"id":"noisy-001","category":"noisy","utterance":"Our kind of it.","context":"email","expect":{"intent":"archive","alsoOk":["none"],"note":"\"archive it\" misheard"}}
+{"id":"noisy-002","category":"noisy","utterance":"Archive at.","context":"email","expect":{"intent":"archive"}}
+{"id":"noisy-003","category":"noisy","utterance":"Arc hive it please.","context":"email","expect":{"intent":"archive"}}
+{"id":"noisy-004","category":"noisy","utterance":"Next one uh please.","context":"email","expect":{"intent":"next"}}
+{"id":"noisy-005","category":"noisy","utterance":"Snooze it until uh Monday morning I guess.","context":"email","expect":{"intent":"snooze"}}
+{"id":"noisy-006","category":"noisy","utterance":"Find the email from Maia about the lab.","context":"email","expect":{"intent":"search","v2Args":{"person":"mai"},"note":"Maia = Maya (misheard)"}}
+{"id":"noisy-007","category":"noisy","utterance":"Find emails from Myra Chen.","context":"email","expect":{"intent":"search","note":"Myra = Maya"}}
+{"id":"noisy-008","category":"noisy","utterance":"Reed it to me.","context":"email","expect":{"intent":"read_email"}}
+{"id":"noisy-009","category":"noisy","utterance":"Star it star it.","context":"email","expect":{"intent":"star"}}
+{"id":"noisy-010","category":"noisy","utterance":"Sended.","context":"draft","expect":{"intent":"send","alsoOk":["none"]}}
+{"id":"noisy-011","category":"noisy","utterance":"Uh, what, never mind.","context":"email","expect":{"intent":"none"}}
+{"id":"noisy-012","category":"noisy","utterance":"Okay okay okay.","context":"email","expect":{"intent":"none"}}

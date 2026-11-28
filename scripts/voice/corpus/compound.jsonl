@@ -1,0 +1,8 @@
+{"id":"compound-001","category":"compound","utterance":"Archive it and go to the next one.","context":"email","expect":{"intent":"archive"}}
+{"id":"compound-002","category":"compound","utterance":"Star this and snooze it till tomorrow.","context":"email","expect":{"intent":"star"}}
+{"id":"compound-003","category":"compound","utterance":"Reply saying thanks and archive it.","context":"email","expect":{"intent":"draft_reply"}}
+{"id":"compound-004","category":"compound","utterance":"Reply that I am in and send it.","context":"email","expect":{"intent":"draft_reply"}}
+{"id":"compound-005","category":"compound","utterance":"Label it Physics 101 and archive it.","context":"email","expect":{"intent":"label"}}
+{"id":"compound-006","category":"compound","utterance":"Snooze this to Monday and read me the next one.","context":"email","expect":{"intent":"snooze"}}
+{"id":"compound-007","category":"compound","utterance":"Find the registrar email and read it.","context":"inbox","expect":{"intent":"search"}}
+{"id":"compound-008","category":"compound","utterance":"Unsubscribe and archive the rest of them.","context":"email","expect":{"intent":"unsubscribe"}}

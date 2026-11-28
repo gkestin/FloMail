@@ -1,0 +1,10 @@
+{"id":"ambiguous-001","category":"ambiguous","utterance":"What's this about?","context":"email","expect":{"intent":"none","alsoOk":["get_email"]}}
+{"id":"ambiguous-002","category":"ambiguous","utterance":"Is there anything I need to do about this?","context":"email","expect":{"intent":"none","alsoOk":["get_email"]}}
+{"id":"ambiguous-003","category":"ambiguous","utterance":"How long is it?","context":"email","expect":{"intent":"none","alsoOk":[]}}
+{"id":"ambiguous-004","category":"ambiguous","utterance":"When did this come in?","context":"email","expect":{"intent":"none","alsoOk":[]}}
+{"id":"ambiguous-005","category":"ambiguous","utterance":"Thanks.","context":"email","expect":{"intent":"none","alsoOk":[]}}
+{"id":"ambiguous-006","category":"ambiguous","utterance":"Hmm, let me think.","context":"email","expect":{"intent":"none","alsoOk":[]}}
+{"id":"ambiguous-007","category":"ambiguous","utterance":"Who else is on this?","context":"email","expect":{"intent":"none","alsoOk":["get_email"]}}
+{"id":"ambiguous-008","category":"ambiguous","utterance":"Is this spam?","context":"email","expect":{"intent":"none","alsoOk":[]}}
+{"id":"ambiguous-009","category":"ambiguous","utterance":"What time is it?","context":"email","expect":{"intent":"none","alsoOk":[]}}
+{"id":"ambiguous-010","category":"ambiguous","utterance":"Is it urgent?","context":"email","expect":{"intent":"none","alsoOk":["get_email"]}}

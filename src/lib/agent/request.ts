@@ -25,6 +25,7 @@ export interface ToolSpec {
   name: string;
   description: string;
   input_schema: Tool['input_schema'];
+  strict?: boolean;
 }
 
 /** Blocks the API requires us to hand back untouched inside one tool loop (thinking); never stored. */
@@ -79,6 +80,7 @@ export function buildTools(tools: ToolSpec[]): Tool[] {
     name: t.name,
     description: t.description,
     input_schema: t.input_schema,
+    ...(t.strict ? { strict: true } : {}),
     ...(i === tools.length - 1 ? { cache_control: CACHE_1H } : {}),
   }));
 }

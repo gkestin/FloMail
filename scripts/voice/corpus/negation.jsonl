@@ -1,0 +1,8 @@
+{"id":"negation-001","category":"negation","utterance":"Don't archive it.","context":"email","expect":{"intent":"none"}}
+{"id":"negation-002","category":"negation","utterance":"Don't archive this one, just star it.","context":"email","expect":{"intent":"star"}}
+{"id":"negation-003","category":"negation","utterance":"Don't send it yet.","context":"draft","expect":{"intent":"none"}}
+{"id":"negation-004","category":"negation","utterance":"Not this one, the next one.","context":"email","expect":{"intent":"next"}}
+{"id":"negation-005","category":"negation","utterance":"No, keep it in the inbox.","context":"email","expect":{"intent":"none","alsoOk":["undo"]}}
+{"id":"negation-006","category":"negation","utterance":"Don't reply all, just him.","context":"draft","expect":{"intent":"revise"}}
+{"id":"negation-007","category":"negation","utterance":"I don't want to unsubscribe, just archive it.","context":"email","expect":{"intent":"archive"}}
+{"id":"negation-008","category":"negation","utterance":"Never mind the snooze.","context":"email","expect":{"intent":"undo","alsoOk":["unsnooze","none"]}}

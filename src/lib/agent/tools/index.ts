@@ -2,7 +2,7 @@
  * Tool registry for the v2 brain. Every tool runs on the server with the
  * user's Gmail token (ctx.accessToken) and emits UI events through ctx.emit.
  */
-import type { AgentMode, AgentTool } from '../types';
+import type { AgentMode, AgentSession, AgentTool } from '../types';
 import { INTELLIGENCE_TOOLS } from '@/lib/intelligence/tools';
 import { archiveEmailTool, moveToInboxTool, starEmailTool, undoLastActionTool, unstarEmailTool } from './actions';
 import { discardDraftTool, getDraftContentTool, prepareDraftTool, updateDraftTool } from './draft';
@@ -14,6 +14,7 @@ import { recallSessionTool } from './recall';
 import { browseUrlTool, searchEmailsTool, webSearchTool } from './search';
 import { sendEmailTool, undoSendTool } from './send';
 import { snoozeEmailTool, unsnoozeEmailTool } from './snooze';
+import { V2_TOOLS, type ToolsetId } from './v2';
 
 /** Core brain tools (mail actions, drafts, navigation, search). */
 const BRAIN_TOOLS: AgentTool[] = [
@@ -60,16 +61,46 @@ function dedupeByName(...lists: AgentTool[][]): AgentTool[] {
   return out;
 }
 
+/** Code-only tools of the tools layer (reflexes, card actions, offers, v2 routes); never offered as themselves. */
+const INTERNAL_TOOLS: AgentTool[] = [];
+
+/** The v1 set, exactly as before the consolidation (the bake-off baseline). */
 export const ALL_TOOLS: AgentTool[] = dedupeByName(BRAIN_TOOLS, INTELLIGENCE_TOOLS);
 
-const BY_NAME = new Map(ALL_TOOLS.map((t) => [t.name, t]));
+const BY_NAME = new Map(dedupeByName(ALL_TOOLS, INTERNAL_TOOLS, V2_TOOLS).map((t) => [t.name, t]));
 
+/** Any tool by name: v1, internal, or a v2 facade. */
 export function getTool(name: string): AgentTool | undefined {
   return BY_NAME.get(name);
 }
 
-export function toolsForMode(mode: AgentMode): AgentTool[] {
-  return ALL_TOOLS.filter((t) => !t.modes || t.modes.includes(mode));
+/** The tools the model is offered: the v1 list (default) or the consolidated v2 list (TOOLSET=v2). */
+export function toolsForMode(mode: AgentMode, toolset: ToolsetId = 'v1'): AgentTool[] {
+  return (toolset === 'v2' ? V2_TOOLS : ALL_TOOLS).filter((t) => !t.modes || t.modes.includes(mode));
+}
+
+export interface ResolvedCall {
+  /** The tool that runs (internal). */
+  tool: AgentTool;
+  /** Its name — what code keyed by tool names looks at. */
+  name: string;
+  args: Record<string, unknown>;
+}
+
+/** A call as the model (or a reflex) made it → the internal call that implements it (a v2 facade's route; else itself). */
+export function resolveCall(name: string, args: Record<string, unknown>, session?: AgentSession): ResolvedCall | null {
+  let tool = getTool(name);
+  let current = { name, args };
+  for (let hops = 0; tool?.route && hops < 3; hops++) {
+    current = tool.route(current.args, { session });
+    tool = getTool(current.name);
+  }
+  return tool && !tool.route ? { tool, name: current.name, args: current.args } : null;
+}
+
+/** The internal name a call stands for (no session: refs unresolved) — for code keyed by tool names. */
+export function internalName(name: string, args: Record<string, unknown>): string {
+  return resolveCall(name, args)?.name ?? name;
 }
 
 export function statusLabelFor(tool: AgentTool, args: Record<string, unknown>): string {
@@ -80,9 +111,11 @@ export interface ProviderToolSpec {
   name: string;
   description: string;
   input_schema: { type: 'object'; properties: Record<string, unknown>; required?: string[]; [key: string]: unknown };
+  /** Anthropic strict tool use: the arguments always match the schema (mutating v2 tools, §2). */
+  strict?: boolean;
 }
 
-/** Anthropic `tools` parameter shape (also usable for OpenAI function specs). */
+/** Anthropic `tools` parameter shape (also usable for OpenAI function specs). `strict` is passed through. */
 export function toAnthropicTools(tools: AgentTool[]): ProviderToolSpec[] {
-  return tools.map((t) => ({ name: t.name, description: t.description, input_schema: { ...t.input_schema } }));
+  return tools.map((t) => ({ name: t.name, description: t.description, input_schema: { ...t.input_schema }, ...(t.strict ? { strict: true } : {}) }));
 }

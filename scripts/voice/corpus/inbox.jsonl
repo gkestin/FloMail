@@ -1,0 +1,15 @@
+{"id":"inbox-001","category":"inbox","utterance":"What's new since this morning?","context":"inbox","expect":{"intent":"catch_up"}}
+{"id":"inbox-002","category":"inbox","utterance":"Catch me up.","context":"inbox","expect":{"intent":"catch_up","alsoOk":["brief"]}}
+{"id":"inbox-003","category":"inbox","utterance":"Anything new since nine?","context":"inbox","expect":{"intent":"catch_up"}}
+{"id":"inbox-004","category":"inbox","utterance":"What needs my attention?","context":"inbox","expect":{"intent":"brief","alsoOk":["start_triage"]}}
+{"id":"inbox-005","category":"inbox","utterance":"Give me a quick rundown of my inbox.","context":"inbox","expect":{"intent":"brief"}}
+{"id":"inbox-006","category":"inbox","utterance":"Who owes me a reply?","context":"inbox","expect":{"intent":"waiting_on"}}
+{"id":"inbox-007","category":"inbox","utterance":"What am I still waiting to hear back on?","context":"inbox","expect":{"intent":"waiting_on"}}
+{"id":"inbox-008","category":"inbox","utterance":"Who are my VIPs?","context":"inbox","expect":{"intent":"vip_list"}}
+{"id":"inbox-009","category":"inbox","utterance":"Archive all the newsletters.","context":"inbox","expect":{"intent":"batch_preview","v2Args":{"kind":"archive"},"v1Args":{"action":"archive"}}}
+{"id":"inbox-010","category":"inbox","utterance":"Clean up the promotions.","context":"inbox","expect":{"intent":"batch_preview"}}
+{"id":"inbox-011","category":"inbox","utterance":"Star everything from Sarah.","context":"inbox","expect":{"intent":"batch_preview","v2Args":{"kind":"star"},"v1Args":{"action":"star"}}}
+{"id":"inbox-012","category":"inbox","utterance":"What did you do so far?","context":"inbox","expect":{"intent":"session_log"}}
+{"id":"inbox-013","category":"inbox","utterance":"What did I say to Sam earlier?","context":"inbox","expect":{"intent":"session_log"}}
+{"id":"inbox-014","category":"inbox","utterance":"Don't say the subject anymore.","context":"email","expect":{"intent":"preference"}}
+{"id":"inbox-015","category":"inbox","utterance":"Be briefer.","context":"email","expect":{"intent":"preference"}}

@@ -832,6 +832,22 @@ export interface AgentTool<Args = Record<string, unknown>> {
   /** Modes in which the tool is offered (default: both). */
   modes?: AgentMode[];
   execute: (ctx: AgentContext, args: Args) => Promise<ToolResult>;
+  /**
+   * Changes nothing (docs/VOICE-TOOLS.md T3, §14.11): leading read-only calls of a step
+   * run together, a new turn cancels them, and the client need not wait for them.
+   */
+  readOnly?: boolean;
+  /** Changes mail: offered with `strict: true` (the arguments always match the schema). */
+  strict?: boolean;
+  /** Full mode: the status as a line the client may speak at 3 s ("One sec — searching the web."). */
+  spokenLabel?: string | ((args: Args) => string);
+  /**
+   * A v2 facade (tools/v2.ts): the internal call this call stands for. The loop runs
+   * that call; code keyed by tool names uses the internal name.
+   */
+  route?: (args: Args, ctx?: { session?: AgentSession }) => { name: string; args: Record<string, unknown> };
+  /** Code-only: run by reflexes, card actions and offers, never offered to the model. */
+  internal?: boolean;
 }
 
 /**

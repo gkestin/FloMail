@@ -63,7 +63,9 @@ import { asData, plainLabel } from './text';
 import { describeThread, spokenFirstName } from './tools/helpers';
 import { findRun, joinRun, replayRun, runInterrupted, runKey, runSink, startRun, supersedeOrphans, type TurnRun } from './turn-runs';
 import { takeWarmThread } from './thread-cache';
-import { getTool, statusLabelFor, toolsForMode } from './tools';
+import { internalName, resolveCall, statusLabelFor, toolsForMode } from './tools';
+import { callForToolset, rewriteSegmentTools } from './tools/rewrite';
+import { textForToolset, toolsetFromEnv, type InternalCall, type ToolsetId } from './tools/v2';
 import { arriveAt, introLineFor, withThreadInQueue } from './tools/focus';
 import { knownPlace, readingStateOf } from './tools/read-aloud';
 import type {
@@ -158,6 +160,8 @@ export interface RunTurnParams extends ContextParams {
   duplicateWaitMs?: number;
   /** @deprecated v2 ElevenLabs transport: receives the model's text deltas. */
   onSpokenDelta?: (delta: string) => void;
+  /** The tool set offered to the model (default: TOOLSET from the environment, v1 until the bake-off passes). */
+  toolset?: ToolsetId;
 }
 
 export interface TurnResult {
@@ -431,6 +435,10 @@ interface TurnState {
   background: Promise<unknown>[];
   /** The in-process run of this turn id (turn-runs.ts), when the request carried one. */
   run?: TurnRun;
+  /** The tool set of this turn (docs/VOICE-TOOLS.md §13.22). */
+  toolset: ToolsetId;
+  /** The names the model is offered this turn. */
+  offered: ReadonlySet<string>;
 }
 
 const sessionTails = new Map<string, Promise<void>>();
@@ -476,6 +484,7 @@ function isFailure(result: ToolResult): boolean {
  * mostly other people's text are fenced as untrusted data.
  */
 export function sealToolResult(name: string, content: string): string {
+  // `name` is the internal tool's (a v2 facade's route): what the result carries does not depend on the set.
   if (content.startsWith('ERROR:')) return asData(content).slice(0, MAX_TOOL_RESULT_CHARS);
   const cut = content.length > MAX_TOOL_RESULT_CHARS ? `${content.slice(0, MAX_TOOL_RESULT_CHARS)}\n[… cut at ${MAX_TOOL_RESULT_CHARS} characters; ask for a narrower result]` : content;
   const safe = asData(cut);
@@ -490,34 +499,47 @@ function aboutThread(ctx: AgentContext, args: Record<string, unknown>): string |
   return (typeof args.thread_id === 'string' && args.thread_id) || ctx.pronounThreadId || ctx.session.focus.threadId || null;
 }
 
-async function executeToolCall(ctx: AgentContext, call: HistoryToolCall): Promise<ToolResult> {
-  const tool = getTool(call.name);
-  if (!tool) return { content: `ERROR: Unknown tool "${plainLabel(call.name).slice(0, 60)}".` };
-  if (tool.modes && !tool.modes.includes(ctx.mode)) return { content: `ERROR: "${call.name}" is not available in ${ctx.mode} mode.` };
-  const label = statusLabelFor(tool, call.args);
-  const threadId = aboutThread(ctx, call.args);
+/** A tool run: its result and the internal call that ran (code keyed by tool names looks at `internal`). */
+interface ToolRun {
+  result: ToolResult;
+  internal: InternalCall;
+}
+
+/**
+ * Runs one call as the model (or a reflex, recorded under the active set's names) made it.
+ * A v2 facade runs the internal call its route names (tools/v2.ts); `run` overrides that
+ * (a reflex or card action already knows the exact internal call, e.g. with the card's thread).
+ */
+async function executeToolCall(ctx: AgentContext, call: HistoryToolCall, run?: InternalCall): Promise<ToolRun> {
+  const resolved = run ? resolveCall(run.name, run.args, ctx.session) : resolveCall(call.name, call.args, ctx.session);
+  const internal: InternalCall = resolved ? { name: resolved.name, args: resolved.args } : { name: call.name, args: call.args };
+  if (!resolved) return { result: { content: `ERROR: Unknown tool "${plainLabel(call.name).slice(0, 60)}".` }, internal };
+  const { tool, args } = resolved;
+  if (tool.modes && !tool.modes.includes(ctx.mode)) return { result: { content: `ERROR: "${call.name}" is not available in ${ctx.mode} mode.` }, internal };
+  const label = statusLabelFor(tool, args);
+  const threadId = aboutThread(ctx, args);
   const focusBefore = ctx.session.focus.threadId;
   ctx.emit({ type: 'tool_started', name: call.name, label, threadId });
   let result: ToolResult;
   try {
-    result = await tool.execute(ctx, call.args);
+    result = await tool.execute(ctx, args);
   } catch (e) {
     result = { content: `ERROR: ${e instanceof Error ? e.message : String(e)}` };
   }
   const summary = asData(result.content).slice(0, TOOL_SUMMARY_CHARS); // for the receipt chip: neutralised, without the data fence
-  result = { ...result, content: sealToolResult(call.name, result.content) };
+  result = { ...result, content: sealToolResult(internal.name, result.content) };
   const ok = !isFailure(result);
   // Voice: a failure that may pass on a second try carries the card action that repeats it (the client retries once, then offers Retry).
-  const retry = !ok && result.retryable && ctx.mode === 'voice' ? retryFor(call.name, call.args, threadId) : undefined;
+  const retry = !ok && result.retryable && ctx.mode === 'voice' ? retryFor(internal.name, args, threadId) : undefined;
   ctx.emit({ type: 'tool_finished', name: call.name, label, ok, summary, threadId, ...(retry ? { retry } : {}) });
-  if (!ok) console.warn('[agent/loop] tool failed', call.name, result.content);
+  if (!ok) console.warn('[agent/loop] tool failed', internal.name, result.content);
   // "It" meant the email on screen only until the focus moves: a further call acts on the focus.
   if (ctx.session.focus.threadId !== focusBefore) ctx.pronounThreadId = undefined;
-  return result;
+  return { result, internal };
 }
 
 /** One plain sentence for a failed action (the policy's words for card-able actions; else the tool's own, cleaned). */
-async function failureSpeech(state: TurnState, call: HistoryToolCall, result: ToolResult, threadId: string | null): Promise<{ text: string; ref?: SpeakRef; earcon?: Earcon }> {
+async function failureSpeech(state: TurnState, call: InternalCall, result: ToolResult, threadId: string | null): Promise<{ text: string; ref?: SpeakRef; earcon?: Earcon }> {
   const { ctx } = state;
   const words = result.retryable ? failureWords(call.name) : undefined;
   if (!words || !threadId || ctx.mode !== 'voice') return { text: speakableFailure(result.content) };
@@ -596,7 +618,7 @@ function endedWithRead(segment: AgentSession['segment']): boolean {
   const last = messages[messages.length - 1];
   const call = messages[messages.length - 2];
   if (!last || !call || last.role !== 'user' || call.role !== 'assistant') return false;
-  return call.content.some((b) => b.type === 'tool_use' && b.name === 'read_email_aloud');
+  return call.content.some((b) => b.type === 'tool_use' && internalName(b.name, b.input) === 'read_email_aloud');
 }
 
 /** Everything that may rewrite stored conversation happens here, once, before anything is appended. */
@@ -614,6 +636,8 @@ function beginTurn(state: TurnState): void {
   if (session.readCursor && (session.readCursor.threadId !== session.focus.threadId || !session.readCursor.place)) ctx.patchSession({ readCursor: undefined });
   followReader(ctx);
   if (session.pendingBatch && now - session.pendingBatch.at > BATCH_PENDING_MS) ctx.patchSession({ pendingBatch: undefined });
+  // Written under the other tool set: renamed through the alias table, or turned into text (§13.22).
+  rewriteSegmentTools(session.segment, state.toolset, state.offered);
   if (params.voice?.interrupted) {
     const outcome = applyInterruption(session.segment, params.voice.interrupted.spokenText);
     // Read audio is never the agent's interrupted reply (VOICE-UX §7.6.6): a cut-off read is the reader's place, not a barge-in.
@@ -640,11 +664,17 @@ function senderLabel(thread: EmailThread): string {
 }
 
 /** The THREAD OPENED block of a thread (content, contact notes, queue position as of `focus`). */
+/** The tool set this context's turn offers (set in executeTurn; v1 for button actions outside a turn). */
+const TOOLSETS = new WeakMap<AgentContext, ToolsetId>();
+function toolsetOf(ctx: AgentContext): ToolsetId {
+  return TOOLSETS.get(ctx) ?? 'v1';
+}
+
 async function openedBlock(ctx: AgentContext, threadId: string, focus: SessionFocus): Promise<{ block: SegmentBlock; thread: EmailThread | null }> {
   const thread = await ctx.getThread(threadId);
   const contactNotesText = await loadThreadContactNotes(ctx.uid, thread, ctx.userEmail);
   const text = threadOpenedBlock({ threadId, thread, focus, userEmail: ctx.userEmail, now: ctx.now, tz: ctx.tz, contactNotesText });
-  return { block: textBlock(text), thread };
+  return { block: textBlock(textForToolset(text, toolsetOf(ctx))), thread };
 }
 
 /**
@@ -678,7 +708,7 @@ function buildStateBlock(state: TurnState, thread: EmailThread | null, displayed
   session.segment.draftSig = sig;
   const shown = ctx.pronounThreadId ? { threadId: ctx.pronounThreadId, label: displayed ? describeThread(displayed) : 'another email' } : undefined;
   const reading = ctx.mode === 'voice' && thread && thread.id === session.focus.threadId ? readingStateOf(ctx, thread) : undefined;
-  return textBlock(stateBlock({ now: ctx.now, tz: ctx.tz, session, thread, notes, draftUnchanged, interruption: state.interruption, displayed: shown, reading }));
+  return textBlock(textForToolset(stateBlock({ now: ctx.now, tz: ctx.tz, session, thread, notes, draftUnchanged, interruption: state.interruption, displayed: shown, reading }), state.toolset));
 }
 
 /**
@@ -712,7 +742,7 @@ async function whyNotRun(state: TurnState, call: HistoryToolCall, focusMoved: bo
   // With a turn id, a hang-up may be the client re-sending: the run waits briefly for that retry first.
   const hungUp = state.run ? await runInterrupted(state.run) : !!state.params.signal?.aborted;
   if (hungUp) return NOT_RUN_INTERRUPTED;
-  if (FOCUS_INDEPENDENT_TOOLS.has(call.name) && !ended) return null;
+  if (FOCUS_INDEPENDENT_TOOLS.has(internalName(call.name, call.args)) && !ended) return null;
   // "Archive it. Archive it." in one step: the second call would hit the NEXT email, which the user has not even seen.
   if (focusMoved) return NOT_RUN_MOVED;
   return ended ? NOT_RUN_ENDED : null;
@@ -741,7 +771,7 @@ async function runToolCalls(state: TurnState, calls: HistoryToolCall[]): Promise
       continue;
     }
     const startedAt = Date.now();
-    const result = await executeToolCall(ctx, call);
+    const { result, internal } = await executeToolCall(ctx, call);
     timer.tool(Date.now() - startedAt);
     outcomes.push({ id: call.id, content: result.content, isError: isFailure(result) });
     if (result.endTurn) {
@@ -749,7 +779,7 @@ async function runToolCalls(state: TurnState, calls: HistoryToolCall[]): Promise
       if (result.spoken) canned.push(result.spoken);
       if (result.intro) intro = result.intro;
     }
-    if (TOOLS_THAT_SHOW_THE_DRAFT.has(call.name) && !isFailure(result) && ctx.session.draft) {
+    if (TOOLS_THAT_SHOW_THE_DRAFT.has(internal.name) && !isFailure(result) && ctx.session.draft) {
       ctx.session.segment.draftSig = draftSignature(ctx.session.draft);
     }
   }
@@ -767,7 +797,7 @@ async function runModelSteps(state: TurnState, system: string): Promise<void> {
   const resolved = resolveModel(params.modelId, params.mode);
   maybeEmitModelNotice(ctx, resolved.notice);
   const provider = params.provider ?? getProvider(resolved.provider);
-  const tools = toolsForMode(params.mode);
+  const tools = toolsForMode(params.mode, state.toolset);
   const seg = ctx.session.segment;
   const carry = new Map<number, CarriedBlock[]>();
   for (let i = 0; i < MAX_ITERATIONS; i++) {
@@ -827,14 +857,17 @@ async function runModelTurn(state: TurnState, text: string): Promise<void> {
   // THE SEND GATE (tools/send.ts): only the user's own words of this turn can open it —
   // an explicit request to send, or "yes" to the app's literal send question.
   ctx.sendAuthorized = expressesSendIntent(text) || (state.offer?.kind === 'send' && isAffirmative(text));
-  const system = buildStableSystem({
-    mode: params.mode,
-    userEmail: ctx.userEmail,
-    userName: ctx.userName,
-    draftingPreferences: stable.draftingPreferences,
-    styleProfileText: stable.styleProfileText,
-    voiceStyle: ctx.voiceStyle,
-  });
+  const system = textForToolset(
+    buildStableSystem({
+      mode: params.mode,
+      userEmail: ctx.userEmail,
+      userName: ctx.userName,
+      draftingPreferences: stable.draftingPreferences,
+      styleProfileText: stable.styleProfileText,
+      voiceStyle: ctx.voiceStyle,
+    }),
+    state.toolset,
+  );
   await runModelSteps(state, system);
 }
 
@@ -867,16 +900,19 @@ function reflexCallId(): string {
   return `toolu_reflex_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
 }
 
-/** Runs the reflex's tool and speaks its outcome; a thread that came on screen unannounced gets its intro. */
-async function runReflexTool(state: TurnState, call: HistoryToolCall): Promise<ToolResult> {
+/**
+ * Runs the reflex's tool and speaks its outcome; a thread that came on screen unannounced gets its intro.
+ * `run` is the exact internal call; `call` is how it is recorded (the active set's names).
+ */
+async function runReflexTool(state: TurnState, call: HistoryToolCall, run: InternalCall): Promise<ToolResult> {
   const { ctx, timer } = state;
   const focusBefore = ctx.session.focus.threadId;
-  const about = aboutThread(ctx, call.args);
+  const about = aboutThread(ctx, run.args);
   const startedAt = Date.now();
-  const result = await executeToolCall(ctx, call);
+  const { result, internal } = await executeToolCall(ctx, call, run);
   timer.tool(Date.now() - startedAt);
   if (isFailure(result) && result.spoken === undefined) {
-    const failure = await failureSpeech(state, call, result, about);
+    const failure = await failureSpeech(state, internal, result, about);
     say(state, failure.text, 'canned', failure.ref, failure.earcon);
   } else {
     sayToolEnding(state, result.spoken ? [result.spoken] : [], result.intro);
@@ -884,7 +920,7 @@ async function runReflexTool(state: TurnState, call: HistoryToolCall): Promise<T
   const focusNow = ctx.session.focus.threadId;
   if (!result.intro && !result.endTurn && focusNow && focusNow !== focusBefore) {
     // No model here to introduce the email that came on screen: its intro is written now (fast model, or code).
-    const intro = await introNow(ctx, focusNow, call.name === 'go_to_previous_email' ? 'back' : true);
+    const intro = await introNow(ctx, focusNow, internal.name === 'go_to_previous_email' ? 'back' : true);
     if (intro) say(state, intro, 'intro', { threadId: focusNow });
   }
   return result;
@@ -913,10 +949,15 @@ async function runReflexTurn(state: TurnState, text: string, action: ReflexActio
   const userBlocks = [buildStateBlock(state, await threadIfLoaded(ctx)), textBlock(text)];
   const said = state.spoken.length;
   let call: HistoryToolCall | undefined;
+  let recorded = true;
   let result: ToolResult | undefined;
   if (action.kind === 'tool') {
-    call = { id: reflexCallId(), name: action.tool, args: action.args };
-    result = await runReflexTool(state, call);
+    const run: InternalCall = { name: action.tool, args: action.args };
+    // Recorded under the active set's names (the model must recognise its own tools); a code-only tool with no counterpart is recorded as text.
+    const asCalled = callForToolset(run, state.toolset, state.offered);
+    recorded = !!asCalled;
+    call = { id: reflexCallId(), name: (asCalled ?? run).name, args: (asCalled ?? run).args };
+    result = await runReflexTool(state, call, run);
   } else if (action.kind === 'attention') {
     // The user's own word overrides the client's measurement until the page is hidden or 2 min pass (client-side).
     ctx.attention = action.mode;
@@ -928,10 +969,12 @@ async function runReflexTurn(state: TurnState, text: string, action: ReflexActio
   // Speech is out; now the bookkeeping.
   const lead = await ensureOpened(state, focusAtStart);
   appendUserBlocks(seg, [...lead, ...userBlocks]);
-  if (call && result) {
+  if (call && result && recorded) {
     appendAssistant(seg, '', [call]);
     const index = appendToolResults(seg, [{ id: call.id, content: result.content, isError: isFailure(result) }]);
     if (ctx.session.focus.threadId !== focusAtStart.threadId) seg.next = { threadId: ctx.session.focus.threadId, index, at: boundaryTime(ctx.session.ledger, Date.now()) };
+  } else if (call && result) {
+    appendAssistant(seg, `[The app ran ${call.name}: ${asData(result.content).slice(0, 300)}]`);
   }
   appendAssistant(seg, state.spoken.slice(said).join(' '));
 }
@@ -1127,7 +1170,10 @@ async function executeTurn(params: RunTurnParams, turnId: string | undefined, ru
         return;
       }
       live.turnId = turnId;
-      const state: TurnState = { ctx, live, params, timer, spoken: out.spoken, background: [], run };
+      const toolset = params.toolset ?? toolsetFromEnv();
+      TOOLSETS.set(ctx, toolset);
+      const offered = new Set(toolsForMode(params.mode, toolset).map((t) => t.name));
+      const state: TurnState = { ctx, live, params, timer, spoken: out.spoken, background: [], run, toolset, offered };
       ctx.say = (line) => say(state, line.text, line.kind, line.ref, line.earcon);
       if (params.mode === 'voice') {
         // Brief (looking) or Full (listening only), as the client measured it; absent = Full (VOICE-UX §10).

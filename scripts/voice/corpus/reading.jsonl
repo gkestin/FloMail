@@ -1,0 +1,14 @@
+{"id":"reading-001","category":"reading","utterance":"Read it.","context":"email","expect":{"intent":"read_email"}}
+{"id":"reading-002","category":"reading","utterance":"Read it to me.","context":"email","expect":{"intent":"read_email"}}
+{"id":"reading-003","category":"reading","utterance":"Read me this email.","context":"email","expect":{"intent":"read_email"}}
+{"id":"reading-004","category":"reading","utterance":"What does it say exactly?","context":"email","expect":{"intent":"read_email"}}
+{"id":"reading-005","category":"reading","utterance":"Read the whole thread.","context":"email","expect":{"intent":"read_email","v2Args":{"which":"all"},"v1Args":{"which":"all"}}}
+{"id":"reading-006","category":"reading","utterance":"Keep reading.","context":"reading","expect":{"intent":"resume"}}
+{"id":"reading-007","category":"reading","utterance":"Go on.","context":"reading","expect":{"intent":"resume"}}
+{"id":"reading-008","category":"reading","utterance":"Who is Maya?","context":"reading","expect":{"intent":"none","alsoOk":["contact_recall","get_email"]}}
+{"id":"reading-009","category":"reading","utterance":"When is that due?","context":"reading","expect":{"intent":"none","alsoOk":["get_email"]}}
+{"id":"reading-010","category":"reading","utterance":"Read it back to me.","context":"draft","expect":{"intent":"read_draft"}}
+{"id":"reading-011","category":"reading","utterance":"Read me the draft.","context":"draft","expect":{"intent":"read_draft"}}
+{"id":"reading-012","category":"reading","utterance":"Read me that page.","context":"web","expect":{"intent":"read_page","alsoOk":["open_source"]}}
+{"id":"reading-013","category":"reading","utterance":"Summarize this for me.","context":"email","expect":{"intent":"none","alsoOk":["get_email","summary_card"]}}
+{"id":"reading-014","category":"reading","utterance":"Put a summary on the card.","context":"email","expect":{"intent":"summary_card"}}
