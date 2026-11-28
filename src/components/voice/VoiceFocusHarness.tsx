@@ -18,7 +18,9 @@ import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { DEFAULT_VOICE_SETTINGS, voicePrefsFrom, type SttChoice, type TtsChoice } from '@/lib/voice-settings';
 import { useVoiceSession } from '@/lib/voice/session';
 import { arrayTrace, type TraceEntry } from '@/lib/voice/trace';
-import { createGrantSource, mockAction, mockStreamTurn } from './harness-mock';
+import { createGrantSource, mockAction, mockCommitPending, mockStreamTurn } from './harness-mock';
+import { usePendingCommits } from './focus/usePendingCommits';
+import { dismissSheet, isEmailRef } from '@/lib/agent/view-model';
 import { EventFeed, VoiceFocusScreen } from './focus/VoiceFocusScreen';
 import { useVoiceNavigation } from './useVoiceNavigation';
 
@@ -90,11 +92,21 @@ function FocusHarness() {
     reducer: { dispatch: agent.dispatch, update: agent.update },
     getContext: () => ({ tz: 'America/New_York', focus: focusOf(), threadId: threadRef.current, serverOwnedFocus: true, attention: attention.get(), displayedThreadId: displayedRef.current ?? undefined, reading: feed.readingReport?.() ?? undefined }),
     localCommand: (text) => feed.localCommand?.(text) ?? false,
+    onDismiss: () => agent.update(dismissSheet),
     prefs,
     sounds: query('sounds') !== '0',
     hiddenPauseMs: 0,
     undoSend: async (apply) => apply(await mockAction('undo_send')),
     trace,
+  });
+
+  usePendingCommits(agent.state.voice.pending, {
+    commit: (kind) => {
+      trace('commit_pending', { kind });
+      return mockCommitPending(kind);
+    },
+    dispatch: (event) => agent.dispatch(event),
+    speak: (events, line) => session.engine?.applyExternal([...events, { type: 'speak', kind: 'canned', text: line }]),
   });
 
   const seen = useRef(threadId);
@@ -161,9 +173,9 @@ function FocusHarness() {
             trace('batch_tap', { kind, batchId, threadIds });
             void Promise.resolve(mockAction(kind)).then((res) => session.engine?.applyExternal(res.events));
           }}
-          onDisplayed={(id) => {
-            displayedRef.current = id;
-            trace('displayed', { threadId: id });
+          onDisplayed={(ref) => {
+            displayedRef.current = isEmailRef(ref) ? ref : null;
+            trace('displayed', { threadId: ref });
           }}
         />
       </div>

@@ -22,7 +22,8 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useAgentTurn } from '@/hooks/useAgentTurn';
 import { useAttention } from '@/hooks/useAttention';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
-import { fetchSession, fetchVoiceGrants, prefetchVoiceIntros, streamTurn, userTz, voiceSessionId, type TranscriptItem } from '@/lib/agent-client';
+import { commitPending, dismissSheet, fetchSession, fetchVoiceGrants, isEmailRef, prefetchVoiceIntros, streamTurn, userTz, voiceSessionId, type TranscriptItem } from '@/lib/agent-client';
+import { usePendingCommits } from './voice/focus/usePendingCommits';
 import type { AgentSession, UIEvent } from '@/lib/agent/types';
 import { voicePrefsFrom, type VoiceSettings } from '@/lib/voice-settings';
 import { useVoiceSession } from '@/lib/voice/session';
@@ -138,6 +139,8 @@ export function VoiceMode({ thread, folder = 'inbox', navQueue, onPreviousEmail,
       reading: feed.readingReport?.() ?? undefined,
     }),
     localCommand: (text) => feed.localCommand?.(text) ?? false,
+    // "Never mind": the answer sheet folds away with the request (VOICE-TOOLS §13.14).
+    onDismiss: () => agentRef.current.update(dismissSheet),
     prefs,
     // A spoken "undo" inside the send window must win over the client commit timer.
     onUserSpeech: () => agentRef.current.extendCommit(SPEECH_UNDO_GRACE_MS),
@@ -177,6 +180,24 @@ export function VoiceMode({ thread, folder = 'inbox', navQueue, onPreviousEmail,
   // Leaving voice mode inside the undo window: the send goes out now (the draft is the user's decision).
   useEffect(() => () => void agentRef.current.commitNow(), []);
 
+  // A pending unsubscribe commits at its time (silently); leaving voice mode commits it now (the cron job is the backstop).
+  usePendingCommits(agent.state.voice.pending, {
+    commit: (kind) => commitPending(sessionId, kind),
+    dispatch: (event) => agentRef.current.dispatch(event),
+    speak: (events, line) => sessionRef.current.engine?.applyExternal([...events, { type: 'speak', kind: 'canned', text: line }]),
+  });
+  const hasPending = agent.state.voice.pending.length > 0;
+  const hasPendingRef = useRef(hasPending);
+  useLayoutEffect(() => {
+    hasPendingRef.current = hasPending;
+  });
+  useEffect(
+    () => () => {
+      if (hasPendingRef.current) void commitPending(sessionId, 'unsubscribe').catch(() => undefined);
+    },
+    [sessionId],
+  );
+
   // ── Thread change (no session restart): one opened by hand is introduced by the brain ──
   useEffect(() => {
     const id = thread?.id;
@@ -215,8 +236,9 @@ export function VoiceMode({ thread, folder = 'inbox', navQueue, onPreviousEmail,
       // undo_send keeps its fast path (/api/agent/action); its events are spoken like a turn.
       onUndoSend={() => void agentRef.current.performAction('undo_send', undefined, (res) => session.engine?.applyExternal(res.events))}
       onBatch={(kind, batchId, threadIds) => void agentRef.current.performAction(kind, { batchId, threadIds }, (res) => session.engine?.applyExternal(res.events))}
-      onDisplayed={(id) => {
-        displayedRef.current = id;
+      onDisplayed={(ref) => {
+        // Only an email is "the email on screen" (voice.displayedThreadId); the results / page cards are not.
+        displayedRef.current = isEmailRef(ref) ? ref : null;
       }}
     />
   );

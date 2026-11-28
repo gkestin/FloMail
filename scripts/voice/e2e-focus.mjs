@@ -23,6 +23,8 @@ import { fileURLToPath } from 'node:url';
 import { buildTimeline } from './e2e-audio.mjs';
 import { MOCK_URLS, installAura, installElevenLabsTts, installFlux, installScribe, voiceTiming } from './e2e-mocks.mjs';
 import { startNextDev } from './e2e-server.mjs';
+import { completeToolsFixture, loadToolsFixture, toolsMail } from './e2e-tools.mjs';
+import { toolsScenarios } from './e2e-tools-scenarios.mjs';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
@@ -83,7 +85,7 @@ function installBrain({ turns, delays, planOverride }) {
     if (fr.event === 'card_action') {
       const a = fr.voice?.cardAction;
       const b = req.voice?.cardAction;
-      return !!a && !!b && a.kind === b.kind && a.threadId === b.threadId && !!a.retry === !!b.retry;
+      return !!a && !!b && a.kind === b.kind && a.threadId === b.threadId && !!a.retry === !!b.retry && (!a.ref || a.ref === b.ref) && (!a.undoId || a.undoId === b.undoId);
     }
     return true;
   };
@@ -96,6 +98,13 @@ function installBrain({ turns, delays, planOverride }) {
     }
     if (e.type === 'undone' && e.undoId) e.undoId = window.__lastUndoId ?? e.undoId;
     if (e.type === 'send_pending') e.pending = { ...e.pending, commitAt: now + 120_000, createdAt: now };
+    if (e.type === 'pending_action') e.pending = { ...e.pending, commitAt: now + (window.__commitMs ?? 10_000) };
+    if (e.type === 'results') {
+      // A catch-up "since" this morning (the fixture's date is not today's).
+      const nine = new Date();
+      nine.setHours(9, 0, 0, 0);
+      e.results = { ...e.results, at: now, ...(e.results.kind === 'catch_up' ? { since: nine.getTime() } : {}) };
+    }
     if (e.type === 'item') e.header.date = now - 2 * 3_600_000;
     if (e.type === 'reading' && planOverride) e.plan = { ...planOverride, threadId: e.plan.threadId };
     return e;
@@ -109,7 +118,10 @@ function installBrain({ turns, delays, planOverride }) {
     return turns[idx].events.map((event, i) => {
       const e = fresh(event);
       if (e.type === 'action' && e.undo) window.__lastUndoId = e.undo.id;
-      return { delayMs: i === 0 ? first : e.type === 'speak' || e.type === 'assistant_text' ? 30 : 12, event: e };
+      // A scenario's own slow step: `__delayMs` on the event.
+      const own = e.__delayMs;
+      delete e.__delayMs;
+      return { delayMs: own ?? (i === 0 ? first : e.type === 'speak' || e.type === 'assistant_text' ? 30 : 12), event: e };
     });
   };
 }
@@ -159,7 +171,9 @@ function installSampler() {
 
 // ── one run ────────────────────────────────────────────────────────────────────
 async function openPage(base, sc, viewport) {
-  const fx = fixture(sc.fixture);
+  // A tools fixture (partial contract) is completed into whole events first (e2e-tools.mjs).
+  const tools = sc.tools ? completeToolsFixture(loadToolsFixture(FIXTURES, sc.tools)) : null;
+  const fx = sc.tools ? loadToolsFixture(FIXTURES, sc.tools) : fixture(sc.fixture);
   const timeline = buildTimeline(sc.audio ?? [{ silence: 120_000 }], path.join(work, `${sc.id}.wav`));
   const browser = await chromium.launch({ args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${timeline.file}`, '--autoplay-policy=no-user-gesture-required'] });
   const context = await browser.newContext({ permissions: ['microphone'], viewport, reducedMotion: sc.reduced ? 'reduce' : 'no-preference', deviceScaleFactor: 2 });
@@ -191,8 +205,22 @@ async function openPage(base, sc, viewport) {
   );
   await page.addInitScript((mail) => {
     window.__mockMail = mail;
-  }, mailFrom(fx, sc.extraMail !== false));
-  await page.addInitScript(installBrain, { turns: sc.turns ? sc.turns(fx) : [...fx.turns, ...(sc.extraTurns ?? [])], delays: sc.delays, planOverride: sc.plan ?? null });
+  }, tools ? toolsMail(fx) : mailFrom(fx, sc.extraMail !== false));
+  const baseTurns = tools ? tools.turns : fx.turns;
+  await page.addInitScript(installBrain, { turns: sc.turns ? sc.turns(fx, baseTurns) : [...baseTurns, ...(sc.extraTurns ?? [])], delays: sc.delays, planOverride: sc.plan ?? null });
+  // POST /api/agent/commit-pending: the fixture's commit events (a pending unsubscribe), else nothing.
+  await page.addInitScript(
+    ({ commits, commitMs }) => {
+      if (commitMs) window.__commitMs = commitMs;
+      window.__commits = [];
+      window.__mockCommitPending = (kind) => {
+        window.__commits.push({ t: performance.now(), kind });
+        const c = commits.shift();
+        return { events: c ? c.events : [] };
+      };
+    },
+    { commits: tools?.commits ?? [], commitMs: sc.commitMs ?? null },
+  );
   // POST /api/agent/action (undo_send, confirm_batch, cancel_batch): scripted events per kind.
   await page.addInitScript((actions) => {
     window.__actions = [];
@@ -1117,6 +1145,8 @@ const scenarios = [
     },
   },
 ];
+
+scenarios.push(...toolsScenarios({ sleep, trace, waitTrace, turnsDone, shot, framesOk }));
 
 // ── main ───────────────────────────────────────────────────────────────────────
 const server = await startNextDev(work);

@@ -20,6 +20,7 @@ import type { RevealStore } from '@/lib/voice/store';
 import { placeKey, type Reader, type ReaderSnapshot } from '@/lib/voice/reader';
 import { Icon } from './icons';
 import type { CardModel } from './model';
+import { NoteExtras } from './Tools';
 import s from './focus.module.css';
 
 const FOLLOW_AT = 0.3;
@@ -44,10 +45,12 @@ export interface ReadingViewProps {
   asides: ReadingAside[];
   notesCount: number;
   onCollapse: () => void;
+  /** A tool is working on the question asked mid-read: its label shows inside the open aside (§13.8). */
+  working?: string | null;
   onJump?: (place: ReadPlace) => void;
 }
 
-export function ReadingView({ model, reader, snapshot, reveals, exact, asides, notesCount, onCollapse }: ReadingViewProps) {
+export function ReadingView({ model, reader, snapshot, reveals, exact, asides, notesCount, onCollapse, working }: ReadingViewProps) {
   const reduced = !!useReducedMotion();
   const scrollRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -259,8 +262,17 @@ export function ReadingView({ model, reader, snapshot, reveals, exact, asides, n
           ) : (
             <div key={`aside-${aside.request}`} className={s.aside} data-testid="vf-aside">
               <div className={s.noteQ}>You · {aside.request}</div>
-              <div className={[s.noteA, s.t1].join(' ')}>{aside.note?.text ?? ''}</div>
-              <div className={s.asideF}>Back to the email when you&rsquo;re quiet</div>
+              {aside.note ? (
+                <div className={[s.noteA, s.t1].join(' ')}>{aside.note.text}</div>
+              ) : working ? (
+                <div className={s.workingLine} data-testid="vf-aside-working">
+                  {working}
+                </div>
+              ) : (
+                <div className={[s.noteA, s.t1].join(' ')} />
+              )}
+              {aside.note && <NoteExtras note={aside.note} />}
+              <div className={s.asideF}>Back to the {model.page ? 'page' : 'email'} when you&rsquo;re quiet</div>
             </div>
           ),
         );
@@ -276,7 +288,7 @@ export function ReadingView({ model, reader, snapshot, reveals, exact, asides, n
         </div>
         <button className={s.rs} onClick={() => setSubjectOpen((o) => !o)} style={{ padding: 0 }}>
           <div className={s.rsL1} data-testid="vf-sender">
-            {model.sender} · {model.count} {model.count === 1 ? 'msg' : 'msgs'}
+            {model.sender} · {model.page ? 'web page' : `${model.count} ${model.count === 1 ? 'msg' : 'msgs'}`}
             {notesCount > 0 ? ` · ${notesCount} ${notesCount === 1 ? 'note' : 'notes'}` : ''}
           </div>
           <div className={s.rsL2} style={subjectOpen ? { whiteSpace: 'normal' } : undefined}>

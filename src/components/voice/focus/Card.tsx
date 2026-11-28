@@ -14,6 +14,7 @@ import type { RevealStore } from '@/lib/voice/store';
 import { useReveal } from '@/lib/voice/session';
 import { messageBodyText, stripQuotedAndSignature } from '@/lib/agent/text';
 import { Icon } from './icons';
+import { NoteExtras } from './Tools';
 import { avatarColor, initialOf, readDuration, timeLabel, type CardModel } from './model';
 import s from './focus.module.css';
 
@@ -109,6 +110,7 @@ function Note({ note, reveals }: { note: VoiceNote; reveals: RevealStore }) {
     <div data-testid="vf-note" data-t1={speaking ? '1' : '0'}>
       {note.request && <div className={s.noteQ}>You · {note.request}</div>}
       <div className={[s.noteA, speaking ? s.t1 : ''].join(' ')}>{text}</div>
+      <NoteExtras note={note} />
     </div>
   );
 }

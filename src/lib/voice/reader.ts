@@ -252,6 +252,11 @@ export class Reader {
     // 'latest' / 'message': the message read, so "go on" continues the same text (m5).
     const messageId = plan.which !== 'all' ? plan.messages[place.message]?.messageId : undefined;
     if (messageId) report.messageId = messageId;
+    // A web page (docs/VOICE-TOOLS.md §14 contract): the server resumes it from this report.
+    if (plan.source === 'page') {
+      report.source = 'page';
+      report.pageRef = plan.threadId.replace(/^page:/, '');
+    }
     return report;
   }
 

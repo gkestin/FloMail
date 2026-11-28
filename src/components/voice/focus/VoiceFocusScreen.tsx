@@ -20,7 +20,23 @@ import type { AgentTurnApi } from '@/hooks/useAgentTurn';
 import type { AttentionApi } from '@/hooks/useAttention';
 import type { UIEvent } from '@/lib/agent/types';
 import { matchReflex } from '@/lib/agent/reflex';
-import { dismissFailure, DOCK_ALERT_MS, INBOX_CARD, outcomeSlot, RECEIPT_FULL_MS, toGo, type AgentViewState, type OutcomeView } from '@/lib/agent/view-model';
+import {
+  declineOffer,
+  dismissFailure,
+  dismissSheet,
+  DOCK_ALERT_MS,
+  INBOX_CARD,
+  isEmailRef,
+  offerPrimary,
+  outcomeSlot,
+  PAGE_REF,
+  RECEIPT_FULL_MS,
+  RESULTS_REF,
+  sheetToNote,
+  toGo,
+  type AgentViewState,
+  type OutcomeView,
+} from '@/lib/agent/view-model';
 import { RECEIPT_MS } from '@/lib/voice/contract';
 import { Choreographer, swapDirection, type CardRef, type Swap, type SwapDirection } from '@/lib/voice/choreographer';
 import type { CardAction, ReadingReport } from '@/lib/voice/contract';
@@ -32,7 +48,9 @@ import { Dock, Transport, type DockView, type RightButton } from './Dock';
 import { ReadingView } from './ReadingView';
 import { browserHintStorage, HINT_MS, HINT_TEXT, HintBook, type HintId } from './hints';
 import { useReading } from './useReading';
-import { actionsFor, batchLabels, cardModel, draftForThread, nameForAddress, TOOL_ACTION, type ActionId } from './model';
+import { actionsFor, batchLabels, cardModel, draftForThread, nameForAddress, pageCardModel, TOOL_ACTION, type ActionId } from './model';
+import { AnswerSheet, PageCardContent, ResultsCardContent, ToolsContext, type ToolsApi } from './Tools';
+import { firstPlace } from '@/lib/agent/read-plan';
 import s from './focus.module.css';
 
 /**
@@ -53,6 +71,15 @@ export class EventFeed {
     this.listeners.add(fn);
     return () => this.listeners.delete(fn);
   }
+}
+
+/** A tool run is still out (the status line keeps its label while its spoken status plays). */
+function toolRunning(view: AgentViewState): boolean {
+  for (let i = view.transcript.length - 1, n = 0; i >= 0 && n < 12; i -= 1, n += 1) {
+    const it = view.transcript[i];
+    if (it.kind === 'tool' && it.status === 'running') return true;
+  }
+  return false;
 }
 
 /** A failed card action is re-sent once, automatically, after this (§7.9)… */
@@ -106,8 +133,11 @@ export interface VoiceFocusScreenProps {
   onUndoSend: () => void;
   /** The batch card's answer (confirm_batch with the emails left in, or cancel_batch). */
   onBatch: (kind: 'confirm_batch' | 'cancel_batch', batchId: string, threadIds?: string[]) => void;
-  /** The card on screen changed (sent as voice.displayedThreadId). */
-  onDisplayed: (threadId: string | null) => void;
+  /**
+   * The card on screen changed: an email's threadId (sent as voice.displayedThreadId), the
+   * results card `results:<id>`, the page card `page:<ref>`, or null (the inbox).
+   */
+  onDisplayed: (ref: string | null) => void;
   onEditPreference?: () => void;
 }
 
@@ -226,7 +256,7 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
 
   // The first card: the email voice mode was opened on (the server's first focus confirms or moves it).
   useEffect(() => {
-    if (choreo.displayed === undefined) choreo.target(props.initialThreadId ?? stateRef.current.voice.focusThreadId ?? null, 'fade');
+    if (choreo.displayed === undefined) choreo.target(props.initialThreadId ?? stateRef.current.voice.focusCard ?? null, 'fade');
   }, [choreo, props.initialThreadId]);
 
   useEffect(
@@ -234,7 +264,8 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
       feed.subscribe((event, state) => {
         if (event.type === 'speak' && event.kind === 'ack') choreo.ack();
         else if (event.type === 'focus' || (event.type === 'navigate' && (event.target.kind === 'thread' || event.target.kind === 'inbox'))) {
-          const to = state.voice.focusThreadId;
+          // The app focus' card: an email, the results card or the page card (VOICE-TOOLS §14.2).
+          const to = state.voice.focusCard;
           choreo.target(to, swapDirection(choreo.displayed, to, state));
           // Same card, fresher queue ("N to go"); a card still waiting to be swapped keeps its own.
           if (choreo.displayed === to && !choreo.waiting) setShownFocus(state.focus);
@@ -248,6 +279,13 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
   const reading = useReading({ session, feed, view, displayed: shown ?? null, desktop: props.desktop });
   const readingRef = useRef(reading);
   readingRef.current = reading;
+  // While a read is open, a web answer goes beside it, not over it (VOICE-TOOLS §13.8): the sheet becomes its aside.
+  const sheetKey = view.voice.sheet?.key;
+  useEffect(() => {
+    const open = reading.openFor;
+    if (!sheetKey || !open) return;
+    agent.update((st) => sheetToNote(st, open));
+  }, [sheetKey, reading.openFor, agent]);
 
   // ── one-time hints in the status line (§13) ──────────────────────────────
   const hintBook = useMemo(() => new HintBook(browserHintStorage()), []);
@@ -384,7 +422,12 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
 
   // ── what is on screen ─────────────────────────────────────────────────────
   const listById = useMemo(() => new Map(props.list.map((t) => [t.id, t])), [props.list]);
-  const threadId = shown ?? null;
+  // The card on screen: an email (threadId), the results card, the page card, or the inbox.
+  const threadId = isEmailRef(shown) ? shown : null;
+  const resultsShown = shown?.startsWith(RESULTS_REF) ? view.voice.results[shown.slice(RESULTS_REF.length)] ?? null : null;
+  const pageShown = shown?.startsWith(PAGE_REF) ? view.voice.pages[shown.slice(PAGE_REF.length)] ?? null : null;
+  /** What the reader reads on this card: the email, or the page (`page:<ref>`). */
+  const readRef = threadId ?? (pageShown ? (shown as string) : null);
   const card = threadId ? view.voice.cards[threadId] ?? null : null;
   const model = threadId ? cardModel(threadId, card, props.threadFor(threadId), listById.get(threadId)) : null;
   // While a send waits in its undo window the draft stays on its card, dimmed (§7.7); the reducer has let it go.
@@ -393,7 +436,9 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
   const sending = !!view.pendingSend && (!view.pendingSend.threadId || view.pendingSend.threadId === threadId);
   const draft = threadId ? draftForThread(view.draft ?? (sending ? lastDraft.current : null), threadId) : null;
   const handled = new Set(shownFocus?.handled ?? []);
-  const readerSnap = threadId && reading.openFor === threadId ? reading.snapshot(threadId) : null;
+  const readerSnap = readRef && reading.openFor === readRef ? reading.snapshot(readRef) : null;
+  const readModel = pageShown ? pageCardModel(pageShown) : model;
+  const offer = offerPrimary(view, Date.now());
   // The batch card (M8): while the brain's preview waits for an answer it is the card.
   const batch = view.batchPreview;
   const [batchOut, setBatchOut] = useState<{ batchId: string; ids: Set<string> } | null>(null);
@@ -419,10 +464,21 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
   const actionSet = actionsFor(
     batch
       ? { kind: 'batch' }
-      : threadId && model
-        ? { kind: 'email', category: model.category, hasUnsubscribe: model.hasUnsubscribe, inInbox: model.inInbox, starred: model.starred, draft: !!draft && !sending, sending, reading: !!readerSnap }
-        : { kind: 'inbox' },
+      : resultsShown
+        ? { kind: 'results', confident: resultsShown.confident, hasMore: resultsShown.hasMore, catchUp: resultsShown.kind === 'catch_up' }
+        : pageShown
+          ? { kind: 'page' }
+          : threadId && model
+            ? { kind: 'email', category: model.category, hasUnsubscribe: model.hasUnsubscribe, inInbox: model.inInbox, starred: model.starred, draft: !!draft && !sending, sending, reading: !!readerSnap, offer: !!offer }
+            : { kind: 'inbox', offer: !!offer },
   );
+  // What is under the page / result ("Back to email", "Back to results").
+  const below = shownFocus?.stack?.[shownFocus.stack.length - 1];
+  const actionLabels: Partial<Record<ActionId, string>> = {
+    ...(offer ? { offer: offer.label } : {}),
+    ...(resultsShown?.kind === 'catch_up' ? { open_first: 'Start' } : {}),
+    back: below?.subject === 'results' ? 'Back to results' : below?.subject === 'page' ? 'Back to page' : below?.threadId ? 'Back to email' : 'Back',
+  };
 
   const known = useMemo(
     () => [
@@ -455,21 +511,45 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
   const railItems: RailItem[] = useMemo(() => {
     const ids = view.focus?.queue?.length ? view.focus.queue : props.list.map((t) => t.id);
     const done = new Set(view.focus?.handled ?? []);
+    const resultRows = new Map(Object.values(view.voice.results).flatMap((r) => r.rows.map((row) => [row.threadId, row] as const)));
     return ids.map((id) => {
       const h = view.voice.cards[id]?.header;
       const t = listById.get(id);
       const last = t?.messages[t.messages.length - 1];
-      return { threadId: id, name: h ? h.from.name || h.from.email : last?.from?.name || last?.from?.email || 'Email', subject: h?.subject ?? t?.subject ?? '', handled: done.has(id) };
+      const row = resultRows.get(id);
+      return { threadId: id, name: h ? h.from.name || h.from.email : last?.from?.name || last?.from?.email || row?.from.name || row?.from.email || 'Email', subject: h?.subject ?? t?.subject ?? row?.subject ?? '', handled: done.has(id) };
     });
-  }, [view.focus, props.list, view.voice.cards, listById]);
+  }, [view.focus, props.list, view.voice.cards, view.voice.results, listById]);
 
   // ── actions ───────────────────────────────────────────────────────────────
   const card_ = useCallback(
     (action: CardAction) => {
       completeTransition();
+      // Any command on the card folds the answer sheet away (§13.7).
+      if (stateRef.current.voice.sheet) agent.update(dismissSheet);
       session.cardAction(action);
     },
-    [completeTransition, session],
+    [agent, completeTransition, session],
+  );
+  const openRef = useCallback(
+    (ref: string, resultsId?: string) => {
+      const st = stateRef.current;
+      const set = resultsId ? st.voice.results[resultsId] : undefined;
+      const row = set?.rows.find((r) => r.ref === ref);
+      setPressed(null);
+      card_({ kind: 'open_result', ref, ...(resultsId ? { resultsId } : {}) });
+      // A tapped row is on screen at once (the server's focus confirms it); a web source waits for its page.
+      if (row) choreo.target(row.threadId, 'fade', { immediate: true });
+    },
+    [card_, choreo],
+  );
+  const tools = useMemo<ToolsApi>(
+    () => ({
+      web: (id) => stateRef.current.voice.web[id],
+      results: (id) => stateRef.current.voice.results[id],
+      open: openRef,
+    }),
+    [openRef],
   );
   const openThread = useCallback(
     (id: string) => {
@@ -491,13 +571,19 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
           // Open with a place: go on from it (no server turn). Open: pause / go on.
           if (readingRef.current.openFor === tid) readingRef.current.toggle();
           else if (readingRef.current.continueLabel(tid)) readingRef.current.continueReading(tid);
-          else session.cardAction({ kind: 'read', threadId: tid });
+          else if (tid.startsWith(PAGE_REF)) {
+            // A page is read from the plan the page card already has (no round trip); its reports say source 'page'.
+            const page = st.voice.pages[tid.slice(PAGE_REF.length)];
+            const start = page ? firstPlace(page.plan) : null;
+            if (page && start) agent.dispatch({ type: 'reading', plan: page.plan, startAt: start, reason: 'tool' });
+          } else if (isEmailRef(tid)) session.cardAction({ kind: 'read', threadId: tid });
           break;
         case 'archive':
         case 'star':
         case 'unstar':
         case 'move_to_inbox':
-          if (tid) session.cardAction({ kind: id, threadId: tid });
+          // Mail verbs act on an email card only (never the results or page card, §13.6).
+          if (isEmailRef(tid)) card_({ kind: id, threadId: tid });
           break;
         case 'reply':
           session.sendText('Reply to this one.');
@@ -506,7 +592,8 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
           session.sendText('Summarize this email.');
           break;
         case 'unsubscribe':
-          session.sendText('Unsubscribe me from these.');
+          // A tap is the user's own decision (VOICE-TOOLS §13.2): the card action passes the word gate.
+          if (isEmailRef(tid)) card_({ kind: 'unsubscribe', threadId: tid });
           break;
         case 'send':
         case 'discard': {
@@ -530,6 +617,37 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
         case 'start':
           session.sendText("Let's start.");
           break;
+        case 'open_first': {
+          const set = resultsOf(choreo.displayed);
+          if (set?.rows[0]) openRef(set.rows[0].ref, set.id);
+          break;
+        }
+        case 'results_more': {
+          const set = resultsOf(choreo.displayed);
+          if (set) card_({ kind: 'results_more', resultsId: set.id });
+          break;
+        }
+        case 'refine':
+          setInputOpen(true);
+          break;
+        case 'archive_these':
+          session.sendText('Archive these.');
+          break;
+        case 'back':
+          card_({ kind: 'back' });
+          break;
+        case 'offer': {
+          const o = st.voice.offer;
+          if (o) {
+            agent.update(declineOffer);
+            card_(o.cardAction);
+          }
+          break;
+        }
+        case 'no_thanks':
+          agent.update(declineOffer);
+          setPressed(null);
+          break;
         case 'cleanup':
           session.sendText('Clean up the noise.');
           break;
@@ -540,12 +658,28 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
           break;
       }
     },
-    [choreo, completeTransition, session],
+    [agent, card_, choreo, completeTransition, openRef, session],
+  );
+  /** The results set a card ref shows (the results card), or the one an open result belongs to. */
+  function resultsOf(ref: CardRef | undefined): AgentViewState['voice']['results'][string] | undefined {
+    const st = stateRef.current;
+    if (ref?.startsWith(RESULTS_REF)) return st.voice.results[ref.slice(RESULTS_REF.length)];
+    const id = st.focus?.resultsId;
+    return id ? st.voice.results[id] : undefined;
+  }
+  const remind = useCallback(
+    (option: SnoozeOptionId) => {
+      const tid = choreo.displayed;
+      if (!isEmailRef(tid)) return;
+      setPressed({ id: 'remind', at: Date.now(), threadId: tid });
+      card_({ kind: 'follow_up', threadId: tid, option });
+    },
+    [card_, choreo],
   );
   const snooze = useCallback(
     (option: SnoozeOptionId) => {
       const tid = choreo.displayed;
-      if (!tid) return;
+      if (!isEmailRef(tid)) return;
       setPressed({ id: 'snooze', at: Date.now(), threadId: tid });
       card_({ kind: 'snooze', threadId: tid, option });
     },
@@ -553,21 +687,56 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
   );
   const step = useCallback(
     (kind: 'skip' | 'previous') => {
-      const tid = choreo.displayed;
-      if (tid) card_({ kind, threadId: tid });
+      const ref = choreo.displayed;
+      const f = stateRef.current.focus;
+      // The results card: ‹ is "back" (the level under it), › opens the first result (VOICE-TOOLS §14.2).
+      if (ref?.startsWith(RESULTS_REF)) {
+        const set = resultsOf(ref);
+        if (kind === 'previous') card_({ kind: 'back' });
+        else if (set?.rows[0]) openRef(set.rows[0].ref, set.id);
+        return;
+      }
+      // The page card: one way back, no stepper.
+      if (ref?.startsWith(PAGE_REF)) {
+        if (kind === 'previous') card_({ kind: 'back' });
+        return;
+      }
+      // The first result: ‹ goes back up to the results card.
+      if (kind === 'previous' && f?.queueSource === 'results' && f.index <= 0 && ref && f.queue.indexOf(ref) <= 0) {
+        card_({ kind: 'back' });
+        return;
+      }
+      if (ref) card_({ kind, threadId: ref });
     },
-    [card_, choreo],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [card_, choreo, openRef],
   );
   const undoLatest = useCallback(
     (undoId?: string) => {
       const st = stateRef.current;
-      // While a send waits in its undo window, "undo" is always the send's (§7.7, B1) — its fast path.
-      if (st.pendingSend) {
-        completeTransition();
-        propsRef.current.onUndoSend();
+      // One undo rule (VOICE-TOOLS §13.3, §14.1): the newest PENDING item first (a send or an unsubscribe) —
+      // cancelling is the safe direction — then the undo stack.
+      const pending = st.voice.pending[st.voice.pending.length - 1];
+      const send = st.pendingSend;
+      if (pending && (!send || pending.at >= send.createdAt) && !undoId) {
+        card_({ kind: 'undo', undoId: pending.id });
         return;
       }
-      const tid = choreo.displayed ?? st.voice.receipt?.threadIds[0] ?? st.voice.done.filter((d) => !d.undone).at(-1)?.threadId;
+      // A reminder riding on the pending send comes off first (§14.1): the server's undo does that.
+      if (send?.followUp && !undoId) {
+        card_({ kind: 'undo' });
+        return;
+      }
+      if (send) {
+        completeTransition();
+        propsRef.current.onUndoSend();
+        // Not the newest action: say which one it was and what the next undo does (§14.1).
+        const newer = st.voice.receipt && st.voice.receipt.kind === 'action' && st.voice.receipt.undo && st.voice.receipt.at > send.createdAt ? st.voice.receipt : null;
+        if (newer) agent.dispatch({ type: 'notice', text: `Stopped the send — undo again for ${newer.who ? `${newer.who.split(' ')[0]}’s` : 'the last one'}.` });
+        return;
+      }
+      const shownRef = choreo.displayed;
+      const tid = (isEmailRef(shownRef) ? shownRef : null) ?? st.voice.receipt?.threadIds[0] ?? st.voice.done.filter((d) => !d.undone).at(-1)?.threadId ?? st.focus?.threadId;
       if (!tid) {
         // Nothing on screen and nothing done: no request (a card action needs its email, m6).
         agent.dispatch({ type: 'notice', text: NOTHING_TO_UNDO });
@@ -637,20 +806,38 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
     final: lastUser && lastUser.kind === 'user' && (session.state === 'thinking' || session.state === 'acting') ? lastUser.text : null,
     ephemeral: view.voice.ephemeral,
     alert: alertShown ? view.voice.alert : null,
+    toolRunning: toolRunning(view),
     hint: view.voice.notice && Date.now() - view.voice.notice.at < 6000 ? view.voice.notice.text : hint && hintVisible && hint.id !== 'read' ? HINT_TEXT[hint.id] : null,
   };
   const readingStatus = reading.status && hint?.id === 'read' && hintVisible ? { ...reading.status, text: HINT_TEXT.read } : reading.status;
 
   const doneCount = view.voice.done.filter((d) => !d.undone).length;
   const togo = threadId ? toGo(shownFocus) : null;
-  const queueLen = shownFocus?.queue?.length ?? 0;
   const atIndex = threadId && shownFocus ? shownFocus.queue.indexOf(threadId) : -1;
+  // The stepper on tool cards (VOICE-TOOLS §3.5, §14.2): "3 results", "2 of 3 results", "web page".
+  const inResults = !!threadId && shownFocus?.queueSource === 'results' && atIndex >= 0;
+  const stepSet = resultsShown ?? (inResults && shownFocus?.resultsId ? view.voice.results[shownFocus.resultsId] : undefined);
+  const noun = stepSet?.kind === 'catch_up' ? 'new' : 'results';
+  const position = resultsShown
+    ? resultsShown.kind === 'catch_up'
+      ? `${resultsShown.rows.length} new`
+      : `${resultsShown.total} ${resultsShown.total === 1 ? 'result' : 'results'}`
+    : inResults && shownFocus
+      ? `${atIndex + 1} of ${shownFocus.queue.length} ${noun}`
+      : pageShown
+        ? 'web page'
+        : null;
+  const canPrevious = resultsShown || pageShown ? true : inResults ? true : atIndex > 0;
+  const canSkip = resultsShown ? resultsShown.rows.length > 0 : pageShown ? false : inResults ? true : togo !== null && togo > 0;
+  // The answer sheet sits over the card body, above the outcome slot (never over a pending item or a failure).
+  const sheet = view.voice.sheet && !readerSnap && !batch ? view.voice.sheet : null;
 
   return (
+    <ToolsContext.Provider value={tools}>
     <div
       className={s.root}
       data-testid="voice-focus"
-      data-displayed={threadId ?? INBOX_CARD}
+      data-displayed={shown ?? INBOX_CARD}
       data-attention={attention.mode}
       data-keyboard={keyboard ? '1' : '0'}
       style={keyboard ? { position: 'fixed', left: 0, right: 0, top: keyboard.top, height: keyboard.height, zIndex: 50 } : undefined}
@@ -664,8 +851,9 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
             attention={attention.mode}
             doneCount={doneCount}
             desktop={props.desktop}
-            canPrevious={atIndex > 0}
-            canSkip={togo !== null && togo > 0}
+            position={position}
+            canPrevious={canPrevious}
+            canSkip={canSkip}
             onPrevious={() => step('previous')}
             onSkip={() => step('skip')}
             onToggleAttention={attention.toggle}
@@ -673,23 +861,38 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
             onEnd={props.onExit}
           />
           <div className={s.cardwrap}>
-            <div className={s.card} data-testid="vf-card" data-thread-id={threadId ?? ''}>
+            <div className={s.card} data-testid="vf-card" data-thread-id={threadId ?? ''} data-card={shown ?? INBOX_CARD}>
               <div className={s.stage} ref={scope}>
                 {batch && batchText ? (
                   <div className={s.scroll} data-scroll="1">
                     <BatchCardContent title={batchText.title} items={batch.items} excluded={excluded} onToggle={toggleBatchRow} />
                   </div>
-                ) : model && readerSnap && threadId ? (
+                ) : readModel && readerSnap && readRef ? (
                   <ReadingView
-                    model={model}
-                    reader={reading.reader(threadId) as NonNullable<ReturnType<typeof reading.reader>>}
+                    model={readModel}
+                    reader={reading.reader(readRef) as NonNullable<ReturnType<typeof reading.reader>>}
                     snapshot={readerSnap}
                     reveals={session.reveals}
                     exact={session.tts === 'elevenlabs'}
-                    asides={reading.asides(threadId, card?.notes ?? [])}
-                    notesCount={card?.notes.length ?? 0}
+                    asides={reading.asides(readRef, view.voice.cards[readRef]?.notes ?? [])}
+                    notesCount={view.voice.cards[readRef]?.notes.length ?? 0}
                     onCollapse={reading.collapse}
+                    working={toolRunning(view) ? view.status : null}
                   />
+                ) : resultsShown ? (
+                  <div className={s.scroll} data-scroll="1">
+                    <ResultsCardContent
+                      results={resultsShown}
+                      onOpen={(ref) => openRef(ref, resultsShown.id)}
+                      onClose={() => card_({ kind: 'close_results', resultsId: resultsShown.id })}
+                      onMore={() => card_({ kind: 'results_more', resultsId: resultsShown.id })}
+                      onArchiveFyi={() => session.sendText('Archive the FYI ones.')}
+                    />
+                  </div>
+                ) : pageShown ? (
+                  <div className={s.scroll} data-scroll="1">
+                    <PageCardContent page={pageShown} speed={props.speed} continueLabel={reading.continueLabel(`${PAGE_REF}${pageShown.ref}`)} onRead={() => act('read')} />
+                  </div>
                 ) : (
                 <div className={s.scroll} data-scroll="1">
                   {model ? (
@@ -712,10 +915,16 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
                 </div>
                 )}
               </div>
+              {sheet && <AnswerSheet sheet={sheet} reveals={session.reveals} aboveOutcome={!!outcome} onClose={() => agent.update(dismissSheet)} />}
               <OutcomeSlot
                 outcome={outcome}
                 onUndo={(undoId) => undoLatest(undoId)}
                 onUndoSend={props.onUndoSend}
+                onUndoPending={(id) => card_({ kind: 'undo', undoId: id })}
+                onAcceptOffer={(o) => {
+                  agent.update(declineOffer);
+                  card_(o.cardAction);
+                }}
                 onRetry={() => {
                   if (!failure?.retry) return;
                   retried.current.add(failure.id);
@@ -734,6 +943,8 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
                 onSnooze={snooze}
                 waitingCount={view.brief?.waitingOn?.length}
                 batchLabel={batchText?.primary}
+                labels={actionLabels}
+                onRemind={remind}
               />
               )}
             </div>
@@ -756,6 +967,7 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
       {doneOpen && (
         <DoneSheet
           done={view.voice.done}
+          traces={view.voice.traces}
           transcript={view.transcript}
           onUndo={(d) => {
             setDoneOpen(false);
@@ -769,5 +981,6 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
         />
       )}
     </div>
+    </ToolsContext.Provider>
   );
 }
