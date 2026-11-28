@@ -10,15 +10,18 @@ import type {
   AgentSession,
   BatchPreviewItem,
   InboxBrief,
+  ItemHeader,
   LedgerEntry,
   PendingSend,
   SessionFocus,
   SpeakRef,
   UIEvent,
   UndoableActionKind,
+  VoiceStyle,
   WaitingOnItem,
 } from '@/lib/agent/types';
-import type { ServerTurnMetrics } from '@/lib/voice/contract';
+import type { ReadPlace, ReadPlan } from '@/lib/agent/read-plan';
+import { RECEIPT_MS, type CardAction, type ServerTurnMetrics } from '@/lib/voice/contract';
 
 export type CommitStatus = 'sent' | 'already_gone' | 'none' | 'not_due' | 'in_progress' | 'retrying' | 'failed';
 
@@ -96,6 +99,8 @@ export interface AgentViewState {
   liveUserId: string | null;
   /** Server timings of the last turn (`turn_metrics`). */
   lastMetrics: ServerTurnMetrics | null;
+  /** Voice: the item-centric view (cards by email, outcome slot, Done list). Text mode leaves it empty. */
+  voice: VoiceItems;
   counter: number;
 }
 
@@ -119,6 +124,7 @@ export function initialAgentView(mode: AgentMode = 'text'): AgentViewState {
     lastCaption: null,
     liveUserId: null,
     lastMetrics: null,
+    voice: initialVoiceItems(),
     counter: 0,
   };
 }
@@ -173,7 +179,9 @@ function sameReadingTarget(a: SpeakRef | undefined, b: SpeakRef | undefined): bo
  * them into one "Reading" block per message; text mode shows the mail itself.
  */
 function applySpeak(state: AgentViewState, event: Extract<UIEvent, { type: 'speak' }>): AgentViewState {
-  // Placeholder until the item-centric reducer lands (docs/VOICE-V3.md §9): an `ack` is an agent caption.
+  // An ack of '' is sound only (its earcon): nothing to caption. Where the words go on screen is
+  // decided by the item-centric layer (applyVoiceItems, §8.4); the transcript keeps them all (History).
+  if (event.kind === 'ack' && !event.text.trim()) return state;
   if (event.kind === 'intro' || event.kind === 'canned' || event.kind === 'ack') {
     const [id, next] = nextId(finishStreaming(state), 'assistant');
     return {
@@ -220,6 +228,11 @@ function markSendCommitted(state: AgentViewState, to: string[]): AgentViewState 
 
 /** THE reducer: one UIEvent → next view state. Pure. */
 export function applyUIEvent(state: AgentViewState, event: UIEvent): AgentViewState {
+  const next = applyBaseEvent(state, event);
+  return next.mode === 'voice' ? applyVoiceItems(state, next, event) : next;
+}
+
+function applyBaseEvent(state: AgentViewState, event: UIEvent): AgentViewState {
   switch (event.type) {
     case 'status':
       return { ...state, status: event.text, busy: true };
@@ -312,11 +325,19 @@ export function setLiveUser(state: AgentViewState, text: string): AgentViewState
   return { ...push(next, { kind: 'user', id, text, at: Date.now(), interim: true }), liveUserId: id };
 }
 
-/** The utterance is final: the same item turns solid with exactly `text` (what is sent to the brain). */
-export function commitLiveUser(state: AgentViewState, text: string): AgentViewState {
-  if (!state.liveUserId) return addTranscriptItem(state, { kind: 'user', text });
-  const id = state.liveUserId;
-  const updated = replaceItem(state, id, (it) => (it.kind === 'user' ? { kind: 'user', id: it.id, text, at: it.at } : it));
+/**
+ * The utterance is final: the same item turns solid with exactly `text` (what is sent to the brain).
+ * `threadId`: the email whose card was on screen when the user started speaking — the answer's
+ * note goes there, with these words as its request line (VOICE-UX §7.8, §16.6b).
+ */
+export function commitLiveUser(state: AgentViewState, text: string, threadId?: string | null): AgentViewState {
+  const withRequest =
+    state.mode === 'voice'
+      ? { ...state, voice: { ...state.voice, request: { text, threadId: threadId ?? state.voice.focusThreadId }, turn: { acted: [], failed: false } } }
+      : state;
+  if (!withRequest.liveUserId) return addTranscriptItem(withRequest, { kind: 'user', text });
+  const id = withRequest.liveUserId;
+  const updated = replaceItem(withRequest, id, (it) => (it.kind === 'user' ? { kind: 'user', id: it.id, text, at: it.at } : it));
   return { ...updated, liveUserId: null };
 }
 
@@ -332,6 +353,7 @@ export function settleInterruptedTurn(state: AgentViewState): AgentViewState {
   const finished = finishStreaming(state);
   return {
     ...finished,
+    voice: { ...finished.voice, turn: { acted: [], failed: false } },
     status: null,
     busy: false,
     transcript: finished.transcript.map((it) => (it.kind === 'tool' && it.status === 'running' ? { ...it, status: 'cancelled' as const } : it)),
@@ -341,4 +363,479 @@ export function settleInterruptedTurn(state: AgentViewState): AgentViewState {
 /** Clears a consumed navigate request. */
 export function consumeNavigate(state: AgentViewState): AgentViewState {
   return state.navigateRequest ? { ...state, navigateRequest: null } : state;
+}
+
+// ---------------------------------------------------------------------------
+// Voice: the item-centric view (docs/VOICE-UX.md §2, §4, §7, §8.4, §11)
+//
+// One card per email, keyed by threadId; everything the agent says about an
+// email lands IN its card (gist, notes, draft, read-aloud) or, when it is only
+// a confirmation, in the dock as an ephemeral line. The outcome slot shows one
+// thing by priority (failure > pending send > receipt / saved preference);
+// failures persist across navigation. Pure: the receipt timer is the screen's
+// (RECEIPT_MS, `outcomeSlot(state, now)`).
+// ---------------------------------------------------------------------------
+
+/** Card key of the inbox (nothing open). */
+export const INBOX_CARD = '__inbox__';
+/** "★ Starred" under the header this long, then it becomes the badge (§4.7). */
+export const FLASH_MS = 1000;
+/** A receipt is at full salience this long, then 70 % (L9). */
+export const RECEIPT_FULL_MS = 1000;
+/** The latest message is longer than this: the card has a gist line and the intro speaks it (§4.2). */
+export const GIST_MIN_WORDS = 60;
+const MAX_DONE = 50;
+const MAX_ROUTES = 200;
+
+export type VoiceActionKind = UndoableActionKind | 'unsubscribe';
+
+export interface VoiceNote {
+  id: string;
+  /** Caption key of the answer: its words are revealed at speech pace. */
+  key: string;
+  /** The user's words that asked for it ("You · who is Dana?"). */
+  request?: string;
+  text: string;
+  /** Characters of the caption before this note's text (a model intro whose first sentence is the gist). */
+  from?: number;
+  at: number;
+}
+
+export interface VoiceGist {
+  text: string;
+  /** Caption key it is spoken under (T1 while spoken); absent = from the header, not spoken yet. */
+  key?: string;
+  /** Characters of the caption before the gist ("From Maya Chen — "). */
+  from?: number;
+}
+
+export interface VoiceReading {
+  plan: ReadPlan;
+  startAt: ReadPlace;
+  reason: 'tool' | 'resume';
+  /** Bumped by every `reading` event (a resume of the same plan is a new start). */
+  seq: number;
+  at: number;
+}
+
+export interface VoiceCard {
+  threadId: string;
+  header: ItemHeader | null;
+  gist: VoiceGist | null;
+  /** Caption key of the last intro (a short email's body is read under it, §4.2). */
+  introKey?: string;
+  /** Characters of that intro before the body ("From Parth Nikumbh — "). */
+  introPrefix?: number;
+  notes: VoiceNote[];
+  /** Left the inbox in this session (shown again: "Archived · Move to inbox"). */
+  handled?: { action: VoiceActionKind; at: number };
+  /** Inline state under the header for FLASH_MS ("★ Starred"). */
+  flash?: { text: string; at: number };
+  reading?: VoiceReading;
+}
+
+export interface VoiceFailure {
+  id: string;
+  threadId?: string;
+  /** "Couldn't archive" */
+  what: string;
+  who?: string;
+  /** The card action that repeats it (Retry; once automatically after 3 s). */
+  retry?: CardAction;
+  /** Failures in a row of this action on this email. */
+  attempts: number;
+  at: number;
+}
+
+export interface VoiceReceipt {
+  id: string;
+  kind: 'action' | 'undone' | 'sent' | 'preference';
+  action?: VoiceActionKind;
+  /** "Archived" · "Snoozed till Mon 8 AM" · "Back in inbox" · "Sent" · "Saved" */
+  what: string;
+  /** "Parth Nikumbh" · "to Parth" · "no titles in confirmations" */
+  who?: string;
+  threadIds: string[];
+  /** Undo-stack entry (receipt's Undo → card_action {kind:'undo', undoId}). */
+  undo?: { id: string; expiresAt: number };
+  at: number;
+}
+
+export interface VoiceDoneEntry {
+  id: string;
+  threadId: string;
+  action: VoiceActionKind | 'sent';
+  what: string;
+  who?: string;
+  subject?: string;
+  undo?: { id: string; expiresAt: number };
+  undone: boolean;
+  at: number;
+}
+
+export type VoiceRoute = 'ephemeral' | 'note' | 'gist' | 'silent';
+
+export interface VoiceItems {
+  cards: Record<string, VoiceCard>;
+  /** The app's focus (the server's): updates at once. The DISPLAYED card is the choreographer's (§2). */
+  focusThreadId: string | null;
+  /** Persist until retried, dismissed, replaced or the email is handled (L7). */
+  failures: VoiceFailure[];
+  /** The latest receipt / sent / saved preference (shown RECEIPT_MS). */
+  receipt: VoiceReceipt | null;
+  /** This session's handled emails, newest last (Done list: Undo / Reopen). */
+  done: VoiceDoneEntry[];
+  /** The dock's ephemeral agent line: ack, canned, words of a turn that acted (§8.4). */
+  ephemeral: { key: string; text: string; at: number } | null;
+  /** The user's final words, waiting to become the request line of the answer's note. */
+  request: { text: string; threadId: string | null } | null;
+  /** Caption key → where its words went. */
+  routes: Record<string, VoiceRoute>;
+  /** The turn in progress: emails acted on, a tool failed. */
+  turn: { acted: string[]; failed: boolean };
+  /** One line for the status line (provider fallback, auto-pause …). */
+  notice: { text: string; at: number } | null;
+  /** The style saved last (preference_saved). */
+  style: VoiceStyle | null;
+  readingSeq: number;
+  seq: number;
+}
+
+export function initialVoiceItems(): VoiceItems {
+  return { cards: {}, focusThreadId: null, failures: [], receipt: null, done: [], ephemeral: null, request: null, routes: {}, turn: { acted: [], failed: false }, notice: null, style: null, readingSeq: 0, seq: 0 };
+}
+
+/** "Parth Nikumbh" (or the address). */
+export function whoOf(header: Pick<ItemHeader, 'from'> | null | undefined): string | undefined {
+  if (!header) return undefined;
+  return header.from.name?.trim() || header.from.email || undefined;
+}
+
+/**
+ * Length of an intro's "From <who> — " / "Next, from <who> — " prefix (0 when
+ * there is none): the rest is the gist, or for a short email its body verbatim.
+ */
+export function introPrefixLength(text: string): number {
+  const m = /^\s*(?:next,?\s+)?from\s+[^—–:]{1,80}?\s*(?:—|–|:)\s*/i.exec(text);
+  return m ? m[0].length : 0;
+}
+
+/** End (exclusive) of the first sentence of `text` from `from`. */
+export function firstSentenceEnd(text: string, from = 0): number {
+  const m = /[.!?…](?=["'”’)\]]*(\s|$))/.exec(text.slice(from));
+  return m ? from + m.index + 1 : text.length;
+}
+
+const ACTION_VERB: Record<VoiceActionKind, string> = {
+  archive: 'Archived',
+  move_to_inbox: 'Moved to inbox',
+  star: 'Starred',
+  unstar: 'Unstarred',
+  snooze: 'Snoozed',
+  unsnooze: 'Unsnoozed',
+  batch: 'Done',
+  unsubscribe: 'Unsubscribed',
+};
+
+/** The emails that leave the inbox (Done list, "Archived · Move to inbox"). */
+const LEAVES: ReadonlySet<VoiceActionKind> = new Set(['archive', 'snooze', 'batch', 'unsubscribe']);
+
+/** "…until Mon, Nov 30, 8:00 AM" → "till Mon 8 AM". */
+export function snoozeWhen(label: string): string | undefined {
+  const m = /\buntil\s+(.+)$/i.exec(label);
+  if (!m) return undefined;
+  const raw = m[1].trim();
+  const day = /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*/i.exec(raw)?.[1];
+  const time = /(\d{1,2})(?::(\d{2}))?\s*([AP]M)/i.exec(raw);
+  if (!time) return `till ${raw}`;
+  const clock = `${time[1]}${time[2] && time[2] !== '00' ? `:${time[2]}` : ''} ${time[3].toUpperCase()}`;
+  return `till ${day ? `${day} ` : ''}${clock}`;
+}
+
+/** "Archived 'Subject' from Parth Nikumbh until …" → "Parth Nikumbh". */
+function whoFromLabel(label: string): string | undefined {
+  const m = /\bfrom\s+(.+?)(?:\s+until\b.*)?$/i.exec(label);
+  return m ? m[1].trim() : undefined;
+}
+
+const TOOL_VERB: Array<[RegExp, string]> = [
+  [/move_to_inbox|move.*inbox/, 'move to inbox'],
+  [/unsubscribe/, 'unsubscribe'],
+  [/unsnooze/, 'unsnooze'],
+  [/snooze/, 'snooze'],
+  [/unstar/, 'unstar'],
+  [/star/, 'star'],
+  [/archive/, 'archive'],
+  [/undo/, 'undo'],
+  [/send/, 'send'],
+];
+
+function failureWhat(toolName: string, retry?: CardAction): string | null {
+  const source = retry ? retry.kind : toolName;
+  for (const [re, verb] of TOOL_VERB) if (re.test(source)) return `Couldn't ${verb}`;
+  return retry ? `Couldn't ${retry.kind.replace(/_/g, ' ')}` : null;
+}
+
+function nextVoiceId(v: VoiceItems, prefix: string): [string, VoiceItems] {
+  const seq = v.seq + 1;
+  return [`${prefix}-${seq}`, { ...v, seq }];
+}
+
+function blankCard(threadId: string): VoiceCard {
+  return { threadId, header: null, gist: null, notes: [] };
+}
+
+function updateCard(v: VoiceItems, threadId: string, fn: (card: VoiceCard) => VoiceCard): VoiceItems {
+  const card = v.cards[threadId] ?? blankCard(threadId);
+  const next = fn(card);
+  return next === card ? v : { ...v, cards: { ...v.cards, [threadId]: next } };
+}
+
+function route(v: VoiceItems, key: string, where: VoiceRoute): VoiceItems {
+  const routes = { ...v.routes, [key]: where };
+  const keys = Object.keys(routes);
+  if (keys.length > MAX_ROUTES) for (const k of keys.slice(0, keys.length - MAX_ROUTES)) delete routes[k];
+  return { ...v, routes };
+}
+
+function captionText(state: AgentViewState, itemId: string): string {
+  const item = state.transcript.find((it) => it.id === itemId);
+  return item && (item.kind === 'assistant' || item.kind === 'summary') ? item.text : '';
+}
+
+/** Where do these words go (§8.4)? Notes for answers; the dock for confirmations; a model intro becomes the gist. */
+function routeModelText(v: VoiceItems, threadId: string | null | undefined): { where: VoiceRoute; card: string } {
+  if (v.turn.acted.length) {
+    const target = threadId ?? undefined;
+    const card = target ? v.cards[target] : undefined;
+    // An uncached intro: the email that came into focus after the action (§7.1).
+    if (target && !v.turn.acted.includes(target) && target === v.focusThreadId && !card?.gist?.key) return { where: 'gist', card: target };
+    return { where: 'ephemeral', card: '' };
+  }
+  const card = threadId === null ? INBOX_CARD : threadId ?? v.request?.threadId ?? v.focusThreadId ?? INBOX_CARD;
+  return { where: 'note', card };
+}
+
+/** Puts (or refreshes) the words of caption `key` where they were routed. */
+function placeModelText(v: VoiceItems, key: string, text: string, where: VoiceRoute, cardId: string, now: number): VoiceItems {
+  if (where === 'ephemeral') return { ...v, ephemeral: { key, text, at: v.ephemeral?.key === key ? v.ephemeral.at : now } };
+  if (where === 'gist') {
+    const from = introPrefixLength(text);
+    const end = firstSentenceEnd(text, from);
+    const rest = text.slice(end).trim();
+    return updateCard(v, cardId, (c) => {
+      const notes = c.notes.filter((n) => n.key !== key);
+      if (rest) notes.push({ id: `${key}~rest`, key, text: rest, from: text.length - rest.length, at: c.notes.find((n) => n.key === key)?.at ?? now });
+      return { ...c, gist: { text: text.slice(from, end).trim(), key, from }, notes };
+    });
+  }
+  if (where === 'note') {
+    return updateCard(v, cardId, (c) => {
+      const existing = c.notes.find((n) => n.key === key);
+      if (existing) return { ...c, notes: c.notes.map((n) => (n.key === key ? { ...n, text } : n)) };
+      return { ...c, notes: [...c.notes, { id: key, key, text, request: v.request?.text, at: now }] };
+    });
+  }
+  return v;
+}
+
+function addDone(v: VoiceItems, entry: Omit<VoiceDoneEntry, 'id' | 'undone'>): VoiceItems {
+  const [id, w] = nextVoiceId(v, 'done');
+  const done = [...w.done.filter((d) => !(d.threadId === entry.threadId && !d.undone && d.action === entry.action)), { ...entry, id, undone: false }];
+  return { ...w, done: done.slice(-MAX_DONE) };
+}
+
+function applyVoiceItems(prev: AgentViewState, next: AgentViewState, event: UIEvent): AgentViewState {
+  const now = Date.now();
+  let v = next.voice;
+  const caption = next.lastCaption !== prev.lastCaption ? next.lastCaption : null;
+  switch (event.type) {
+    case 'item': {
+      const header = event.header;
+      v = updateCard(v, header.threadId, (c) => ({
+        ...c,
+        header,
+        // The header's gist (cached intro) shows at once; a spoken intro keeps its caption key.
+        gist: header.gist ? { ...(c.gist ?? {}), text: c.gist?.key ? c.gist.text : header.gist } : c.gist,
+      }));
+      break;
+    }
+    case 'focus':
+      v = { ...v, focusThreadId: event.focus.threadId ?? null };
+      break;
+    case 'navigate':
+      if (event.target.kind === 'thread') v = { ...v, focusThreadId: event.target.threadId };
+      else if (event.target.kind === 'inbox') v = { ...v, focusThreadId: null };
+      break;
+    case 'speak': {
+      const key = caption?.key;
+      if (!key) break;
+      const threadId = event.ref?.threadId;
+      if (event.kind === 'intro' && threadId) {
+        const prefix = introPrefixLength(event.text);
+        v = updateCard(v, threadId, (c) => {
+          const short = c.header?.wordCount !== undefined && c.header.wordCount <= GIST_MIN_WORDS;
+          const gist: VoiceGist | null = short ? c.gist : { text: c.header?.gist ?? event.text.slice(prefix).trim(), key, from: prefix };
+          return { ...c, introKey: key, introPrefix: prefix, gist };
+        });
+        v = route(v, key, 'gist');
+      } else if (event.kind === 'ack' || event.kind === 'canned' || event.kind === 'intro') {
+        // A failure is on screen already: its spoken line is not captioned again (§8.4).
+        if (event.earcon === 'error' && v.turn.failed) v = route(v, key, 'silent');
+        else v = route({ ...v, ephemeral: { key, text: event.text, at: now } }, key, 'ephemeral');
+      }
+      break;
+    }
+    case 'assistant_text': {
+      const ref = next.lastCaption;
+      if (!ref) break;
+      const text = captionText(next, ref.itemId);
+      const known = v.routes[ref.key];
+      if (!known) {
+        const { where, card } = routeModelText(v, event.threadId);
+        v = placeModelText(route(v, ref.key, where), ref.key, text, where, card, now);
+        // The answer's note took the user's words as its request line.
+        if (where === 'note') v = { ...v, request: null };
+      } else if (known !== 'silent') {
+        const card = Object.values(v.cards).find((c) => c.gist?.key === ref.key || c.notes.some((n) => n.key === ref.key))?.threadId ?? '';
+        v = placeModelText(v, ref.key, text, known, card, now);
+      }
+      break;
+    }
+    case 'summary': {
+      const id = next.transcript[next.transcript.length - 1]?.id ?? `summary-${now}`;
+      v = updateCard(v, event.threadId, (c) => ({ ...c, notes: [...c.notes, { id, key: id, text: event.text, request: v.request?.text, at: now }] }));
+      v = { ...v, request: null };
+      break;
+    }
+    case 'action': {
+      const threadIds = event.threadIds;
+      const first = threadIds[0];
+      const header = first ? v.cards[first]?.header : null;
+      const who = threadIds.length === 1 ? whoOf(header) ?? whoFromLabel(event.label) : undefined;
+      let what = ACTION_VERB[event.action] ?? 'Done';
+      if (event.action === 'snooze') what = ['Snoozed', snoozeWhen(event.label)].filter(Boolean).join(' ');
+      if (event.action === 'batch') what = event.label.replace(/\s*[—–-].*$/, '') || `Done ${threadIds.length}`;
+      const [id, w] = nextVoiceId(v, 'receipt');
+      v = { ...w, receipt: { id, kind: 'action', action: event.action, what, who, threadIds, undo: event.undo, at: now }, turn: { ...w.turn, acted: [...w.turn.acted, ...threadIds] } };
+      // The action happened: a failure of it (or any failure on these emails) is over.
+      v = { ...v, failures: v.failures.filter((f) => !f.threadId || !threadIds.includes(f.threadId)) };
+      for (const threadId of threadIds) {
+        v = updateCard(v, threadId, (c) => {
+          const h = c.header;
+          if (event.action === 'star' || event.action === 'unstar') {
+            return { ...c, header: h ? { ...h, starred: event.action === 'star' } : h, flash: event.action === 'star' ? { text: '★ Starred', at: now } : undefined };
+          }
+          if (event.action === 'move_to_inbox' || event.action === 'unsnooze') return { ...c, header: h ? { ...h, inInbox: true } : h, handled: undefined };
+          if (LEAVES.has(event.action)) return { ...c, header: h ? { ...h, inInbox: false } : h, handled: { action: event.action, at: now } };
+          return c;
+        });
+        if (LEAVES.has(event.action)) {
+          const card = v.cards[threadId];
+          v = addDone(v, { threadId, action: event.action, what, who: whoOf(card?.header) ?? who, subject: card?.header?.subject, undo: event.undo, at: now });
+        }
+      }
+      break;
+    }
+    case 'undone': {
+      const threadIds = event.threadIds ?? v.done.filter((d) => d.undo?.id === event.undoId).map((d) => d.threadId);
+      const matches = (undo?: { id: string }, label?: string): boolean => (event.undoId ? undo?.id === event.undoId : label === event.label);
+      v = { ...v, done: v.done.map((d) => (matches(d.undo) || (!event.undoId && threadIds.includes(d.threadId) && !d.undone) ? { ...d, undone: true } : d)) };
+      for (const threadId of threadIds) v = updateCard(v, threadId, (c) => ({ ...c, handled: undefined, header: c.header ? { ...c.header, inInbox: true } : c.header }));
+      const who = threadIds.length === 1 ? whoOf(v.cards[threadIds[0]]?.header) ?? whoFromLabel(event.label) : undefined;
+      if (event.refocused) {
+        // The email itself comes back on screen: that is the confirmation.
+        v = { ...v, receipt: v.receipt && (matches(v.receipt.undo) || v.receipt.threadIds.some((t) => threadIds.includes(t))) ? null : v.receipt };
+      } else {
+        const [id, w] = nextVoiceId(v, 'receipt');
+        v = { ...w, receipt: { id, kind: 'undone', what: 'Back in inbox', who, threadIds, at: now } };
+      }
+      v = { ...v, turn: { ...v.turn, acted: [...v.turn.acted, ...threadIds] } };
+      break;
+    }
+    case 'tool_finished': {
+      if (event.ok) break;
+      const what = failureWhat(event.name, event.retry);
+      v = { ...v, turn: { ...v.turn, failed: true } };
+      if (!what) break;
+      const threadId = event.retry?.threadId ?? event.threadId ?? undefined;
+      const same = v.failures.find((f) => f.threadId === threadId && f.what === what);
+      const [id, w] = nextVoiceId(v, 'failure');
+      const failure: VoiceFailure = { id, threadId, what, who: threadId ? whoOf(w.cards[threadId]?.header) : undefined, retry: event.retry, attempts: (same?.attempts ?? 0) + 1, at: now };
+      v = { ...w, failures: [...w.failures.filter((f) => f !== same), failure] };
+      break;
+    }
+    case 'error': {
+      const [id, w] = nextVoiceId(v, 'failure');
+      v = { ...w, failures: [...w.failures, { id, what: event.text, attempts: 1, at: now }] };
+      break;
+    }
+    case 'send_committed': {
+      const who = event.to.map((a) => a.split('@')[0]).join(', ');
+      const [id, w] = nextVoiceId(v, 'receipt');
+      v = { ...w, receipt: { id, kind: 'sent', what: 'Sent', who: `to ${who}`, threadIds: [], at: now } };
+      break;
+    }
+    case 'preference_saved': {
+      const [id, w] = nextVoiceId(v, 'receipt');
+      v = { ...w, receipt: { id, kind: 'preference', what: 'Saved', who: event.label, threadIds: [], at: now }, style: event.style };
+      break;
+    }
+    case 'reading': {
+      const seq = v.readingSeq + 1;
+      v = updateCard({ ...v, readingSeq: seq }, event.plan.threadId, (c) => ({ ...c, reading: { plan: event.plan, startAt: event.startAt, reason: event.reason, seq, at: now } }));
+      break;
+    }
+    case 'notice':
+      v = { ...v, notice: { text: event.text, at: now } };
+      break;
+    case 'turn_done':
+      v = { ...v, turn: { acted: [], failed: false }, request: null };
+      break;
+    default:
+      break;
+  }
+  return v === next.voice ? next : { ...next, voice: v };
+}
+
+// ── selectors and client-side changes (no UIEvent) ───────────────────────────
+
+export type OutcomeView =
+  | { type: 'failure'; failure: VoiceFailure }
+  | { type: 'sending'; pending: PendingSend }
+  | { type: 'receipt'; receipt: VoiceReceipt; dim: boolean; expiresAt: number };
+
+/** What the outcome slot shows at `now` (failure > pending send > receipt / saved preference). */
+export function outcomeSlot(state: Pick<AgentViewState, 'voice' | 'pendingSend'>, now: number): OutcomeView | null {
+  const failure = state.voice.failures[state.voice.failures.length - 1];
+  if (failure) return { type: 'failure', failure };
+  if (state.pendingSend) return { type: 'sending', pending: state.pendingSend };
+  const receipt = state.voice.receipt;
+  if (receipt && now - receipt.at < RECEIPT_MS) return { type: 'receipt', receipt, dim: now - receipt.at >= RECEIPT_FULL_MS, expiresAt: receipt.at + RECEIPT_MS };
+  return null;
+}
+
+/** "N to go": unhandled emails after the one in focus (the whole queue when on the inbox). */
+export function toGo(focus: Pick<SessionFocus, 'queue' | 'index' | 'handled'> | null | undefined): number {
+  if (!focus) return 0;
+  const handled = new Set(focus.handled ?? []);
+  return focus.queue.slice(Math.max(0, focus.index + 1)).filter((id) => !handled.has(id)).length;
+}
+
+/** The ✕ on a failure. */
+export function dismissFailure(state: AgentViewState, id: string): AgentViewState {
+  const failures = state.voice.failures.filter((f) => f.id !== id);
+  return failures.length === state.voice.failures.length ? state : { ...state, voice: { ...state.voice, failures } };
+}
+
+/** A card the reducer has not seen yet (header from the client's list). */
+export function voiceCard(state: Pick<AgentViewState, 'voice'>, threadId: string | null | undefined): VoiceCard | null {
+  if (!threadId) return null;
+  return state.voice.cards[threadId] ?? null;
+}
+
+/** Notes beyond the latest 3 collapse ("2 earlier notes", §4.5). */
+export function visibleNotes(card: Pick<VoiceCard, 'notes'>, max = 3): { hidden: number; notes: VoiceNote[] } {
+  const hidden = Math.max(0, card.notes.length - max);
+  return { hidden, notes: card.notes.slice(hidden) };
 }
