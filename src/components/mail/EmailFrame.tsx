@@ -93,9 +93,18 @@ function fixContrast(doc: Document, surface: [number, number, number, number]): 
 }
 const remembered = new Map<string, FrameTheme>();
 
+/**
+ * Conversational mail: the app's dark theme. Designed mail: as designed, on paper — what Gmail web does,
+ * and never broken. "Dark" then uses the sender's own dark styles when it has them, else recolours.
+ * (Senders' dark styles are often partial — they lean on Apple's / Outlook's own inversion — so they are
+ * not the default.)
+ */
 export function themeFor(analysis: Pick<HtmlAnalysis, 'style' | 'darkReady'>): FrameTheme {
-  if (analysis.style === 'conversational') return 'native';
-  return analysis.darkReady ? 'sender' : 'paper';
+  return analysis.style === 'conversational' ? 'native' : 'paper';
+}
+
+function darkThemeFor(analysis: Pick<HtmlAnalysis, 'darkReady'>): FrameTheme {
+  return analysis.darkReady ? 'sender' : 'recolor';
 }
 
 export function EmailFrame({ message, analysis, loadAttachment, directImages: direct, theme: forced, askForImages, className, onVerticalScroll }: EmailFrameProps) {
@@ -249,8 +258,8 @@ export function EmailFrame({ message, analysis, loadAttachment, directImages: di
             </button>
           )}
           {analysis.style === 'designed' && (
-            <button type="button" onClick={() => setTheme(theme === 'recolor' ? auto : 'recolor')} className="px-2 py-0.5 rounded-md ml-auto" style={{ background: 'rgba(255,255,255,.06)' }} aria-pressed={theme === 'recolor'} data-testid="fm-dark-toggle">
-              {theme === 'recolor' ? 'Original colors' : 'Dark'}
+            <button type="button" onClick={() => setTheme(theme === 'paper' ? darkThemeFor(analysis) : 'paper')} className="px-2 py-0.5 rounded-md ml-auto" style={{ background: 'rgba(255,255,255,.06)' }} aria-pressed={theme !== 'paper'} data-testid="fm-dark-toggle">
+              {theme === 'paper' ? 'Dark' : 'Original colors'}
             </button>
           )}
         </div>

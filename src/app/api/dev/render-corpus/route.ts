@@ -57,7 +57,7 @@ function listCorpus(): { id: string; subject: string; from: string; date: string
     if (!fs.existsSync(meta)) continue;
     try {
       const m = JSON.parse(fs.readFileSync(meta, 'utf8'));
-      const references = fs.readdirSync(path.join(CORPUS, id)).filter((f) => f.endsWith('.png'));
+      const references = fs.readdirSync(path.join(CORPUS, id)).filter((f) => /\.(png|jpe?g)$/.test(f));
       out.push({ id, subject: m.subject || '', from: m.from || '', date: m.date || '', messages: m.messages || 0, references });
     } catch {
       /* skip */
@@ -106,10 +106,10 @@ export async function GET(req: NextRequest): Promise<Response> {
   const dir = path.join(CORPUS, id);
   if (!fs.existsSync(dir)) return notFound();
   if (file) {
-    if (!SAFE_FILE.test(file) || !file.endsWith('.png')) return notFound();
+    if (!SAFE_FILE.test(file) || !/\.(png|jpe?g)$/.test(file)) return notFound();
     const p = path.join(dir, file);
     if (!fs.existsSync(p)) return notFound();
-    return new Response(fs.readFileSync(p), { headers: { 'content-type': 'image/png', 'cache-control': 'no-store' } });
+    return new Response(fs.readFileSync(p), { headers: { 'content-type': file.endsWith('.png') ? 'image/png' : 'image/jpeg', 'cache-control': 'no-store' } });
   }
   const meta = JSON.parse(fs.readFileSync(path.join(dir, 'meta.json'), 'utf8'));
   const messages = (meta.order as string[]).map((mid) => {
@@ -120,7 +120,7 @@ export async function GET(req: NextRequest): Promise<Response> {
       raw: fs.existsSync(eml) ? fs.readFileSync(eml).toString('base64') : null,
     };
   });
-  return Response.json({ id, meta, messages, references: fs.readdirSync(dir).filter((f) => f.endsWith('.png')) });
+  return Response.json({ id, meta, messages, references: fs.readdirSync(dir).filter((f) => /\.(png|jpe?g)$/.test(f)) });
 }
 
 async function gmail(token: string, url: string): Promise<unknown> {
