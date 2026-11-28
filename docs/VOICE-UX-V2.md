@@ -1,6 +1,6 @@
-# FloMail voice mode v2 — documents and the conversation lane (draft 1, 2026-11-28)
+# FloMail voice mode v2 — documents and the conversation lane (draft 2, 2026-11-28)
 
-Amends `docs/VOICE-UX.md` (and the UI parts of `docs/VOICE-TOOLS.md`). Prototype: `docs/voice-ux/prototype-v2.html` (`?sheet=phone`, `?sheet=phone&only=drafting,draftready,draftedit,draftread,sending,sent`, `?d=desktop&s=answer|reading|draft`). **Where this file and VOICE-UX/VOICE-TOOLS disagree, this file wins.** Laws L1–L20 of VOICE-UX still hold unless changed here.
+Amends `docs/VOICE-UX.md` (and the UI parts of `docs/VOICE-TOOLS.md`). Prototype: `docs/voice-ux/prototype-v2.html` (`?sheet=phone`, `?sheet=phone&only=drafting,draftready,draftedit,draftread,sending,sent`, `?d=desktop&s=answer|reading|draft`). **Where this file and VOICE-UX/VOICE-TOOLS disagree, this file wins; §10 (critique round 1) overrides §§1–9.** The prototype predates §10. Laws L1–L20 of VOICE-UX still hold unless changed here.
 
 ## 0. Why v2 (Greg's review of the built v1, 2026-11-28)
 The v1 screen put three voices in one container with one look: the sender's email, the assistant's words (summary between the subject and the body; answers appended under the body) and Greg's words (at the bottom dock). Result: he could not tell what was AI-generated, whether the summary was part of the email, or where to look; only read-aloud was highlighted (the summary and answers had a one-line bar); and the whole email stayed equally bright while others talked. What he liked and keeps: the queue on the side, tap-to-open with an automatic intro, item containers, the highlight idea.
@@ -81,3 +81,47 @@ The lane is an `aria-live="polite"` log (`role="log"`); turns carry their author
 4. Your live words appear in the lane, never in the dock; the reply renders below them in the same lane.
 5. A draft's text appears once on screen (not in the lane).
 6. Phone 390×844 and desktop 1280×800 screenshots for: intro, quiet, hearing, thinking, answer, reading, interrupt, drafting, draft ready, draft edit, draft read, sending, sent, results, web answer + sources, page, catch-up, receipt + undo, failure, pending unsubscribe.
+
+## 10. Draft 2 decisions (critique round 1: UX + engineering; override §§1–9)
+
+**Geometry (phone) — nothing jumps**
+1. Fixed rows: top strip · **document card** (fills; never resizes) · **action bar** (fixed row of the document in focus, directly above the dock) · **dock**. The **lane is an overlay** anchored to the bottom edge of the document card: collapsed = one 48 px line (the card keeps 56 px of bottom padding so nothing is hidden); expanded = grows *upward* over the (dimmed) document body, max 50 % of the card's height, internally scrollable. The action bar and the dock never move.
+2. While the lane is expanded, a tap on the document body brings the document forward (lane collapses, dim lifts). **Reading starts only from the Read control** ("▶ Read · 4 min", now in the document's identity line) or by voice; the body itself is not a read button.
+
+**Provenance**
+3. Label every AI line **"AI"** ("AI summary" for intros, "AI · web" for web answers), including the collapsed line. Your lines are labelled **"You"**. No bubbles: all lines left-aligned, label above text; your live line carries the cyan level bars and a 1.5 px cyan left rule while you speak.
+4. The draft is labelled **"Draft reply · by AI from your words"** until you edit it by hand or send it (then "Your reply"). (Marking AI-added phrases: later, needs server support.)
+5. Answers built from other emails show **mail source chips** under the answer ("Dana Ortiz · Sep 4 ›"), derived from the read-only tools that ran in that turn (threads other than the focus); tap opens that email.
+
+**One outcome row**
+6. Receipts, failures and pending items (unsubscribe; a pending send once its draft is off screen) live in **one outcome row pinned at the top of the lane**, rendered even when the lane is collapsed (collapsed lane = outcome row + latest line). Priority as VOICE-UX: failure > pending > receipt. The lane log keeps a muted one-line record of each. A pending send's Undo stays on the draft footer while the draft is on screen.
+7. Fast triage merges receipts: "✓ Archived 3 · Undo last".
+
+**Collapse rules (phone)**
+8. An intro summary collapses 1.5 s after it is spoken. An **answer to your question stays expanded until you act** (tap, speak, or the focus changes). The current email's turns never fold (the lane scrolls and follows the sentence being spoken). Older emails' groups fold behind "Earlier ›" on phone; muted on desktop.
+9. While reading, the collapsed line shows the **last AI line**; the reading status ("Reading · 1:10 left") is in the dock.
+
+**Dimming (P5)**
+10. Phone: document body to **0.6**; desktop: **0.85**. Never dimmed: the identity line, the place marker, any highlighted sentence. Dim only for admitted user words (≥ 250 ms debounce) or an AI lane item audibly speaking; "thinking" dims only after 1 s; an earcon-only reflex never dims; a discarded utterance restores at once; brighten 1.5 s after the last audible lane item (one timer). **Sending is shown by the draft footer only — no dim.** When the lane overlays the body mid-read, the document scrolls so the place marker stays visible above the lane.
+
+**Everything spoken is on screen (P4, tightened)**
+11. Every spoken string is either document text (tinted where it is) or a lane line (tinted while spoken): Full-mode acks tint their receipt line ("Archived" in it); fillers ("One sec — searching the web.") are short-lived AI status lines, tinted, then muted; model text is always an AI turn (never silently converted into a note). **Notes are for unspoken events only** (what was done to a document in Brief mode).
+12. **Short emails (≤ 60 words):** the server speaks "From Maya —" as the intro, then starts a normal read (`reading`, reason `'intro'`) so the email is read **in the document with sentence tint** (reading mode), and the lane gets the note "Read Maya's email". (Server change.)
+
+**Dividers and subjects**
+13. A divider shows the subject it opens: avatar + sender + subject for an email; "Search · Maya · lab"; "Web · weather"; created when that subject gets its first lane item; an email that got no audio (fast triage) gets no divider. Returning to a subject adds a "back to …" divider and unfolds its earlier group (phone).
+14. Unrelated questions while an email is open are labelled on the turn: "AI · web" / "AI · side question" — never filed as "about this email".
+
+**Desktop**
+15. Unspoken summaries (rapid input) appear muted and untinted; nothing animates in the lane except the newest line's onset. The dock's reading status does not wrap (ellipsis).
+
+**Smaller**
+16. Notes are tappable (they jump to what they refer to) — no layout words like "above". Draft-read mode: no emphasized button except ⏸. "Sending…" uses a clock icon, not a check. Voice edits keep their marks until the next edit or the send. The folded email header keeps the message count.
+17. Screen readers: the lane is `role="log"`; only finished lines are announced (`aria-busy` while streaming).
+18. Acceptance check 2 allows the Aura (estimated) path a turn-level tint instead of sentence-level.
+
+**Server additions (small, additive)**
+19. `assistant_text.purpose?: 'intro'` on the model step that introduces a newly focused email (replaces the client's guess); `tool_finished.note?` — a short lane line for an action on a document ("Updated the draft · Tuesday → Wednesday", "Found 3 from Maya"); short-email intros per 12.
+
+**Build (one engineer, riskiest first, behind a `voiceUiV2` setting until M9; e2e-focus keeps running on v1 meanwhile)**
+M1 `voice.lane` model + selectors alongside the old fields (new `14-lane` tests replaying the contract fixtures) · M2 `activeRange` + lane line component (tint from the reveal store; turn-level on Aura) · M3 the live signal + dimming (pure timeline tests: earcon-only reflex, barge-in, quiet) · M4 the v2 layout (document area with an `EmailBody` seam for the rendering workstream, overlay lane, fixed action bar + dock; desktop three columns) · M5 interruptions (no aside; answers in the lane; marker visible) · M6 draft document (`voice.sending` kept in the reducer, `card.replied`, standalone new-email draft) · M7 outcome row + merged receipts · M8 web answers + sources + mail source chips; remove the sheet · M9 flip the default, migrate e2e assertions (`vf-lane-*`, `vf-pin`, `vf-draft-footer`), delete gist/notes/sheet/ephemeral, screenshots of every state in §9.6.
