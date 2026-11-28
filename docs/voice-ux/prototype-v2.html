@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voice mode v2 prototype</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* Voice mode v2: the email is a document; the conversation about it has its own lane.
+   Render: ?sheet=phone[&only=a,b] · ?d=desktop&s=<state> */
+:root{
+  --bg-base:#0d0d0d; --doc:#161616; --lane:#121416; --raised:#1d1d1d; --elev:#252525; --tonal:#262626;
+  --border:#242424; --border-2:#333;
+  --t1:#f2f2f2; --t2:#c4c4c4; --t3:#8e8e8e;
+  --accent:#22d3ee; --accent-70:rgba(34,211,238,.7); --accent-16:rgba(34,211,238,.16); --accent-30:rgba(34,211,238,.32);
+  --you:#262a2e; --mark:rgba(255,255,255,.10); --mark-bar:rgba(255,255,255,.38);
+  --font:'Sora','Inter',system-ui,sans-serif;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{background:#000;color:var(--t1);font-family:var(--font);-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;background:none;border:0}
+svg{display:block}
+.ico{width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.ico.sm{width:15px;height:15px}
+
+.phone{width:390px;height:844px;background:var(--bg-base);display:flex;flex-direction:column;overflow:hidden;position:relative}
+.status{height:47px;flex:none;display:flex;align-items:flex-end;justify-content:space-between;padding:0 30px 9px;font-size:15px;font-weight:600}
+.home{height:30px;flex:none;display:flex;align-items:center;justify-content:center}
+.home i{width:134px;height:5px;border-radius:3px;background:#e5e5e5;opacity:.9}
+.top{height:44px;flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 8px 0 4px;color:var(--t3);font-size:13px;font-weight:500}
+.top .l{display:flex;align-items:center}.top .l button,.top .r button{width:40px;height:40px;display:grid;place-items:center;color:var(--t3)}
+.top .r{display:flex;align-items:center;gap:2px}
+.tog{display:flex;align-items:center;gap:6px;height:30px;padding:0 10px 0 8px;border-radius:999px;border:1px solid var(--border-2);font-size:12px;color:var(--t2)}
+
+/* ---- the email: a document ---- */
+.doc{flex:1;min-height:0;margin:0 12px;background:var(--doc);border:1px solid var(--border);border-radius:18px;display:flex;flex-direction:column;overflow:hidden;transition:opacity .2s}
+.doc .in{flex:1;min-height:0;overflow:hidden;padding:16px 18px 10px;position:relative}
+.doc.dim .body{opacity:.42} /* the email steps back; who/subject stay readable */
+.who{display:grid;grid-template-columns:34px 1fr;column-gap:11px;align-items:center}
+.av{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;font-size:14px;font-weight:600;color:#0d0d0d}
+.wr{display:flex;justify-content:space-between;align-items:baseline;gap:8px;min-width:0}
+.snd{font-size:15px;line-height:21px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.meta{font-size:12px;color:var(--t3);white-space:nowrap}
+.to{font-size:12px;color:var(--t3);line-height:16px}
+.subj{font-size:19px;line-height:26px;font-weight:600;margin:12px 0 0}
+.body{margin-top:12px;font-size:15px;line-height:24px;color:var(--t1)}
+.body p{margin-bottom:10px;position:relative}
+.body.fade{-webkit-mask-image:linear-gradient(#000 calc(100% - 40px),transparent);mask-image:linear-gradient(#000 calc(100% - 40px),transparent)}
+.s.on{background:var(--accent-16);border-radius:4px;box-decoration-break:clone;-webkit-box-decoration-break:clone;padding:1px 2px;margin:0 -2px}
+.s.mk{background:var(--mark);border-radius:4px;padding:1px 2px;margin:0 -2px}
+.body p.active::before,.body p.marked::before{content:"";position:absolute;left:-10px;top:4px;bottom:4px;width:3px;border-radius:2px;background:var(--accent-70)}
+.body p.marked::before{background:var(--mark-bar)}
+.acts{height:52px;flex:none;border-top:1px solid var(--border);display:flex;align-items:center;gap:4px;padding:0 8px}
+.btn{height:40px;padding:0 14px;border-radius:999px;font-size:14px;font-weight:500;color:var(--t2)}
+.btn.p{background:var(--tonal);box-shadow:inset 0 0 0 1.5px rgba(255,255,255,.42);color:var(--t1);font-weight:600}
+.btn.more{margin-left:auto;width:40px;padding:0;display:grid;place-items:center;color:var(--t3)}
+.rdhdr{display:flex;align-items:center;gap:9px}
+.rdhdr .av{width:26px;height:26px;font-size:11px}
+.rdhdr .t{min-width:0;flex:1}.rdhdr .a{font-size:13px;font-weight:600;line-height:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.rdhdr .b{font-size:13px;color:var(--t2);line-height:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.prog{height:2px;background:var(--border);margin:10px -18px 4px;position:relative}.prog i{position:absolute;left:0;top:0;bottom:0;background:rgba(255,255,255,.4)}
+
+/* ---- the conversation: its own lane ---- */
+.lane{flex:none;margin:8px 12px 0;background:var(--lane);border:1px solid var(--border);border-radius:18px;overflow:hidden;display:flex;flex-direction:column}
+.lane.live{border-color:#2b3437}
+.lhead{display:flex;align-items:center;justify-content:space-between;padding:10px 14px 0;font-size:11px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--t3)}
+.lhead span{display:flex;align-items:center;gap:6px}
+.turns{padding:6px 14px 12px;display:flex;flex-direction:column;gap:10px}
+.earlier{font-size:12px;color:var(--t3)}
+.ai .lab{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--t3);font-weight:500;margin-bottom:3px}
+.ai .tx{font-size:15px;line-height:23px;color:var(--t1)}
+.ai.old .tx{color:var(--t2)}
+.mk2{width:16px;height:16px;border-radius:5px;display:grid;place-items:center;background:#242a2d;color:var(--t2)}
+.you{align-self:flex-end;max-width:86%;background:var(--you);border-radius:14px 14px 4px 14px;padding:8px 12px;position:relative}
+.you .lab{display:flex;align-items:center;justify-content:flex-end;gap:6px;font-size:12px;color:var(--t3);font-weight:500;margin-bottom:2px}
+.you .tx{font-size:15px;line-height:22px;color:var(--t1)}
+.you .tx .int{color:var(--t3)}
+.you.listening{box-shadow:inset 0 0 0 1.5px var(--accent-30)}
+.bars{display:flex;align-items:center;gap:2px;height:12px}.bars i{width:2.5px;border-radius:2px;background:var(--accent)}
+.sweep{height:1px;margin:2px 0 0;background:linear-gradient(90deg,rgba(255,255,255,.06) 0,rgba(255,255,255,.06) 35%,rgba(255,255,255,.45) 50%,rgba(255,255,255,.06) 65%)}
+.one{display:flex;align-items:center;gap:8px;padding:12px 14px;font-size:14px;color:var(--t2);white-space:nowrap;overflow:hidden}
+.one .tx{overflow:hidden;text-overflow:ellipsis}
+.one .mk2{flex:none}
+.rcpt{display:flex;align-items:center;gap:8px;padding:10px 14px 0;font-size:13px;color:var(--t2)}
+.rcpt b{font-weight:500;color:var(--t1)}.rcpt .u{margin-left:auto;font-weight:600;color:var(--t1)}
+
+/* ---- controls ---- */
+.dock{height:76px;flex:none;display:flex;align-items:center;gap:8px;padding:0 16px 0 10px}
+.dock .st{flex:1;min-width:0;display:flex;align-items:center;gap:9px;font-size:13px;font-weight:500;color:var(--t3)}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--accent)}
+.kb{width:40px;height:40px;display:grid;place-items:center;color:var(--t3)}
+.mic{width:50px;height:50px;border-radius:50%;display:grid;place-items:center;border:1.5px solid var(--border-2);color:var(--t1)}
+.mic .sq{width:13px;height:13px;border-radius:3px;background:var(--t1)}
+.tb{width:44px;height:44px;border-radius:12px;display:grid;place-items:center;color:var(--t2)}
+.tb.m{width:52px;border-radius:999px;background:var(--tonal);color:var(--t1)}
+.tb.spd{width:auto;padding:0 8px;font-size:13px;font-weight:600}
+
+/* desktop */
+.desk{width:1280px;height:800px;background:var(--bg-base);display:grid;grid-template-columns:240px 1fr 380px;overflow:hidden}
+.rail{border-right:1px solid var(--border);padding:16px 10px;background:#101010;display:flex;flex-direction:column;gap:2px}
+.rail .b{font-size:14px;font-weight:600;color:var(--t2);padding:6px 10px 14px}
+.rail .lb{font-size:12px;color:var(--t3);padding:12px 10px 6px}
+.rail .it{padding:8px 10px;border-radius:10px}.rail .it .n{font-size:13px;color:var(--t2);font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.rail .it .s{font-size:12px;color:var(--t3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rail .it.cur{background:var(--raised)}.rail .it.cur .n{color:var(--t1)}
+.dcol{display:flex;flex-direction:column;min-height:0;padding:0 8px 12px 20px}
+.dcol .doc{margin:0}
+.lcol{display:flex;flex-direction:column;min-height:0;padding:0 16px 0 8px;border-left:1px solid var(--border);background:#0f1011}
+.lcol .lane{margin:44px 0 0;flex:1;min-height:0;border-radius:16px}
+.lcol .turns{flex:1;justify-content:flex-end} /* newest exchange sits just above the mic, where your words appear */
+.lcol .dock{padding:0 2px}
+.desk .doc .in{padding:24px 32px 12px}.desk .body{font-size:16px;line-height:26px;max-width:66ch}
+
+.sheetview{display:flex;flex-wrap:wrap;gap:26px;padding:26px;background:#000;width:max-content}
+.sheetview figure{display:flex;flex-direction:column;gap:10px}
+.sheetview figcaption{font:500 14px/18px var(--font);color:#aaa;max-width:390px}
+</style>
+</head>
+<body><div id="root"></div>
+<script>
+const I={chevL:'<path d="M15 18l-6-6 6-6"/>',chevR:'<path d="M9 18l6-6-6-6"/>',x:'<path d="M18 6L6 18M6 6l12 12"/>',eye:'<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',check:'<path d="M20 6L9 17l-5-5"/>',kb:'<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M9 15.5h6"/>',mic:'<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v4"/>',more:'<circle cx="5" cy="12" r="1.3" fill="currentColor"/><circle cx="12" cy="12" r="1.3" fill="currentColor"/><circle cx="19" cy="12" r="1.3" fill="currentColor"/>',wave:'<path d="M4 12h1M8 8v8M12 5v14M16 8v8M20 12h0"/>',pause:'<path d="M8 5v14M16 5v14" stroke-width="2.4"/>',back:'<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>',fwd:'<path d="M13 17l5-5-5-5"/><path d="M6 17l5-5-5-5"/>',chevU:'<path d="M18 15l-6-6-6 6"/>'};
+const ic=(n,c='')=>`<svg class="ico ${c}" viewBox="0 0 24 24">${I[n]}</svg>`;
+const MARK=`<span class="mk2">${ic('wave','sm')}</span>`;
+
+const MAYA={i:'M',c:'#86efac',from:'Maya Chen',to:'to you + 23 others',time:'9:14 AM',n:'2 msgs',subj:'December lab schedule + room change',
+ paras:[['Hi all, a few updates before the last stretch of the term.','First, the Thursday section is moving to Science Center 304 starting December 3.','The old room’s projector is being replaced, and facilities couldn’t promise it back in time.'],
+ ['Second, the final lab writeups are now due December 12 at 5 pm instead of the 10th.','Several of you asked for the weekend, and Dana agreed it was fair.','Please submit through the usual portal.'],
+ ['Third, we still need two volunteers for demo-day setup on the 14th.','It takes about an hour, and pizza is on us.'],
+ ['If the new room conflicts with anything, let me know by Monday so I can sort out alternatives.','Thanks for a great semester so far!']]};
+const SUMMARY=['Maya’s update for the lab sections.','Thursday moves to Science Center 304 from December 3, writeups are now due December 12, and she needs two demo-day volunteers.'];
+
+const topBar=(o={})=>`<div class="top"><div class="l"><button>${ic('chevL')}</button><span>${o.pos||'7 to go'}</span><button>${ic('chevR')}</button></div><div class="r"><div class="tog">${ic('eye','sm')}Brief</div><button style="width:auto;padding:0 8px;gap:4px;display:flex;align-items:center">${ic('check','sm')}5</button><button>${ic('x')}</button></div></div>`;
+const sp=(arr,on,mk)=>arr.map((s,i)=>`<span class="s ${i===on?'on':''}${i===mk?' mk':''}">${s}</span>`).join(' ');
+function doc(o={}){
+  const e=MAYA;
+  const paras=e.paras.map((p,pi)=>{const on=o.on&&o.on[0]===pi?o.on[1]:-1;const mk=o.mk&&o.mk[0]===pi?o.mk[1]:-1;return `<p class="${on>=0?'active':''} ${mk>=0?'marked':''}">${sp(p,on,mk)}</p>`}).join('');
+  const head=o.reading?`<div class="rdhdr"><div class="av" style="background:${e.c}">${e.i}</div><div class="t"><div class="a">${e.from} · ${e.n}</div><div class="b">${e.subj}</div></div></div><div class="prog"><i style="width:${o.prog||35}%"></i></div>`
+   :`<div class="who"><div class="av" style="background:${e.c}">${e.i}</div><div><div class="wr"><div class="snd">${e.from}</div><div class="meta">${e.time} · ${e.n}</div></div><div class="to">${e.to}</div></div></div><div class="subj">${e.subj}</div>`;
+  return `<div class="doc ${o.dim?'dim':''}"><div class="in">${head}<div class="body ${o.fade?'fade':''}" style="${o.offset?`margin-top:${o.offset}px`:''}">${paras}</div></div>${o.noActs?'':`<div class="acts"><button class="btn ${o.reading?'':'p'}">Archive</button><button class="btn">Reply</button><button class="btn">Snooze</button><button class="btn more">${ic('more')}</button></div>`}</div>`;
+}
+const ai=(label,sents,on,old)=>`<div class="ai ${old?'old':''}"><div class="lab">${MARK}${label}</div><div class="tx">${sents.map((s,i)=>`<span class="s ${i===on?'on':''}">${s}</span>`).join(' ')}</div></div>`;
+const you=(txt,listening)=>`<div class="you ${listening?'listening':''}"><div class="lab">${listening?`<span class="bars"><i style="height:6px"></i><i style="height:11px"></i><i style="height:8px"></i><i style="height:4px"></i></span>`:''}You</div><div class="tx">${txt}</div></div>`;
+function lane(o){
+  if(o.one) return `<div class="lane"><div class="one">${MARK}<span class="tx">${o.one}</span><span style="margin-left:auto;color:var(--t3)">${ic('chevU','sm')}</span></div></div>`;
+  return `<div class="lane ${o.live?'live':''}">${o.rcpt?`<div class="rcpt">${ic('check','sm')}<b>Archived</b> Parth’s email<span class="u">Undo</span></div>`:''}<div class="lhead"><span>About this email</span>${o.earlier?`<span class="earlier" style="text-transform:none;letter-spacing:0;font-weight:500">${o.earlier}</span>`:''}</div><div class="turns">${o.turns.join('')}${o.sweep?'<div class="sweep"></div>':''}</div></div>`;
+}
+const dock=(o={})=> o.transport?`<div class="dock"><button class="tb spd">1.0×</button><button class="tb">${ic('back')}</button><button class="tb m">${ic('pause')}</button><button class="tb">${ic('fwd')}</button><div class="st" style="justify-content:flex-end;margin-right:6px">${o.st||''}</div><div class="mic">${ic('mic')}</div></div>`
+ :`<div class="dock"><button class="kb">${ic('kb')}</button><div class="st">${o.ind==='dot'?'<i class="dot"></i>':o.ind==='spk'?ic('wave','sm'):''}${o.st}</div><div class="mic">${o.stop?'<i class="sq"></i>':ic('mic')}</div></div>`;
+
+const P={};
+P.intro={cap:'1 · Next email arrives. The email is a document; the summary is in the assistant lane, labelled, highlighted as it is spoken. The email steps back while the assistant talks.',
+ html:()=>topBar()+doc({dim:true,fade:true})+lane({live:true,rcpt:true,turns:[ai('Assistant · summary',SUMMARY,1)]})+dock({ind:'spk',st:'Speaking',stop:true})};
+P.idle={cap:'2 · Quiet. The email is bright again; the lane folds to one line (tap to open the conversation).',
+ html:()=>topBar()+doc({fade:true})+lane({one:'Summary: Thursday moves to SC 304 from Dec 3; writeups due Dec 12…'})+dock({ind:'dot',st:'Listening'})};
+P.hearing={cap:'3 · You speak. Your words appear in the lane, right under what you are answering — the reply will come just below.',
+ html:()=>topBar()+doc({dim:true,fade:true})+lane({live:true,turns:[ai('Assistant · summary',SUMMARY,-1,true),you('who’s Dana <span class="int">again</span>',true)]})+dock({ind:'dot',st:'Listening'})};
+P.thinking={cap:'4 · Working (>1 s): a quiet sweep where the answer will appear.',
+ html:()=>topBar()+doc({dim:true,fade:true})+lane({live:true,sweep:true,turns:[ai('Assistant · summary',SUMMARY,-1,true),you('who’s Dana again?')]})+dock({ind:'dot',st:'Thinking…',stop:true})};
+P.answer={cap:'5 · The answer, labelled and highlighted as spoken; nothing is added to the email.',
+ html:()=>topBar()+doc({dim:true,fade:true})+lane({live:true,earlier:'summary ›',turns:[you('who’s Dana again?'),ai('Assistant',['Dana Ortiz, the course head.','She sent the syllabus in September and approved the new deadline.'],1)]})+dock({ind:'spk',st:'Speaking',stop:true})};
+P.reading={cap:'6 · “Read it.” Now the email is the focus: who/subject stay, the sentence is tinted; the lane is one line; the controls become a transport.',
+ html:()=>topBar()+doc({reading:true,on:[1,0],offset:0,noActs:false})+lane({one:'Reading Maya’s email · 1:10 left'})+dock({transport:true})};
+P.interrupt={cap:'7 · You interrupt mid-read. The place is kept (grey mark); the email steps back; the exchange happens in the lane; then reading resumes at the mark.',
+ html:()=>topBar()+doc({reading:true,dim:true,mk:[1,1],prog:42})+lane({live:true,turns:[you('wait — who’s Dana?'),ai('Assistant',['Dana Ortiz, the course head.','Back to the email —'],0)]})+dock({ind:'spk',st:'Answering · reading paused',stop:true})};
+const QUEUE=[['Maya Chen','December lab schedule + room change'],['Registrar','Final exam room assignments'],['Jordan Pike','Re: demo day equipment list'],['GitHub','[flomail] Dependabot alerts'],['Ana Ruiz','Coffee next week?']];
+const rail=()=>`<aside class="rail"><div class="b">FloMail · Voice</div><div class="lb">✓ 5 done</div><div class="lb">Queue</div>${QUEUE.map((q,i)=>`<div class="it ${i===0?'cur':''}"><div class="n">${q[0]}</div><div class="s">${q[1]}</div></div>`).join('')}</aside>`;
+const D={};
+D.answer={html:()=>`<div class="desk">${rail()}<div class="dcol">${topBar()}${doc({dim:true})}</div><div class="lcol">${lane({live:true,turns:[ai('Assistant · summary',SUMMARY,-1,true),you('who’s Dana again?'),ai('Assistant',['Dana Ortiz, the course head.','She sent the syllabus in September and approved the new deadline.'],1)]})}${dock({ind:'spk',st:'Speaking',stop:true})}</div></div>`};
+D.reading={html:()=>`<div class="desk">${rail()}<div class="dcol">${topBar()}${doc({reading:true,on:[1,0]})}</div><div class="lcol">${lane({turns:[ai('Assistant · summary',SUMMARY,-1,true)]})}${dock({transport:true,st:'Reading · 1:10 left'})}</div></div>`};
+
+const q=new URLSearchParams(location.search), root=document.getElementById('root');
+const frame=(h)=>`<div class="phone"><div class="status"><span>9:41</span><span style="font-size:12px">▮▮▮ 100%</span></div>${h}<div class="home"><i></i></div></div>`;
+if(q.get('sheet')==='phone'){const keys=(q.get('only')||Object.keys(P).join(',')).split(',');root.innerHTML=`<div class="sheetview">${keys.map(k=>`<figure>${frame(P[k].html())}<figcaption>${P[k].cap}</figcaption></figure>`).join('')}</div>`;}
+else if(q.get('d')==='desktop'){root.innerHTML=D[q.get('s')||'answer'].html();}
+else root.innerHTML=frame(P[q.get('s')||'intro'].html());
+</script></body></html>
