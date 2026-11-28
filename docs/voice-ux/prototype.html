@@ -188,6 +188,9 @@ svg{display:block}
 .srcs b{font-weight:600;color:var(--t2);margin-right:4px}
 .pmeta{font-size:13px;color:var(--t3);margin-top:4px}
 
+.sheet2{position:absolute;left:0;right:0;bottom:60px;background:var(--bg-raised);border-top:1px solid var(--border-2);border-radius:18px 18px 0 0;padding:10px 20px 18px;z-index:4}
+.sheet2 .grab{width:36px;height:4px;border-radius:2px;background:#3a3a3a;margin:0 auto 10px}
+.shx{position:absolute;right:10px;top:8px;width:36px;height:36px;display:grid;place-items:center;color:var(--t3)}
 /* sheet */
 .sheetview{display:flex;flex-wrap:wrap;gap:28px;padding:28px;background:#000;width:max-content}
 .sheetview figure{display:flex;flex-direction:column;gap:10px}
@@ -303,6 +306,7 @@ function emailCard(e, o={}){
     ${o.notes||''}
     ${o.draft||''}
   </div>
+  ${o.overlay||''}
   ${outcome(o.outcome)}
   ${actions(o.actions||[['Reply','p'],'Archive','Snooze','more'])}
   </div></div>`;
@@ -378,12 +382,11 @@ const resultsCard = (o={}) => `<div class="cardwrap"><div class="card"><div clas
 P.searching = { cap:'T1 · Mail search running (>1 s): plain-words status, no raw syntax', html: () => topStrip()+emailCard(E.parth)+dock({status:'Searching all mail for Maya · lab…', sweep:true, cap:'find Maya’s email about the lab', btn:'stop'}) };
 P.results = { cap:'T2 · Results card in focus; the row being spoken carries the bar', html: () => topStrip({pos:'3 results'})+resultsCard({t1:1})+dock({ind:'spk', status:'Speaking', btn:'stop'}) };
 P.resultopen = { cap:'T3 · “Open the second one”: the results become the queue (2 of 3)', html: () => topStrip({pos:'2 of 3 results'})+emailCard({...E.maya, subject:'Lab writeup rubric', time:'Nov 3', count:1, words:40, body:['Hi all,','Attached is the rubric for the final writeups. Please read it before you start.','— Maya'], read:'15 s'},{actions:[['Move to inbox','p'],'Reply','Snooze','more']})+dock({status:'Listening'}) };
-P.webanswer = { cap:'T4 · Unrelated web question: answer sheet over the email; sources row; email strip on top', html: () => topStrip()+`<div class="strip"><div class="av" style="background:#93c5fd">P</div><span>‹ Parth Nikumbh · Happy Thanksgiving!!!</span></div>`+`<div class="cardwrap"><div class="card"><div class="scroll">
+P.webanswer = { cap:'T4 · Unrelated web question: content-sized sheet over the email body; header and actions stay live', html: () => topStrip()+emailCard(E.parth,{notes:'', overlay:`<div class="sheet2"><div class="grab"></div><div class="shx">${ic('x','sm')}</div>
   <div class="note"><div class="q">You · will it rain in Boston tomorrow?</div><div class="a t1bar">Probably not — a 10% chance, clearing by noon, high of 41°F.</div></div>
-  <div class="srcs"><span><b>1</b>weather.gov · today</span><span><b>2</b>weather.com · 2 h</span><span>+3</span></div>
-  </div>${actions(['Back to email','more'])}</div></div>`+dock({ind:'spk', status:'Speaking', btn:'stop'}) };
+  <div class="srcs"><span><b>w1</b>weather.gov · today</span><span><b>w2</b>weather.com · 2 h</span></div></div>`})+dock({ind:'spk', status:'Speaking', btn:'stop'}) };
 P.webnote = { cap:'T5 · Web question about the email: the answer is a note in the card, with sources', html: () => topStrip()+emailCard(E.parth,{notes:`<div class="notes"><div class="note"><div class="q">You · is Jefferson 256 still the physics lab room?</div><div class="a t1bar">Yes — the department’s spring schedule still lists Jefferson 256 for office hours.</div><div class="srcs"><span><b>1</b>physics.harvard.edu · Oct</span></div></div></div>`})+dock({ind:'spk', status:'Speaking', btn:'stop'}) };
-P.page = { cap:'T6 · Opened a source: page card with Read; reading works like email', html: () => topStrip()+`<div class="strip"><div class="av" style="background:#93c5fd">P</div><span>‹ Parth Nikumbh · Happy Thanksgiving!!!</span></div>`+`<div class="cardwrap"><div class="card"><div class="scroll">
+P.page = { cap:'T6 · “Open the first one”: page card with Read; “back” returns to the email', html: () => topStrip({pos:'web page'})+`<div class="cardwrap"><div class="card"><div class="scroll">
   <div class="sender">weather.gov</div><div class="subject" style="margin-top:4px">Boston, MA — 7-day forecast</div><div class="pmeta">Updated 6:40 AM · 2 min</div><div class="sep"></div>
   <div class="preview"><p>Tomorrow: Mostly sunny after a slight chance of morning showers. High near 41. West wind 10 to 15 mph. Chance of precipitation is 10%.</p><p>Saturday: Sunny, with a high near 44.</p><p>Saturday night: Partly cloudy, with a low around 30.</p></div>
   <div class="readrow"><button class="tbtn">${ic('play','sm')}Read · 2 min</button></div></div>${actions(['Back to email','more'])}</div></div>`+dock({status:'Listening'}) };
