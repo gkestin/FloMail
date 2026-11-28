@@ -27,7 +27,7 @@ import s from './v2.module.css';
  * a line cut by a barge-in ends with "—"; a line never heard is shown whole, muted. Marks
  * its line (`[data-lane-item]`) with data-pending / data-speaking / data-unspoken.
  */
-export function SpokenText({ text, speechKey, reveals, exact, onActive }: { text: string; speechKey?: string; reveals: RevealStore; exact: boolean; onActive?: (el: HTMLElement) => void }) {
+export function SpokenText({ text, speechKey, reveals, exact, onActive, showPending }: { text: string; speechKey?: string; reveals: RevealStore; exact: boolean; onActive?: (el: HTMLElement) => void; /** Not heard yet: shown whole, untinted (the collapsed line keeps something to show). */ showPending?: boolean }) {
   const ref = useRef<HTMLSpanElement>(null);
   const sentences = useMemo(() => splitSentences(text), [text]);
   const onActiveRef = useRef(onActive);
@@ -46,7 +46,7 @@ export function SpokenText({ text, speechKey, reveals, exact, onActive }: { text
       let on = -1;
       spans.forEach((el, i) => {
         const sn = sentences[i];
-        const visible = r.cut ? sn.end <= r.shown : sn.start < r.shown;
+        const visible = r.pending && showPending ? true : r.cut ? sn.end <= r.shown : sn.start < r.shown;
         el.hidden = !visible;
         const lit = !!r.active && visible && sn.start < r.active.end && sn.end > r.active.start;
         if (lit) {
@@ -72,7 +72,7 @@ export function SpokenText({ text, speechKey, reveals, exact, onActive }: { text
     };
     apply();
     return reveals.subscribe(apply);
-  }, [text, sentences, speechKey, reveals, exact]);
+  }, [text, sentences, speechKey, reveals, exact, showPending]);
   return (
     <span ref={ref}>
       {sentences.map((sn, i) => (
@@ -130,6 +130,11 @@ export interface LaneApi {
   onLevel: (fn: (level: number) => void) => () => void;
   /** Keeps a sentence being heard in view (the lane follows the voice). */
   follow?: (el: HTMLElement) => void;
+  /**
+   * The displayed email's summary in the desktop side column (VOICE-UX-V2 §12.6): rendered as the
+   * summary block (its label with the category, tappable sentences); null → a plain AI line.
+   */
+  summaryBlock?: (item: LaneItemOf<'assistant'>) => ReactNode | null;
 }
 
 function Bars({ onLevel }: { onLevel: LaneApi['onLevel'] }) {
@@ -213,6 +218,13 @@ const UserLine = memo(function UserLine({ item, api, live }: { item: LaneItemOf<
 });
 
 function AiLine({ item, api, old }: { item: LaneItemOf<'assistant'>; api: LaneApi; old: boolean }) {
+  const block = item.role === 'summary' ? api.summaryBlock?.(item) : null;
+  if (block)
+    return (
+      <div className={s.ai} data-lane-item="ai" data-testid="vf-lane-ai" data-role="summary" data-key={item.key}>
+        {block}
+      </div>
+    );
   const t = api.item(item.key);
   const text = t && (t.kind === 'assistant' || t.kind === 'summary') ? t.text : '';
   const streaming = !!(t && t.kind === 'assistant' && t.streaming);
@@ -294,6 +306,17 @@ function Line({ item, api, old, liveUserId }: { item: LaneItem; api: LaneApi; ol
   }
 }
 
+/** Lines in time order (dividers of side questions included): the stage's conversation and the lane's groups. */
+export function LaneLines({ items, api, liveUserId, lastAiId, old = false }: { items: LaneItem[]; api: LaneApi; liveUserId: string | null; lastAiId: string | null; old?: boolean }) {
+  return (
+    <>
+      {items.map((x) => (
+        <Line key={x.id} item={x} api={api} old={old || (x.kind === 'assistant' && x.id !== lastAiId)} liveUserId={liveUserId} />
+      ))}
+    </>
+  );
+}
+
 // ── the outcome row ───────────────────────────────────────────────────────────
 
 export interface OutcomeHandlers {
@@ -307,7 +330,7 @@ export interface OutcomeHandlers {
   nameFor: (address: string) => string;
 }
 
-function PinRow({ row, h }: { row: PinnedRow; h: OutcomeHandlers }) {
+function PinRow({ row, h, ackKey, reveals }: { row: PinnedRow; h: OutcomeHandlers; ackKey?: string; reveals?: RevealStore }) {
   if (row.type === 'failure') {
     const f = row.failure;
     return (
@@ -369,7 +392,17 @@ function PinRow({ row, h }: { row: PinnedRow; h: OutcomeHandlers }) {
   return (
     <div className={[s.pin, row.dim ? s.pinDim : ''].join(' ')} data-testid="vf-pin" data-kind={r.kind} data-dim={row.dim ? '1' : '0'} data-count={row.count}>
       <Icon name={icon} small />
-      <span className={s.pinWhat}>{merged ? `${r.what.split(' ')[0]} ${row.count}` : r.what}</span>
+      <span className={s.pinWhat}>
+        {reveals && ackKey ? (
+          <AckTint ackKey={ackKey} reveals={reveals}>
+            {merged ? `${r.what.split(' ')[0]} ${row.count}` : r.what}
+          </AckTint>
+        ) : merged ? (
+          `${r.what.split(' ')[0]} ${row.count}`
+        ) : (
+          r.what
+        )}
+      </span>
       <span className={s.pinWho}>{!merged && r.who ? `· ${r.who}` : ''}</span>
       {r.kind === 'preference' ? (
         <button className={s.pinAct} onClick={h.onEditPreference} data-testid="vf-undo">
@@ -384,17 +417,21 @@ function PinRow({ row, h }: { row: PinnedRow; h: OutcomeHandlers }) {
   );
 }
 
-/** One or two rows (failure + pending at most), each with one onset; nothing moves when one comes or goes. */
-export function OutcomeRows({ rows, h }: { rows: PinnedRow[]; h: OutcomeHandlers }) {
+/**
+ * The outcome row (§10.6, §11.1): fixed directly above the action bar — one or two rows (failure +
+ * pending at most), each with one onset; nothing moves when one comes or goes. `ackKey`: the words
+ * of the receipt's action (a Full-mode "Archived."), tinted on the row while heard (§10.11).
+ */
+export function OutcomeRows({ rows, h, ackKey, reveals }: { rows: PinnedRow[]; h: OutcomeHandlers; ackKey?: string; reveals?: RevealStore }) {
   const reduced = useReducedMotion();
   if (!rows.length) return null;
   return (
-    <div className={s.pins} aria-live="polite">
+    <div className={s.pins} aria-live="polite" data-testid="vf-outcome-rows">
       {rows.map((row) => {
         const key = row.type === 'failure' ? row.failure.id : row.type === 'pending' ? `p-${row.pending.id}` : row.type === 'sending' ? `s-${row.pending.draftId}` : `r-${row.receipt.id}`;
         return (
           <motion.div key={key} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: reduced ? 0.15 : 0.18 }}>
-            <PinRow row={row} h={h} />
+            <PinRow row={row} h={h} ackKey={row.type === 'receipt' ? ackKey : undefined} reveals={reveals} />
           </motion.div>
         );
       })}
@@ -420,12 +457,10 @@ export interface LaneProps {
   reading: boolean;
   /** A line is streaming (aria-busy: only finished lines are announced, §10.17). */
   busy: boolean;
-  rows: PinnedRow[];
-  outcome: OutcomeHandlers;
 }
 
 /** The lane: groups by subject (older ones fold behind "Earlier ›" on a phone, muted on desktop), the sweep, the outcome row. */
-export function Lane({ lane, api, liveUserId, desktop, expanded, onExpand, live, sweep, reading, busy, rows, outcome }: LaneProps) {
+export function Lane({ lane, api, liveUserId, desktop, expanded, onExpand, live, sweep, reading, busy }: LaneProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const [showEarlier, setShowEarlier] = useState(false);
@@ -466,7 +501,7 @@ export function Lane({ lane, api, liveUserId, desktop, expanded, onExpand, live,
           <span className={s.oneLab}>{one.kind === 'assistant' ? one.label : one.kind === 'note' ? '' : ''}</span>
           <span className={s.oneTx}>
             {one.kind === 'assistant' ? (
-              <SpokenText text={lineText(api, one)} speechKey={one.key} reveals={api.reveals} exact={api.exact} />
+              <SpokenText text={lineText(api, one)} speechKey={one.key} reveals={api.reveals} exact={api.exact} showPending />
             ) : (
               one.text
             )}
@@ -518,7 +553,6 @@ export function Lane({ lane, api, liveUserId, desktop, expanded, onExpand, live,
         </div>
       )}
       {collapsed}
-      <OutcomeRows rows={rows} h={outcome} />
     </section>
   );
 }

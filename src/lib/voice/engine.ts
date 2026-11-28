@@ -72,6 +72,8 @@ export interface TurnContext {
   displayedThreadId?: string;
   /** Where the reader is, while the email on screen has a reading place. */
   reading?: ReadingReport;
+  /** The AI summary sentence last heard or tapped (VOICE-UX-V2 §12.7.1: "where does it say that?"). */
+  summarySentence?: { threadId: string; sentence: number };
 }
 
 export interface VoiceEngineOptions {
@@ -818,6 +820,7 @@ export class VoiceEngine {
         if (ctx.attention) request.voice.attention = ctx.attention;
         if (displayed) request.voice.displayedThreadId = displayed;
         if (ctx.reading) request.voice.reading = ctx.reading;
+        if (ctx.summarySentence) request.voice.summarySentence = ctx.summarySentence;
         if (what.cardAction) request.voice.cardAction = what.cardAction;
       }
       if (what.text !== undefined) request.text = what.text;

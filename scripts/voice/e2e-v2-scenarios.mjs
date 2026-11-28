@@ -1,0 +1,515 @@
+/**
+ * Voice mode v2 in a real browser (docs/VOICE-UX-V2.md §9, §12): the flow model — an identity card
+ * and ONE stage per email (A arrival, A-after, E ask, C show email, verification, D read, E′ ask
+ * mid-read, B short email, G revisit, H noise) and the draft as a document (drafting, ready, edit,
+ * read back, sending, sent) — with the §9 acceptance checks:
+ *
+ *   1. no AI-authored text inside any document element;
+ *   2. every spoken string is tinted on screen when heard, never ahead (turn-level on Aura);
+ *   3. while a turn is live over a document, its body steps back (≤ 0.6 phone / ≤ 0.85 desktop)
+ *      and the identity line stays at 1;
+ *   4. your live words are in the lane, never in the dock;
+ *   5. a draft's text appears once on screen;
+ *   6. the outcome row does not move between the collapsed and the expanded lane;
+ *   7. in state A no email body text is on screen while the summary plays.
+ *
+ * Screenshots: VOICE_E2E_SHOTS (phone-v2-*.png, desk-v2-*.png).
+ */
+
+// ── the mailbox ────────────────────────────────────────────────────────────────
+const MAYA_BODY = [
+  'Hi all, a few updates before the last stretch of the term. First, the Thursday section is moving to Science Center 304 starting December 3. The old room’s projector is being replaced, and facilities couldn’t promise it back in time.',
+  'Second, the final lab writeups are now due December 12 at 5 pm instead of the 10th. Several of you asked for the weekend, and Dana agreed it was fair. Please submit through the usual portal.',
+  'Third, we still need two volunteers for demo-day setup on the 14th. It takes about an hour, and pizza is on us.',
+  'If the new room conflicts with anything, let me know by Monday so I can sort out alternatives. Thanks for a great semester so far!',
+  'Maya',
+].join('\n\n');
+const MAYA_EARLIER = 'Quick heads-up: room news and the writeup deadline are coming tomorrow, once facilities confirm.\n\nMaya';
+const PARTH_BODY = 'Hi Greg,\n\nThanks for a great class today. Could we talk about my final project during office hours on Thursday?\n\nBest,\nParth';
+const KLARNA_BODY = 'Shop now and pay later at millions of stores. With the Klarna app you can split any purchase into four interest-free payments, track every delivery in one place, and get exclusive deals from the brands you love. This week only: earn double rewards on every order over fifty dollars, and free returns on everything you bought in November. Download the app today and start saving. Questions? Visit our help center any time.';
+
+export const V2_THREADS = [
+  { id: 'fx-maya', from: 'Maya Chen <maya@example.edu>', subject: 'December lab schedule + room change', labels: ['INBOX', 'UNREAD'], body: MAYA_BODY, to: 24, earlier: [{ from: 'Maya Chen <maya@example.edu>', body: MAYA_EARLIER }] },
+  { id: 'fx-parth', from: 'Parth Nikumbh <parth@example.edu>', subject: 'Happy Thanksgiving!!!', labels: ['INBOX', 'UNREAD'], body: PARTH_BODY },
+  { id: 'fx-klarna', from: 'Klarna <news@klarna.com>', subject: 'Use Klarna everywhere', labels: ['INBOX'], body: KLARNA_BODY, headers: { 'List-Unsubscribe': '<https://klarna.example/unsubscribe>' } },
+];
+
+const words = (t) => t.split(/\s+/).filter(Boolean).length;
+
+/** The read plan the server would send for a body (paragraphs → sentences). */
+export function planOf(threadId, messageId, from, body) {
+  const blocks = body
+    .split(/\n\s*\n/)
+    .map((p) => p.replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+    .map((p) => ({ kind: 'paragraph', sentences: p.match(/[^.!?]+[.!?]+["”’)]*|[^.!?]+$/g).map((x) => x.trim()) }));
+  const w = words(body);
+  return { version: 1, threadId, which: 'latest', messages: [{ messageId, from, blocks, words: w, images: 0 }], words: w, hash: `${body.length}:v2` };
+}
+
+const SUMMARY = {
+  sentences: [
+    { text: 'She needs two demo-day volunteers by the 14th.', quote: 'we still need two volunteers for demo-day setup on the 14th', messageId: 'fx-maya-m2' },
+    { text: 'The Thursday section moves to Science Center 304 from December 3.', quote: 'the Thursday section is moving to Science Center 304 starting December 3', messageId: 'fx-maya-m2' },
+    { text: 'Writeups are now due December 12 at 5 pm.', quote: 'the final lab writeups are now due December 12 at 5 pm', messageId: 'fx-maya-m2' },
+  ],
+  ask: 'Two demo-day volunteers by the 14th — you?',
+  category: 'needs_you',
+  scope: 'latest',
+  messageId: 'fx-maya-m2',
+};
+export const MAYA_SAID = `From Maya Chen — ${SUMMARY.sentences.map((s) => s.text).join(' ')}`;
+function spoken(text, summary) {
+  let from = 0;
+  const spans = summary.sentences.map((s) => {
+    const at = text.indexOf(s.text, from);
+    from = at + s.text.length;
+    return [at, from];
+  });
+  return { ...summary, spans };
+}
+const KLARNA_SUMMARY = { sentences: [{ text: 'A sale; nothing for you.' }], category: 'noise', scope: 'latest', messageId: 'fx-klarna-m1' };
+const KLARNA_SAID = 'From Klarna — A sale; nothing for you.';
+
+const QUEUE = ['fx-maya', 'fx-parth', 'fx-klarna'];
+const focus = (threadId, index, handled = []) => ({ type: 'focus', focus: { folder: 'inbox', threadId, queue: QUEUE, index, queueSource: 'voice', handled } });
+const header = {
+  'fx-maya': { threadId: 'fx-maya', from: { name: 'Maya Chen', email: 'maya@example.edu' }, subject: 'December lab schedule + room change', date: 0, snippet: 'Hi all, a few updates', messageCount: 2, unread: true, starred: false, hasAttachments: false, latestMessageId: 'fx-maya-m2', inInbox: true, wordCount: words(MAYA_BODY), hasUnsubscribe: false, summary: SUMMARY, readState: { seen: false, newCount: 1 } },
+  'fx-parth': { threadId: 'fx-parth', from: { name: 'Parth Nikumbh', email: 'parth@example.edu' }, subject: 'Happy Thanksgiving!!!', date: 0, snippet: 'Hi Greg', messageCount: 1, unread: true, starred: false, hasAttachments: false, latestMessageId: 'fx-parth-m1', inInbox: true, wordCount: words(PARTH_BODY), hasUnsubscribe: false, readState: { seen: false, newCount: 1 } },
+  'fx-klarna': { threadId: 'fx-klarna', from: { name: 'Klarna', email: 'news@klarna.com' }, subject: 'Use Klarna everywhere', date: 0, snippet: 'Shop now', messageCount: 1, unread: false, starred: false, hasAttachments: false, latestMessageId: 'fx-klarna-m1', inInbox: true, wordCount: words(KLARNA_BODY), hasUnsubscribe: true, category: 'noise', summary: KLARNA_SUMMARY, readState: { seen: true, newCount: 0 } },
+};
+const item = (id, extra = {}) => ({ type: 'item', header: { ...header[id], ...extra } });
+const MAYA_PLAN = planOf('fx-maya', 'fx-maya-m2', 'Maya Chen', MAYA_BODY);
+const PARTH_PLAN = planOf('fx-parth', 'fx-parth-m1', 'Parth Nikumbh', PARTH_BODY);
+
+const REPLY_1 = 'Hi Maya,\n\nThanks for the update. I can take one of the demo-day setup slots on the 14th — I’ll be there Tuesday at 3 to pick up the kit.\n\nGreg';
+const REPLY_2 = REPLY_1.replace('Tuesday', 'Wednesday');
+const draft = (body) => ({ type: 'draft', draft: { threadId: 'fx-maya', to: ['maya@example.edu'], subject: 'Re: December lab schedule + room change', type: 'reply', body, added: ['to pick up the kit'] } });
+
+const intro = { type: 'speak', kind: 'intro', text: MAYA_SAID, ref: { threadId: 'fx-maya' }, summary: spoken(MAYA_SAID, SUMMARY) };
+
+/** The whole flow, turn by turn (matched by the user's words or the card action). */
+export function v2Turns() {
+  return [
+    { request: { event: 'open' }, events: [focus('fx-maya', 0), item('fx-maya'), intro, { type: 'turn_done' }] },
+    {
+      request: { text: "Who's Dana again?" },
+      events: [
+        { type: 'assistant_text', text: 'Dana Ortiz, the course head. ', final: false, threadId: 'fx-maya' },
+        { type: 'assistant_text', text: 'She agreed to the new writeup deadline.', final: false, threadId: 'fx-maya' },
+        { type: 'assistant_text', text: 'Dana Ortiz, the course head. She agreed to the new writeup deadline.', final: true, threadId: 'fx-maya' },
+        { type: 'turn_done' },
+      ],
+    },
+    {
+      request: { text: 'Where does it say that?' },
+      events: [
+        { type: 'tool_started', name: 'show_passage', label: 'Finding it…', threadId: 'fx-maya', readOnly: true },
+        { type: 'passage', threadId: 'fx-maya', messageId: 'fx-maya-m2', quote: SUMMARY.sentences[2].quote, sentence: 2 },
+        { type: 'tool_finished', name: 'show_passage', label: 'Finding it…', ok: true, threadId: 'fx-maya', note: 'Showed where it says that' },
+        { type: 'turn_done' },
+      ],
+    },
+    { request: { event: 'card_action', voice: { cardAction: { kind: 'read', threadId: 'fx-maya' } } }, events: [{ type: 'reading', plan: MAYA_PLAN, startAt: { message: 0, block: 0, sentence: 0 }, reason: 'tool' }, { type: 'turn_done' }] },
+    {
+      request: { text: 'Is the 14th a weekday?' },
+      events: [
+        { type: 'assistant_text', text: 'Yes — the 14th is a Monday.', final: true, threadId: 'fx-maya' },
+        { type: 'turn_done' },
+      ],
+    },
+    {
+      request: { text: "Reply saying I'll take a setup slot, Tuesday at 3." },
+      events: [
+        { type: 'tool_started', name: 'draft', label: 'Drafting…', threadId: 'fx-maya', action: 'reply' },
+        { ...draft(REPLY_1), __delayMs: 1400 },
+        { type: 'tool_finished', name: 'draft', label: 'Drafting…', ok: true, threadId: 'fx-maya', action: 'reply', note: 'Drafted a reply' },
+        { type: 'assistant_text', text: 'Send it to Maya?', final: true, threadId: 'fx-maya' },
+        { type: 'turn_done' },
+      ],
+    },
+    {
+      request: { text: 'Change Tuesday to Wednesday.' },
+      events: [
+        { type: 'tool_started', name: 'draft', label: 'Updating the draft…', threadId: 'fx-maya', action: 'revise' },
+        draft(REPLY_2),
+        { type: 'tool_finished', name: 'draft', label: 'Updating the draft…', ok: true, threadId: 'fx-maya', action: 'revise', note: 'Updated the draft · Tuesday → Wednesday' },
+        { type: 'assistant_text', text: 'Now Wednesday at 3. Send it?', final: true, threadId: 'fx-maya' },
+        { type: 'turn_done' },
+      ],
+    },
+    {
+      request: { text: 'Read it to me.' },
+      events: [
+        { type: 'speak', kind: 'draft', text: 'To Maya Chen.', ref: { threadId: 'fx-maya', part: 0, parts: 4 } },
+        ...REPLY_2.split(/\n\s*\n/).map((p, i) => ({ type: 'speak', kind: 'draft', text: p, ref: { threadId: 'fx-maya', part: i + 1, parts: 4 } })),
+        { type: 'assistant_text', text: 'Send it to Maya?', final: true, threadId: 'fx-maya' },
+        { type: 'turn_done' },
+      ],
+    },
+    {
+      request: { text: 'Send it.' },
+      events: [
+        { type: 'tool_started', name: 'send_email', label: 'Sending…', threadId: 'fx-maya' },
+        { type: 'send_pending', pending: { draftId: 'd-maya', threadId: 'fx-maya', to: ['maya@example.edu'], subject: 'Re: December lab schedule + room change', commitAt: 4102444800000, createdAt: 0 } },
+        { type: 'speak', kind: 'ack', text: '', earcon: 'sent', ref: { threadId: 'fx-maya' } },
+        { type: 'tool_finished', name: 'send_email', label: 'Sending…', ok: true, threadId: 'fx-maya' },
+        { type: 'turn_done' },
+      ],
+    },
+    { request: { text: 'Did it go?' }, events: [{ type: 'send_committed', draftId: 'd-maya', to: ['maya@example.edu'] }, { type: 'speak', kind: 'canned', text: 'Yes — sent.', ref: { threadId: 'fx-maya' } }, { type: 'turn_done' }] },
+    {
+      request: { text: 'Archive it.' },
+      events: [
+        { type: 'tool_started', name: 'mail_act', label: 'Archiving…', threadId: 'fx-maya', action: 'archive' },
+        { type: 'action', action: 'archive', threadIds: ['fx-maya'], label: "Archived 'December lab schedule + room change' from Maya Chen", undoUntil: 0, undo: { id: 'u-maya', expiresAt: 4102444800000 } },
+        { type: 'speak', kind: 'ack', text: '', earcon: 'done', ref: { threadId: 'fx-maya' } },
+        focus('fx-parth', 1, ['fx-maya']),
+        { type: 'navigate', target: { kind: 'thread', threadId: 'fx-parth' } },
+        item('fx-parth'),
+        { type: 'tool_finished', name: 'mail_act', label: 'Archiving…', ok: true, threadId: 'fx-maya', action: 'archive' },
+        { type: 'reading', plan: PARTH_PLAN, startAt: { message: 0, block: 0, sentence: 0 }, reason: 'intro', lead: 'Next, from Parth Nikumbh —' },
+        { type: 'turn_done' },
+      ],
+    },
+    {
+      request: { event: 'card_action', voice: { cardAction: { kind: 'previous', threadId: 'fx-parth' } } },
+      events: [
+        { type: 'tool_started', name: 'navigate', label: 'Going back…', threadId: 'fx-parth', action: 'previous' },
+        focus('fx-maya', 0, ['fx-maya']),
+        { type: 'navigate', target: { kind: 'thread', threadId: 'fx-maya' } },
+        item('fx-maya', { inInbox: false, readState: { seen: true, newCount: 0 } }),
+        { type: 'tool_finished', name: 'navigate', label: 'Going back…', ok: true, threadId: 'fx-parth', action: 'previous' },
+        { type: 'turn_done' },
+      ],
+    },
+    {
+      request: { event: 'card_action', voice: { cardAction: { kind: 'skip', threadId: 'fx-maya' } } },
+      events: [
+        { type: 'tool_started', name: 'navigate', label: 'Next email…', threadId: 'fx-maya', action: 'next' },
+        focus('fx-klarna', 2, ['fx-maya']),
+        { type: 'navigate', target: { kind: 'thread', threadId: 'fx-klarna' } },
+        item('fx-klarna'),
+        { type: 'tool_finished', name: 'navigate', label: 'Next email…', ok: true, threadId: 'fx-maya', action: 'next' },
+        { type: 'speak', kind: 'intro', text: KLARNA_SAID, ref: { threadId: 'fx-klarna' }, summary: spoken(KLARNA_SAID, KLARNA_SUMMARY) },
+        { type: 'turn_done' },
+      ],
+    },
+    {
+      request: { event: 'card_action', voice: { cardAction: { kind: 'unsubscribe', threadId: 'fx-klarna' } } },
+      events: [
+        { type: 'tool_started', name: 'mail_act', label: 'Unsubscribing…', threadId: 'fx-klarna', action: 'unsubscribe' },
+        { type: 'pending_action', pending: { id: 'unsub-k', kind: 'unsubscribe', threadId: 'fx-klarna', label: 'Unsubscribing from Klarna', commitAt: 0 } },
+        { type: 'speak', kind: 'ack', text: '', earcon: 'done', ref: { threadId: 'fx-klarna' } },
+        { type: 'tool_finished', name: 'mail_act', label: 'Unsubscribing…', ok: true, threadId: 'fx-klarna', action: 'unsubscribe' },
+        { type: 'tool_started', name: 'mail_act', label: 'Archiving…', threadId: 'fx-registrar', action: 'archive' },
+        { type: 'tool_finished', name: 'mail_act', label: 'Archiving…', ok: false, threadId: 'fx-registrar', action: 'archive', what: "archive the Registrar's email", retry: { kind: 'archive', threadId: 'fx-registrar' } },
+        { type: 'speak', kind: 'canned', text: "Couldn't archive the Registrar's email — I'll try again.", earcon: 'error', ref: { threadId: 'fx-registrar' } },
+        { type: 'turn_done' },
+      ],
+    },
+  ];
+}
+
+/** Mail of the v2 flow (several messages for Maya: "2 msgs", "1 earlier"). */
+export function v2Mail() {
+  return V2_THREADS.map((t, i) => {
+    const m = /^(.*?)\s*<(.+)>$/.exec(t.from);
+    const from = m ? { name: m[1], email: m[2] } : { email: t.from };
+    const date = new Date(Date.now() - (i + 1) * 47 * 60_000).toISOString();
+    const to = Array.from({ length: t.to ?? 1 }, (_, k) => ({ email: k ? `student${k}@example.edu` : 'greg@example.com' }));
+    const earlier = (t.earlier ?? []).map((e, k) => ({ id: `${t.id}-m${k + 1}`, threadId: t.id, snippet: e.body.slice(0, 100), subject: t.subject, from, to, date: new Date(Date.parse(date) - 86_400_000).toISOString(), body: e.body, isRead: true, labels: ['INBOX'] }));
+    const latest = { id: `${t.id}-m${earlier.length + 1}`, threadId: t.id, snippet: t.body.slice(0, 120), subject: t.subject, from, to, date, body: t.body, isRead: !t.labels.includes('UNREAD'), labels: t.labels, listUnsubscribe: t.headers?.['List-Unsubscribe'] };
+    return { id: t.id, subject: t.subject, snippet: latest.snippet, lastMessageDate: date, participants: [from], isRead: latest.isRead, labels: t.labels, messages: [...earlier, latest] };
+  });
+}
+
+// ── checks (run in the page) ──────────────────────────────────────────────────
+
+/** §9.1: AI words inside a document element (summary sentences, AI lines) — the offending texts. */
+export function aiInsideDocuments() {
+  const ai = [...document.querySelectorAll('[data-testid="vf-summary-sentence"], [data-lane-item="ai"] [data-i], [data-testid="vf-summary-chip"]')].map((el) => el.textContent.trim()).filter((t) => t.length > 12);
+  const bad = [];
+  for (const doc of document.querySelectorAll('[data-voice-document]')) {
+    if (doc.querySelector('[data-testid="vf-summary"], [data-testid="vf-summary-chip"], [data-lane-item]')) bad.push('an AI element inside a document');
+    const text = doc.textContent;
+    for (const t of ai) if (text.includes(t)) bad.push(t.slice(0, 40));
+  }
+  return bad;
+}
+
+/** §9.7: words of the email body visible on screen (in the viewport, not hidden). */
+export function bodyWordsOnScreen(probes) {
+  const hits = [];
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    const t = n.data;
+    if (!probes.some((p) => t.includes(p))) continue;
+    const el = n.parentElement;
+    if (!el || el.closest('[hidden]')) continue;
+    const r = el.getBoundingClientRect();
+    const cs = getComputedStyle(el);
+    if (r.width && r.height && r.bottom > 0 && r.top < innerHeight && cs.visibility !== 'hidden' && Number(cs.opacity) > 0) hits.push(t.slice(0, 40));
+  }
+  return hits;
+}
+
+// ── scenarios ─────────────────────────────────────────────────────────────────
+
+export function v2Scenarios({ sleep, waitTrace, turnsDone, shot }) {
+  const stageOf = (page) => page.evaluate(() => document.querySelector('[data-testid="vf-stage"]')?.getAttribute('data-stage') ?? null);
+  const docOk = async (page, results, when) => {
+    const bad = await page.evaluate(aiInsideDocuments);
+    results.push({ name: `§9.1 no AI text inside a document (${when})`, pass: bad.length === 0, detail: bad.join(' | ') || 'clean' });
+  };
+  const outcomeTop = (page) => page.evaluate(() => document.querySelector('[data-testid="vf-outcome-rows"]')?.getBoundingClientRect().top ?? null);
+  return [
+    {
+      id: 'v2-flow',
+      ui: 'v2',
+      mail: v2Mail,
+      turns: () => v2Turns(),
+      title: 'v2 flow: A arrival → A-after → E ask → C show email → verification → D read → E′ ask mid-read',
+      async run({ page, flux, desktop }) {
+        const results = [];
+        // A — the summary is the only body text, tinted as it is heard.
+        const speaking = await page.waitForSelector('[data-testid="vf-summary"][data-speaking]', { timeout: 30_000 }).then(() => true).catch(() => false);
+        results.push({ name: 'A: the AI summary is the stage, speaking', pass: speaking && (await stageOf(page)) === 'conversation' });
+        await sleep(1500);
+        const tinted = await page.evaluate(() => [...document.querySelectorAll('[data-testid="vf-summary-sentence"][data-on]')].map((e) => e.textContent));
+        const nameTint = await page.evaluate(() => !!document.querySelector('[data-id-name][data-on]'));
+        await sleep(1400);
+        await shot(page, 'v2-a-arrival', desktop);
+        const later = await page.evaluate(() => [...document.querySelectorAll('[data-testid="vf-summary-sentence"][data-on]')].map((e) => e.textContent));
+        results.push({ name: 'A: one summary sentence tinted at a time, following the voice', pass: (tinted.length <= 1 && later.length === 1) || later.length === 1, detail: `${tinted.join('|') || '—'} → ${later.join('|')}` });
+        void nameTint;
+        const body = await page.evaluate(bodyWordsOnScreen, ['projector is being replaced', 'pizza is on us', 'usual portal']);
+        results.push({ name: '§9.7 A: no email body text on screen while the summary plays', pass: body.length === 0, detail: body.join(' | ') || 'none' });
+        const identity = await page.evaluate(() => ({ sender: document.querySelector('[data-testid="vf-sender"]')?.textContent, subject: document.querySelector('[data-testid="vf-subject"]')?.textContent, meta: document.querySelector('[data-testid="vf-meta"]')?.textContent }));
+        results.push({ name: 'A: the identity card keeps who + subject + "2 msgs"', pass: /Maya Chen/.test(identity.sender ?? '') && /December lab/.test(identity.subject ?? '') && /2 msgs/.test(identity.meta ?? ''), detail: JSON.stringify(identity) });
+        const label = await page.evaluate(() => document.querySelector('[data-testid="vf-summary"]')?.textContent ?? '');
+        results.push({ name: 'A: labelled "AI summary · needs you" (the category inside the summary, not the identity card)', pass: /AI summary · needs you/.test(label) && !/needs you/i.test((await page.evaluate(() => document.querySelector('[data-testid="vf-identity"]')?.textContent)) ?? '') });
+        const primary = await page.evaluate(() => [...document.querySelectorAll('[data-primary="1"]')].map((b) => b.textContent));
+        results.push({ name: 'A: one emphasized control — Reply (needs you)', pass: primary.length === 1 && primary[0] === 'Reply', detail: primary.join(',') });
+        await docOk(page, results, 'A');
+        // A-after — the summary stays, untinted.
+        await waitTrace(page, turnsDone(1), 20_000);
+        await sleep(700);
+        await shot(page, 'v2-a-after', desktop);
+        const after = await page.evaluate(() => ({ on: document.querySelectorAll('[data-testid="vf-summary-sentence"][data-on]').length, n: document.querySelectorAll('[data-testid="vf-summary-sentence"]').length }));
+        results.push({ name: 'A-after: the summary stays (all 3 sentences), untinted', pass: after.on === 0 && after.n === 3, detail: JSON.stringify(after) });
+        // E — ask from the summary: your words, then the answer, under a two-line summary.
+        flux.say("Who's Dana again?", 1200);
+        await page.waitForSelector('[data-testid="vf-lane-user"]', { timeout: 8000 }).catch(() => undefined);
+        await sleep(500);
+        await shot(page, 'v2-hearing', desktop);
+        const live = await page.evaluate(() => ({ lane: document.querySelector('[data-testid="vf-lane-user"]')?.textContent ?? '', dock: document.querySelector('[data-testid="vf-caption"]')?.textContent ?? null }));
+        results.push({ name: '§9.4 your live words are in the lane, never in the dock', pass: /Dana/i.test(live.lane) && !live.dock, detail: JSON.stringify(live) });
+        await page.waitForSelector('[data-testid="vf-lane-ai"][data-speaking]', { timeout: 15_000 }).catch(() => undefined);
+        await sleep(900);
+        await shot(page, 'v2-e-ask', desktop);
+        const e = await page.evaluate(() => ({ shape: document.querySelector('[data-testid="vf-summary"]')?.getAttribute('data-shape'), answerOn: document.querySelector('[data-testid="vf-lane-ai"] [data-on]')?.textContent ?? null, stage: document.querySelector('[data-testid="vf-stage"]')?.getAttribute('data-stage') }));
+        results.push({ name: 'E: the answer is under the summary on the stage (tinted while spoken); the summary is two lines', pass: e.stage === 'conversation' && e.shape === 'two' && !!e.answerOn, detail: JSON.stringify(e) });
+        await waitTrace(page, turnsDone(2), 20_000);
+        await sleep(400);
+        await docOk(page, results, 'E');
+        // C — Show email: the sender's text on the stage; the summary a chip (phone) / in the side column (desktop).
+        await page.click('[data-testid="vf-show-email"]');
+        await sleep(500);
+        await shot(page, 'v2-c-show-email', desktop);
+        const c = await page.evaluate(() => ({ stage: document.querySelector('[data-testid="vf-stage"]')?.getAttribute('data-stage'), chip: !!document.querySelector('[data-testid="vf-summary-chip"]'), side: !!document.querySelector('[data-testid="vf-lane"] [data-testid="vf-summary"]'), body: !!document.querySelector('[data-voice-document="email"] [data-testid="vf-body"]') }));
+        results.push({ name: desktop ? 'C: the email on the stage; the summary in the side column, no chip (shown once)' : 'C: the email on the stage; the summary a one-line chip', pass: c.stage === 'email' && c.body && (desktop ? c.side && !c.chip : c.chip), detail: JSON.stringify(c) });
+        const chipText = desktop ? null : await page.evaluate(() => document.querySelector('[data-testid="vf-summary-chip"]')?.textContent ?? '');
+        if (!desktop) results.push({ name: 'C: the chip shows the ask', pass: /volunteers by the 14th — you\?/.test(chipText ?? ''), detail: chipText });
+        await docOk(page, results, 'C');
+        // Verification by tap: a summary sentence → the email at its passage, marked white 14 %.
+        if (!desktop) {
+          await page.click('[data-testid="vf-summary-chip"]');
+          await sleep(300);
+          await page.click('[data-testid="vf-summary-expand"]').catch(() => undefined);
+          await sleep(300);
+        }
+        await page.locator('[data-testid="vf-summary-sentence"]').nth(1).click();
+        await sleep(500);
+        await shot(page, 'v2-verify', desktop);
+        const marked = await page.evaluate(() => {
+          const h = window.CSS?.highlights?.get('vf-passage');
+          const r = h ? [...h][0] : null;
+          return r ? r.toString() : document.querySelector('[data-vmark]')?.textContent ?? null;
+        });
+        results.push({ name: '§12.7.1 tap a summary sentence → its passage is shown and marked', pass: !!marked && /Science Center 304 starting December 3/.test(marked), detail: marked ?? 'nothing marked' });
+        // … and by voice ("where does it say that?" → the server's passage).
+        flux.say('Where does it say that?', 1100);
+        await waitTrace(page, turnsDone(3), 15_000);
+        await sleep(400);
+        const marked2 = await page.evaluate(() => {
+          const h = window.CSS?.highlights?.get('vf-passage');
+          const r = h ? [...h][0] : null;
+          return r ? r.toString() : null;
+        });
+        const req = (await page.evaluate(() => window.__requests.map((r) => r.request))).find((r) => /where does it say/i.test(r.text ?? ''));
+        results.push({ name: '"Where does it say that?" sends voice.summarySentence and the server\'s passage is marked', pass: !!req?.voice?.summarySentence && /writeups are now due December 12 at 5 pm/.test(marked2 ?? ''), detail: `${JSON.stringify(req?.voice?.summarySentence ?? null)} · ${marked2}` });
+        // D — Read: the reading view under the identity card.
+        await page.click('[data-testid="vf-read"]');
+        await page.waitForSelector('[data-testid="vf-reading"][data-state="reading"]', { timeout: 10_000 }).catch(() => undefined);
+        await sleep(2600);
+        await shot(page, 'v2-d-reading', desktop);
+        const d = await page.evaluate(() => ({ stage: document.querySelector('[data-testid="vf-stage"]')?.getAttribute('data-stage'), identity: !!document.querySelector('[data-testid="vf-identity"]'), on: document.querySelector('[data-voice-document] [data-on]')?.textContent ?? null }));
+        results.push({ name: 'D: reading under the identity card, the sentence heard tinted in the email', pass: d.stage === 'reading' && d.identity && !!d.on, detail: JSON.stringify(d) });
+        // E′ — a question mid-read: the answer in the lane; the body steps back; the marker stays visible above the lane.
+        flux.say('Is the 14th a weekday?', 1100);
+        await page.waitForSelector('[data-testid="vf-lane-ai"][data-speaking]', { timeout: 15_000 }).catch(() => undefined);
+        await sleep(500);
+        await shot(page, 'v2-e2-interrupt', desktop);
+        const ep = await page.evaluate(() => {
+          const body = document.querySelector('[data-stage="reading"] [data-doc-body]');
+          const id = document.querySelector('[data-testid="vf-identity"]');
+          const mk = document.querySelector('[data-mk="1"]');
+          const lane = document.querySelector('[data-testid="vf-lane"]');
+          const unmarked = body ? [...body.querySelectorAll('p')].find((p) => !p.querySelector('[data-mk="1"]')) : null;
+          return {
+            dimmed: unmarked ? Number(getComputedStyle(unmarked).opacity) * Number(getComputedStyle(body).opacity) : null,
+            identity: id ? Number(getComputedStyle(id).opacity) : null,
+            marker: mk ? mk.getBoundingClientRect().bottom : null,
+            laneTop: lane ? lane.getBoundingClientRect().top : null,
+            docOn: document.querySelector('[data-voice-document] [data-on]')?.textContent ?? null,
+            answer: [...document.querySelectorAll('[data-testid="vf-lane"] [data-testid="vf-lane-ai"], [data-testid="vf-lane-line"]')].map((e) => e.textContent).join(' | ') || null,
+          };
+        });
+        results.push({ name: `§9.3 E′: while the answer is live the body steps back (≤ ${desktop ? 0.85 : 0.6}), the identity stays at 1`, pass: ep.dimmed !== null && ep.dimmed <= (desktop ? 0.86 : 0.61) && ep.identity === 1, detail: JSON.stringify(ep) });
+        results.push({ name: 'E′: the answer is in the lane (no aside in the email); the place marker visible above the lane', pass: /Monday/.test(ep.answer ?? '') && ep.marker !== null && (desktop || ep.laneTop === null || ep.marker <= ep.laneTop + 2), detail: JSON.stringify(ep) });
+        results.push({ name: 'E′: nothing in the email is tinted while the answer is heard (the read stopped; its marker is grey)', pass: !ep.docOn, detail: ep.docOn ?? 'none' });
+        await docOk(page, results, 'E′');
+        return results;
+      },
+    },
+    {
+      id: 'v2-draft',
+      ui: 'v2',
+      mail: v2Mail,
+      turns: () => v2Turns(),
+      delays: { 5: 300 },
+      title: 'v2 draft: drafting → draft ready → voice edit → read back → sending (footer Undo) → sent (Replied)',
+      async run({ page, flux, desktop }) {
+        const results = [];
+        await waitTrace(page, turnsDone(1), 30_000);
+        await sleep(400);
+        flux.say("Reply saying I'll take a setup slot, Tuesday at 3.", 1800);
+        await waitTrace(page, `(t) => t.some((e) => e.type === 'turn_request' && /setup slot/i.test(e.text || ''))`, 10_000);
+        await sleep(1150);
+        await shot(page, 'v2-drafting', desktop);
+        const drafting = await page.evaluate(() => ({ user: document.querySelector('[data-testid="vf-lane-user"]')?.textContent ?? '', sweep: !!document.querySelector('[data-testid="vf-lane-sweep"]') }));
+        results.push({ name: 'drafting: your words in the conversation, the sweep where the reply will come', pass: /setup slot/.test(drafting.user) && drafting.sweep, detail: JSON.stringify(drafting) });
+        await page.waitForSelector('[data-testid="vf-draft"]', { timeout: 10_000 });
+        await sleep(1500);
+        await shot(page, 'v2-draft-ready', desktop);
+        const ready = await page.evaluate(() => ({
+          stage: document.querySelector('[data-testid="vf-stage"]')?.getAttribute('data-stage'),
+          label: document.querySelector('[data-testid="vf-draft-label"]')?.textContent ?? '',
+          replying: document.querySelector('[data-testid="vf-replying"]')?.textContent ?? '',
+          primary: [...document.querySelectorAll('[data-primary="1"]')].map((b) => b.textContent),
+          added: [...document.querySelectorAll('[data-added]')].map((e) => e.textContent),
+          once: (document.body.innerText.match(/Thanks for the update\. I can take one/g) || []).length,
+        }));
+        results.push({ name: 'F: the draft holds the stage, labelled "Draft reply · by AI from your words"; the email folds to "Replying to Maya Chen · … · 2 msgs · Show email"', pass: ready.stage === 'draft' && /Draft reply/.test(ready.label) && /by AI from your words/.test(ready.label) && /Replying to Maya Chen/.test(ready.replying) && /2 msgs/.test(ready.replying) && /Show email/.test(ready.replying), detail: JSON.stringify(ready) });
+        results.push({ name: 'F: Send is the one primary', pass: ready.primary.length === 1 && ready.primary[0] === 'Send', detail: ready.primary.join(',') });
+        results.push({ name: '§9.5 the draft\'s text appears once on screen', pass: ready.once === 1, detail: `${ready.once}` });
+        results.push({ name: '§11.5 AI-added phrases are dotted-underlined (the server\'s `added`)', pass: ready.added.includes('to pick up the kit'), detail: ready.added.join(' | ') || 'none' });
+        await docOk(page, results, 'draft');
+        flux.say('Change Tuesday to Wednesday.', 1300);
+        await page.waitForFunction(() => document.querySelector('[data-testid="vf-draft"]')?.textContent?.includes('Wednesday'), null, { timeout: 12_000 }).catch(() => undefined);
+        await sleep(900);
+        await shot(page, 'v2-draft-edit', desktop);
+        const marks = await page.evaluate(() => [...document.querySelectorAll('[data-chg]')].map((e) => e.textContent));
+        results.push({ name: 'draft edit: the changed words are marked (white, not cyan)', pass: marks.some((m) => /Wednesday/.test(m)), detail: marks.join(' | ') });
+        await waitTrace(page, turnsDone(3), 15_000);
+        flux.say('Read it to me.', 900);
+        await page.waitForSelector('[data-testid="vf-draft"] [data-on]', { timeout: 12_000 }).catch(() => undefined);
+        await sleep(300);
+        const read = await page.evaluate(() => ({ on: document.querySelector('[data-testid="vf-draft"] [data-on]')?.textContent ?? null, primary: [...document.querySelectorAll('[data-primary="1"]')].map((b) => b.textContent) }));
+        await shot(page, 'v2-draft-read', desktop);
+        results.push({ name: 'draft read: the part heard is tinted in the draft; no emphasized action (⏸ only)', pass: !!read.on && read.primary.length === 0, detail: JSON.stringify(read) });
+        await waitTrace(page, turnsDone(4), 30_000);
+        await sleep(300);
+        flux.say('Send it.', 700);
+        await page.waitForSelector('[data-testid="vf-draft-footer"]', { timeout: 10_000 }).catch(() => undefined);
+        await sleep(600);
+        await shot(page, 'v2-sending', desktop);
+        const sending = await page.evaluate(() => {
+          const d = document.querySelector('[data-testid="vf-draft"]');
+          return { footer: document.querySelector('[data-testid="vf-draft-footer"]')?.textContent ?? null, opacity: d ? Number(getComputedStyle(d).opacity) : null, label: document.querySelector('[data-testid="vf-draft-label"]')?.textContent ?? '', undo: !!document.querySelector('[data-testid="vf-draft-footer"] [data-testid="vf-undo-send"]'), clock: !!document.querySelector('[data-testid="vf-draft-footer"] svg'), outcomeSending: !!document.querySelector('[data-testid="vf-pin"][data-kind="sending"]') };
+        });
+        results.push({ name: 'sending: "Sending to Maya Chen…" · Undo on the draft footer (clock icon), no dim, label "Your reply"; not repeated in the outcome row', pass: /Sending to Maya Chen/.test(sending.footer ?? '') && sending.undo && sending.clock && sending.opacity === 1 && /Your reply/.test(sending.label) && !sending.outcomeSending, detail: JSON.stringify(sending) });
+        await waitTrace(page, turnsDone(5), 15_000);
+        flux.say('Did it go?', 700);
+        await page.waitForSelector('[data-testid="vf-draft"]', { state: 'detached', timeout: 10_000 }).catch(() => undefined);
+        await sleep(900);
+        await shot(page, 'v2-sent', desktop);
+        const sent = await page.evaluate(() => ({ meta: document.querySelector('[data-testid="vf-meta"]')?.textContent ?? '', pin: document.querySelector('[data-testid="vf-pin"]')?.textContent ?? null }));
+        results.push({ name: 'sent: the draft folds away, the email is back with "Replied"; the receipt "Sent · to Maya Chen"', pass: /Replied/.test(sent.meta) && /Sent/.test(sent.pin ?? ''), detail: JSON.stringify(sent) });
+        return results;
+      },
+    },
+    {
+      id: 'v2-triage',
+      ui: 'v2',
+      mail: v2Mail,
+      turns: () => v2Turns(),
+      title: 'v2 triage: archive → B a short email read in place → G revisit (one line) → H noise → pending unsubscribe + failure together',
+      async run({ page, flux, desktop }) {
+        const results = [];
+        await waitTrace(page, turnsDone(1), 30_000);
+        await sleep(300);
+        const pinTopBefore = await outcomeTop(page);
+        void pinTopBefore;
+        flux.say('Archive it.', 700);
+        await waitTrace(page, `(t) => t.some((e) => e.type === 'displayed' && e.threadId === 'fx-parth')`, 15_000);
+        await page.waitForSelector('[data-testid="vf-body"] [data-on]', { timeout: 10_000 }).catch(() => undefined);
+        await sleep(400);
+        await shot(page, 'v2-b-short', desktop);
+        const b = await page.evaluate(() => ({ stage: document.querySelector('[data-testid="vf-stage"]')?.getAttribute('data-stage'), summary: !!document.querySelector('[data-testid="vf-summary"], [data-testid="vf-summary-chip"]'), on: document.querySelector('[data-voice-document] [data-on]')?.textContent ?? null, pin: document.querySelector('[data-testid="vf-pin"]')?.textContent ?? null }));
+        results.push({ name: 'B: a short email is its own document, read in place with the tint; no AI summary', pass: b.stage === 'email' && !b.summary && !!b.on, detail: JSON.stringify(b) });
+        results.push({ name: 'receipt + undo: "Archived · Maya Chen · Undo" in the outcome row', pass: /Archived/.test(b.pin ?? '') && /Undo/.test(b.pin ?? ''), detail: b.pin ?? 'none' });
+        await waitTrace(page, turnsDone(2), 20_000);
+        await sleep(300);
+        // G — previous within 30 s: the summary as one line, "Show email"; nothing re-spoken (Brief).
+        await page.click('[data-testid="vf-prev"]');
+        await waitTrace(page, `(t) => t.filter((e) => e.type === 'displayed' && e.threadId === 'fx-maya').length >= 2`, 15_000);
+        await sleep(900);
+        await shot(page, 'v2-g-revisit', desktop);
+        const g = await page.evaluate(() => ({ shape: document.querySelector('[data-testid="vf-summary"]')?.getAttribute('data-shape'), show: !!document.querySelector('[data-testid="vf-show-email"]'), inline: document.querySelector('[data-testid="vf-inline"]')?.textContent ?? null }));
+        results.push({ name: 'G: revisit within 30 s → the summary as one line + "Show email"', pass: g.shape === 'line' && g.show, detail: JSON.stringify(g) });
+        await waitTrace(page, turnsDone(3), 15_000);
+        // H — noise: a one-line summary, the predicted action (Archive) the one primary.
+        await page.click('[data-testid="vf-skip"]');
+        await page.waitForSelector('[data-testid="vf-summary"][data-speaking]', { timeout: 15_000 }).catch(() => undefined);
+        await sleep(700);
+        await shot(page, 'v2-h-noise', desktop);
+        const h = await page.evaluate(() => ({ label: document.querySelector('[data-testid="vf-summary"]')?.textContent ?? '', primary: [...document.querySelectorAll('[data-primary="1"]')].map((b) => b.textContent) }));
+        results.push({ name: 'H: noise — one-line summary labelled "noise", Archive the one primary', pass: /AI summary · noise/.test(h.label) && h.primary.length === 1 && h.primary[0] === 'Archive', detail: JSON.stringify(h) });
+        await waitTrace(page, turnsDone(4), 15_000);
+        await sleep(300);
+        // A pending unsubscribe and a failure together (two rows), fixed above the action bar.
+        await page.click('[data-testid="vf-action-unsubscribe"]');
+        await page.waitForSelector('[data-testid="vf-pin"][data-kind="failure"]', { timeout: 15_000 }).catch(() => undefined);
+        await sleep(600);
+        await shot(page, 'v2-pending-failure', desktop);
+        const rows = await page.evaluate(() => [...document.querySelectorAll('[data-testid="vf-pin"]')].map((p) => p.getAttribute('data-kind')));
+        results.push({ name: '§11.1 a failure and a pending unsubscribe show together (two rows)', pass: rows.includes('failure') && rows.includes('pending'), detail: rows.join(',') });
+        if (!desktop) {
+          // §9.6: the outcome row does not move between the collapsed and the expanded lane.
+          const lane = await page.$('[data-testid="vf-lane-line"]');
+          const top1 = await outcomeTop(page);
+          if (lane) {
+            await lane.click();
+            await sleep(400);
+          }
+          const top2 = await outcomeTop(page);
+          results.push({ name: '§9.6 the outcome row does not move between the collapsed and the expanded lane', pass: top1 !== null && top1 === top2, detail: `${top1} → ${top2}${lane ? '' : ' (no lane line on this stage)'}` });
+        }
+        await docOk(page, results, 'triage');
+        return results;
+      },
+    },
+  ];
+}

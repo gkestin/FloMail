@@ -21,6 +21,7 @@ import type {
   PendingSend,
   SessionFocus,
   SpeakRef,
+  SpokenSummary,
   UIEvent,
   UndoableActionKind,
   VoiceStyle,
@@ -555,6 +556,11 @@ export interface VoiceCard {
   reading?: VoiceReading;
   /** A reply to it was sent in this session (VOICE-UX-V2 §3: the email comes back with a "Replied" mark). */
   replied?: number;
+  /**
+   * The AI summary as spoken by the last intro (`speak.summary`, VOICE-UX-V2 §12.7.1): its
+   * sentences, pointers and each sentence's range in the intro's words (caption `introKey`).
+   */
+  spoken?: SpokenSummary;
 }
 
 export interface VoiceFailure {
@@ -671,10 +677,25 @@ export interface VoiceItems {
    * draft document stays on screen, dimmed, with "Sending to Maya · Undo" until the send commits or is undone.
    */
   sending: { draft: EmailDraft; pending: PendingSend } | null;
+  /**
+   * "Where does it say that?" (VOICE-UX-V2 §12.7.1): the passage to show — from the server's
+   * `passage` event or a tap on a summary sentence; `seq` changes with every request.
+   */
+  passage: VoicePassage | null;
+}
+
+/** A passage of an email to show and mark (white 14 %): `quote` is an exact substring of the message's reader text. */
+export interface VoicePassage {
+  threadId: string;
+  messageId?: string;
+  quote: string;
+  sentence?: number;
+  seq: number;
+  at: number;
 }
 
 export function initialVoiceItems(): VoiceItems {
-  return { cards: {}, focusThreadId: null, failures: [], receipt: null, done: [], ephemeral: null, request: null, routes: {}, turn: { acted: [], failed: false, refocused: false }, alert: null, notice: null, traces: [], focusCard: null, offer: null, pending: [], results: {}, web: {}, lastList: null, pages: {}, lastPageRef: null, sheet: null, sendAt: null, rowLines: {}, style: null, readingSeq: 0, seq: 0, lane: [], laneTurn: 0, sending: null };
+  return { cards: {}, focusThreadId: null, failures: [], receipt: null, done: [], ephemeral: null, request: null, routes: {}, turn: { acted: [], failed: false, refocused: false }, alert: null, notice: null, traces: [], focusCard: null, offer: null, pending: [], results: {}, web: {}, lastList: null, pages: {}, lastPageRef: null, sheet: null, sendAt: null, rowLines: {}, style: null, readingSeq: 0, seq: 0, lane: [], laneTurn: 0, sending: null, passage: null };
 }
 
 /** "Parth Nikumbh" (or the address). */
@@ -964,7 +985,7 @@ function applyVoiceItems(prev: AgentViewState, next: AgentViewState, event: UIEv
         v = updateCard(v, threadId, (c) => {
           const short = c.header?.wordCount !== undefined && c.header.wordCount <= GIST_MIN_WORDS;
           const gist: VoiceGist | null = short ? c.gist : { text: c.header?.gist ?? event.text.slice(prefix).trim(), key, from: prefix };
-          return { ...c, introKey: key, introPrefix: prefix, gist };
+          return { ...c, introKey: key, introPrefix: event.summary?.spans[0]?.[0] ?? prefix, gist, spoken: event.summary };
         });
         v = route(v, key, 'gist');
       } else if (event.kind === 'ack' || event.kind === 'canned' || event.kind === 'intro') {
@@ -1125,6 +1146,11 @@ function applyVoiceItems(prev: AgentViewState, next: AgentViewState, event: UIEv
     case 'reading': {
       const seq = v.readingSeq + 1;
       v = updateCard({ ...v, readingSeq: seq }, event.plan.threadId, (c) => ({ ...c, reading: { plan: event.plan, startAt: event.startAt, reason: event.reason, ...(event.lead ? { lead: event.lead } : {}), seq, at: now } }));
+      break;
+    }
+    case 'passage': {
+      const seq = (v.passage?.seq ?? 0) + 1;
+      v = { ...v, passage: { threadId: event.threadId, ...(event.messageId ? { messageId: event.messageId } : {}), quote: event.quote, ...(event.sentence !== undefined ? { sentence: event.sentence } : {}), seq, at: now } };
       break;
     }
     case 'notice': {

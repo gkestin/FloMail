@@ -59,7 +59,7 @@ function Identity({ model, thread, replied, readLabel, onRead, imagesOnly }: { m
  * the server's `reading` (reason 'intro', the reader's keys) or a v1 `speak intro` whose words
  * are the body (`introKey` + `introPrefix`).
  */
-function PlanBody({ plan, reveals, exact, reader, snapshot, introKey, introPrefix }: { plan: ReadPlan; reveals: RevealStore; exact: boolean; reader?: Reader | null; snapshot?: ReaderSnapshot | null; introKey?: string; introPrefix?: number }) {
+export function PlanBody({ plan, reveals, exact, reader, snapshot, introKey, introPrefix }: { plan: ReadPlan; reveals: RevealStore; exact: boolean; reader?: Reader | null; snapshot?: ReaderSnapshot | null; introKey?: string; introPrefix?: number }) {
   const ref = useRef<HTMLDivElement>(null);
   const m = plan.messages[0];
   useLayoutEffect(() => {
@@ -271,8 +271,10 @@ function DraftParagraph({ text, offset, marks, added, index }: { text: string; o
     );
   });
   return (
-    <p className={s.ls} data-part={index}>
-      {pieces}
+    <p data-part={index}>
+      <span className={s.ls} data-part-text="1">
+        {pieces}
+      </span>
     </p>
   );
 }
@@ -289,10 +291,12 @@ export interface DraftDocumentProps {
   replyTo: { model: CardModel; thread: EmailThread | undefined; card: VoiceCard | null } | null;
   emailOpen: boolean;
   onToggleEmail: () => void;
+  /** The folded email header is the identity card's (VOICE-UX-V2 §12.3 F): only its opened email shows here. */
+  headerOutside?: boolean;
 }
 
 /** The draft as a document (§3, §10.4): label, To/Cc/Subject, body with the voice edit's marks; above it the email it answers, folded. */
-export const DraftDocument = memo(function DraftDocument({ draft, nameFor, sending, readItem, reveals, replyTo, emailOpen, onToggleEmail }: DraftDocumentProps) {
+export const DraftDocument = memo(function DraftDocument({ draft, nameFor, sending, readItem, reveals, replyTo, emailOpen, onToggleEmail, headerOutside }: DraftDocumentProps) {
   const ref = useRef<HTMLDivElement>(null);
   const prevBody = useRef<string | null>(null);
   const [marks, setMarks] = useState<Array<[number, number]>>([]);
@@ -322,7 +326,7 @@ export const DraftDocument = memo(function DraftDocument({ draft, nameFor, sendi
         if (r?.status !== 'speaking') return;
         const t = text.trim();
         if (/^To\s/.test(t) && i + first === 0) target = el.querySelector('[data-draft-to]');
-        else target = [...el.querySelectorAll('[data-part]')].find((p) => (p.textContent ?? '').replace(/\s+/g, ' ').trim() === t.replace(/\s+/g, ' ')) ?? null;
+        else target = [...el.querySelectorAll('[data-part]')].find((p) => (p.textContent ?? '').replace(/\s+/g, ' ').trim() === t.replace(/\s+/g, ' '))?.querySelector('[data-part-text]') ?? null;
       });
       if (target === lit) return;
       lit?.removeAttribute('data-on');
@@ -337,7 +341,7 @@ export const DraftDocument = memo(function DraftDocument({ draft, nameFor, sendi
   const kind = draft.type === 'forward' ? 'forward' : isNew ? 'email' : 'reply';
   return (
     <div className={s.draftWrap}>
-      {replyTo && (
+      {replyTo && !headerOutside && (
         <button className={s.replying} onClick={onToggleEmail} data-testid="vf-replying" aria-expanded={emailOpen}>
           <span className={s.ravatar} style={{ background: replyTo.model.color }} aria-hidden="true">
             {replyTo.model.initial}

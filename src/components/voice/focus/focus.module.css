@@ -1533,3 +1533,34 @@
   top: 0;
   color: var(--t3);
 }
+
+/* v2 flow (VOICE-UX-V2 §12.3 D): the reading view under the identity card — no header of its own */
+.rbare {
+  height: 40px;
+  flex: none;
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 4px 0 16px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--t3);
+}
+.rbareT {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rbareX {
+  height: 40px;
+  min-width: 44px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 10px !important;
+  font-size: 12px !important;
+  color: var(--t3) !important;
+}

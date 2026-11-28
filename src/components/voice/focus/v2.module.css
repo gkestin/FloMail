@@ -4,7 +4,7 @@
  * Cyan = live only (the tint of what is being spoken, the user's live rule and bars).
  */
 
-/* ── frame ─────────────────────────────────────────────────────────────── */
+/* ── frame: top strip · identity card + ONE stage · outcome row · action bar · dock (§10.1, §12.2) ── */
 .v2 {
   flex-direction: column;
   --lane-bg: #121416;
@@ -13,8 +13,11 @@
 }
 .v2desk {
   display: grid !important;
-  grid-template-columns: 240px minmax(0, 1fr) 380px;
+  grid-template-columns: 240px minmax(0, 1fr);
   --dim-to: 0.85;
+}
+.v2desk.v2side {
+  grid-template-columns: 240px minmax(0, 1fr) 380px;
 }
 .dcol {
   flex: 1;
@@ -24,77 +27,346 @@
   flex-direction: column;
 }
 .v2desk .dcol {
-  padding: 0 8px 12px 20px;
+  padding: 0 24px;
 }
-.docwrap {
+.v2desk .dcol > * {
+  width: 100%;
+  max-width: 760px;
+  margin-left: auto;
+  margin-right: auto;
+}
+.area {
   flex: 1;
   min-height: 0;
-  padding: 0 12px;
+  position: relative;
   display: flex;
+  flex-direction: column;
+  padding: 0 12px;
 }
-.v2desk .docwrap {
+.v2desk .area {
   padding: 0;
 }
-.card {
+.swap {
   flex: 1;
-  min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
+  gap: 8px;
+  will-change: transform, opacity;
+}
+.stageBox {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+}
+.docCard {
   background: var(--bg-card);
   border: 1px solid var(--border);
-  border-radius: 20px;
+  border-radius: 18px;
   overflow: hidden;
-  position: relative;
 }
-.cardBody {
+/* the conversation stage is content-sized; the space under it is plain background (§12.6) */
+.stageConv {
+  background: none;
+}
+.convScroll {
   flex: 1;
   min-height: 0;
-  position: relative;
-  display: flex;
-  flex-direction: column;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-bottom: 72px;
+  scrollbar-width: none;
 }
-.stage {
-  flex: 1;
-  min-height: 0;
+.convScroll::-webkit-scrollbar {
+  display: none;
+}
+.conv {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  padding: 14px 16px 6px;
   display: flex;
   flex-direction: column;
-  position: relative;
-  will-change: transform, opacity;
+  gap: 12px;
+}
+.v2desk .conv {
+  padding: 18px 22px 8px;
+}
+.convLog {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 2px 0 10px;
 }
 .docScroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 16px 18px 64px;
+  padding: 14px 18px 72px;
   scrollbar-width: none;
 }
 .docScroll::-webkit-scrollbar {
   display: none;
 }
 .v2desk .docScroll {
-  padding: 24px 32px 32px;
+  padding: 20px 32px 72px;
+}
+/* the outcome row (§11.1): fixed directly above the action bar; the overlay lane (phone) grows above it */
+.floor {
+  position: absolute;
+  left: 20px;
+  right: 20px;
+  bottom: 8px;
+  max-height: 58%;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 6px;
+  pointer-events: none;
+  z-index: 5;
+}
+.floor > * {
+  pointer-events: auto;
+}
+.v2desk .floor {
+  left: 8px;
+  right: 8px;
+}
+.foot {
+  flex: none;
+  padding: 0 12px;
+}
+.v2desk .foot {
+  padding: 0;
+}
+.foot > div {
+  background: transparent !important;
+  border-top: 0 !important;
 }
 .lcol {
   display: flex;
   flex-direction: column;
   min-height: 0;
   min-width: 0;
-  padding: 0 16px 0 8px;
+  padding: 0 16px 16px 12px;
   border-left: 1px solid var(--border);
   background: #0f1011;
 }
 
-/* ── dimming (P5, §10.10): the body steps back; identity, the marker and a tinted sentence never do ── */
-.cardBody [data-doc-body] {
+/* ── dimming (P5, §10.10, §12.5): only a document on the stage steps back; identity, the marker and a tinted sentence never do ── */
+.v2 [data-dim] [data-doc-body] {
   transition: opacity 200ms linear;
 }
-.cardBody[data-dim='1'] [data-doc-body]:not(:has([data-mk='1'], [data-on='1'])) {
+.v2 [data-dim='1'] [data-doc-body]:not(:has([data-mk='1'], [data-on='1'])) {
   opacity: var(--dim-to);
 }
-.cardBody[data-dim='1'] [data-doc-body]:has([data-mk='1'], [data-on='1']) > :not(:has([data-mk='1'], [data-on='1'])),
-.cardBody[data-dim='1'] [data-doc-body]:has([data-mk='1'], [data-on='1']) p:has([data-mk='1'], [data-on='1']) [data-s]:not([data-mk='1'], [data-on='1']) {
+.v2 [data-dim='1'] [data-doc-body]:has([data-mk='1'], [data-on='1']) > :not(:has([data-mk='1'], [data-on='1'])),
+.v2 [data-dim='1'] [data-doc-body]:has([data-mk='1'], [data-on='1']) p:has([data-mk='1'], [data-on='1']) [data-s]:not([data-mk='1'], [data-on='1']) {
   opacity: var(--dim-to);
+}
+
+/* ── the identity card (§12.2): who, when, how many, to whom, the subject ── */
+.idCard {
+  flex: none;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  padding: 12px 14px 12px;
+}
+.v2desk .idCard {
+  padding: 14px 18px 14px;
+}
+.idRow {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) auto;
+  column-gap: 11px;
+  align-items: center;
+}
+.idWhen {
+  align-self: start;
+  padding-top: 2px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--t3);
+  white-space: nowrap;
+}
+.idCompact {
+  padding: 8px 12px;
+}
+.idCompact .idRow {
+  grid-template-columns: 26px minmax(0, 1fr) auto;
+  column-gap: 9px;
+}
+.idCompact .av {
+  width: 26px;
+  height: 26px;
+  font-size: 12px;
+}
+.idCompact .idMeta {
+  display: none;
+}
+.idCompact .subj {
+  font-size: 14px;
+  line-height: 18px;
+  margin-top: 4px;
+  -webkit-line-clamp: 1;
+}
+
+/* ── the AI summary (§12.3 A, §12.7) ── */
+.sum {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sumLab {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  color: var(--t3);
+}
+.sumCat {
+  color: var(--t3);
+  font-weight: 500;
+}
+.sumText {
+  margin: 0;
+  font-size: 18px;
+  line-height: 28px;
+  color: var(--t1);
+  overflow-wrap: anywhere;
+}
+.v2desk .sumText {
+  font-size: 19px;
+  line-height: 30px;
+}
+.sumColumn .sumText {
+  font-size: 15px;
+  line-height: 23px;
+}
+.ssQuote {
+  cursor: pointer;
+}
+.ssQuote:hover {
+  text-decoration: underline dotted rgba(255, 255, 255, 0.4);
+  text-underline-offset: 4px;
+}
+.ss:focus-visible {
+  outline: 1px solid var(--t3);
+}
+.affs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  margin: 0 0 0 -10px;
+}
+.aff {
+  height: 44px;
+  padding: 0 10px !important;
+  border-radius: 999px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px !important;
+  font-weight: 500;
+  color: var(--t2) !important;
+  white-space: nowrap;
+}
+.aff:hover {
+  background: rgba(255, 255, 255, 0.05) !important;
+}
+.affQuiet {
+  height: 44px;
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
+  font-size: 13px;
+  color: var(--t3);
+}
+.sumSmall {
+  gap: 0;
+}
+.sumShort {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  padding: 0 !important;
+  text-align: left;
+}
+.sumTwo {
+  font-size: 15px;
+  line-height: 22px;
+  color: var(--t2);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.sumOne {
+  font-size: 15px;
+  line-height: 22px;
+  color: var(--t2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.chipSum {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  margin: -4px 0 10px;
+  padding: 0 8px 0 10px !important;
+  border-radius: 12px;
+  border: 1px solid var(--border-2) !important;
+  background: var(--bg-raised) !important;
+  font-size: 13px !important;
+  text-align: left;
+  color: var(--t3) !important;
+}
+.chipLab {
+  flex: none;
+  white-space: nowrap;
+}
+.chipTx {
+  flex: 1;
+  min-width: 0;
+  color: var(--t2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.docHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 40px;
+  margin: -8px 0 4px;
+}
+.docWho {
+  font-size: 12px;
+  color: var(--t3);
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* a passage the summary rests on (§12.7.1): white 14 %, never cyan */
+.doc ::highlight(vf-passage) {
+  background-color: rgba(255, 255, 255, 0.14);
+  color: inherit;
+}
+.doc [data-vmark] {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 4px;
 }
 
 /* ── the email document ─────────────────────────────────────────────────── */
@@ -240,6 +512,10 @@
 }
 .earlierBtn {
   min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  white-space: nowrap;
   padding: 0 !important;
   font-size: 13px !important;
   color: var(--t3) !important;
@@ -421,11 +697,9 @@
 
 /* ── the lane (§4, §10.1–10.3, §11.1) ───────────────────────────────────── */
 .lane {
-  position: absolute;
-  left: 8px;
-  right: 8px;
-  bottom: 8px;
-  z-index: 5;
+  position: relative;
+  flex: 0 1 auto;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   background: var(--lane-bg);
@@ -438,7 +712,7 @@
   border-color: var(--lane-live);
 }
 .laneOpen {
-  max-height: 50%;
+  max-height: 100%;
 }
 .laneDesk {
   position: relative;
@@ -725,11 +999,7 @@ button.note:hover .noteT {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 0 6px 6px;
   flex: none;
-}
-.laneOpen .pins {
-  padding-top: 2px;
 }
 .pin {
   height: 44px;
@@ -799,7 +1069,19 @@ button.note:hover .noteT {
     animation: none;
   }
   .ls,
-  .cardBody [data-doc-body] {
+  .v2 [data-dim] [data-doc-body] {
     transition: none;
   }
+}
+/* the document's last few pixels under the floor stay card-coloured (nothing peeks between the lane and the action bar) */
+.docCard::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 10px;
+  background: var(--bg-card);
+  z-index: 4;
+  pointer-events: none;
 }

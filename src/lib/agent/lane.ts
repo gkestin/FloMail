@@ -262,8 +262,9 @@ export function applyLane(prev: AgentViewState, next: AgentViewState, event: UIE
       const threadId = event.ref?.threadId ?? null;
       if (event.kind === 'intro') {
         const header = threadId ? v.cards[threadId]?.header : null;
-        // A short email: "From Maya —" and the email itself is read, tinted in the document (§4.3, §11.2).
-        if (header?.wordCount !== undefined && header.wordCount <= SHORT_EMAIL_WORDS && threadId) return pushNote(v, `Read ${emailOf(v, threadId)}`, emailSubject(threadId), now, { kind: 'email', id: threadId });
+        // A short email: "From Maya —" and the email itself is read, tinted in the document (§4.3, §11.2) —
+        // unless the server says it speaks a summary (speak.summary, §12.7).
+        if (!event.summary && header?.wordCount !== undefined && header.wordCount <= SHORT_EMAIL_WORDS && threadId) return pushNote(v, `Read ${emailOf(v, threadId)}`, emailSubject(threadId), now, { kind: 'email', id: threadId });
         return pushAssistant(v, key, event.text, 'summary', event.ref?.resultsId && !threadId ? { kind: 'search', resultsId: event.ref.resultsId } : emailSubject(threadId), threadId, now);
       }
       if (event.kind === 'ack' || (event.kind === 'canned' && event.earcon === 'error')) {

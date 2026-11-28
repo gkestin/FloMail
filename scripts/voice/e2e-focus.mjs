@@ -25,6 +25,7 @@ import { MOCK_URLS, installAura, installElevenLabsTts, installFlux, installScrib
 import { startNextDev } from './e2e-server.mjs';
 import { completeToolsFixture, loadToolsFixture, toolsMail } from './e2e-tools.mjs';
 import { toolsScenarios } from './e2e-tools-scenarios.mjs';
+import { v2Scenarios } from './e2e-v2-scenarios.mjs';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
@@ -175,7 +176,8 @@ function installSampler() {
 async function openPage(base, sc, viewport) {
   // A tools fixture (partial contract) is completed into whole events first (e2e-tools.mjs).
   const tools = sc.tools ? completeToolsFixture(loadToolsFixture(FIXTURES, sc.tools)) : null;
-  const fx = sc.tools ? loadToolsFixture(FIXTURES, sc.tools) : fixture(sc.fixture);
+  // An inline mailbox + turns (the v2 scenarios), a tools fixture, or a contract fixture.
+  const fx = sc.mail ? { setup: { threads: [] }, turns: [] } : sc.tools ? loadToolsFixture(FIXTURES, sc.tools) : fixture(sc.fixture);
   const timeline = buildTimeline(sc.audio ?? [{ silence: 120_000 }], path.join(work, `${sc.id}.wav`));
   const browser = await chromium.launch({ args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${timeline.file}`, '--autoplay-policy=no-user-gesture-required'] });
   const context = await browser.newContext({ permissions: ['microphone'], viewport, reducedMotion: sc.reduced ? 'reduce' : 'no-preference', deviceScaleFactor: 2 });
@@ -207,7 +209,7 @@ async function openPage(base, sc, viewport) {
   );
   await page.addInitScript((mail) => {
     window.__mockMail = mail;
-  }, tools ? toolsMail(fx) : mailFrom(fx, sc.extraMail !== false));
+  }, sc.mail ? sc.mail() : tools ? toolsMail(fx) : mailFrom(fx, sc.extraMail !== false));
   const baseTurns = tools ? tools.turns : fx.turns;
   await page.addInitScript(installBrain, { turns: sc.turns ? sc.turns(fx, baseTurns) : [...baseTurns, ...(sc.extraTurns ?? [])], delays: sc.delays, planOverride: sc.plan ?? null });
   // POST /api/agent/commit-pending: the fixture's commit events (a pending unsubscribe), else nothing.
@@ -232,7 +234,7 @@ async function openPage(base, sc, viewport) {
     };
   }, sc.actions ?? {});
   await page.addInitScript(installSampler);
-  const params = new URLSearchParams({ screen: 'focus', autostart: '1', ...(UI ? { ui: UI } : {}), ...(sc.query ?? {}) });
+  const params = new URLSearchParams({ screen: 'focus', autostart: '1', ...(UI ? { ui: UI } : {}), ...(sc.ui ? { ui: sc.ui } : {}), ...(sc.query ?? {}) });
   if (sc.attention === 'full') params.set('attention', 'full');
   await page.goto(`${base}/dev/voice-harness?${params}`, { waitUntil: 'load', timeout: 120_000 });
   await page.waitForSelector('[data-testid="voice-focus"]', { timeout: 60_000 });
@@ -1149,6 +1151,7 @@ const scenarios = [
 ];
 
 scenarios.push(...toolsScenarios({ sleep, trace, waitTrace, turnsDone, shot, framesOk }));
+scenarios.push(...v2Scenarios({ sleep, trace, waitTrace, turnsDone, shot, framesOk, heardAt, sentenceHeardTimes }));
 
 // ── main ───────────────────────────────────────────────────────────────────────
 const server = await startNextDev(work);

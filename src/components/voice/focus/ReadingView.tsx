@@ -55,9 +55,14 @@ export interface ReadingViewProps {
    */
   v2?: boolean;
   laneCover?: number;
+  /**
+   * v2 flow (VOICE-UX-V2 §12.3 D): the identity card stays above the stage, so the view has no
+   * header of its own — a progress line along its top and one quiet "Close" (keeps the place).
+   */
+  bare?: boolean;
 }
 
-export function ReadingView({ model, reader, snapshot, reveals, exact, asides, notesCount, onCollapse, working, v2, laneCover = 0 }: ReadingViewProps) {
+export function ReadingView({ model, reader, snapshot, reveals, exact, asides, notesCount, onCollapse, working, v2, laneCover = 0, bare }: ReadingViewProps) {
   const followLimit = Math.max(0.35, Math.min(FOLLOW_LIMIT, 1 - laneCover - 0.12));
   const followAt = Math.min(FOLLOW_AT, followLimit - 0.12);
   const limits = useRef({ followAt, followLimit });
@@ -305,6 +310,16 @@ export function ReadingView({ model, reader, snapshot, reveals, exact, asides, n
 
   return (
     <>
+      {bare ? (
+        <div className={s.rbare} data-testid="vf-reading-header">
+          <span className={s.rbareT}>{model.page ? model.sender : 'Reading'}</span>
+          <button className={s.rbareX} onClick={onCollapse} aria-label="Close the reading view (keeps your place)" data-testid="vf-collapse">
+            Close
+            <Icon name="chevD" small />
+          </button>
+          <i className={s.prog} ref={progRef} />
+        </div>
+      ) : (
       <div className={s.rhdr} data-testid="vf-reading-header">
         <div className={s.av} style={{ background: model.color }} aria-hidden="true">
           {model.initial}
@@ -323,6 +338,7 @@ export function ReadingView({ model, reader, snapshot, reveals, exact, asides, n
         </button>
         <i className={s.prog} ref={progRef} />
       </div>
+      )}
       <div className={s.rscroll} ref={scrollRef} tabIndex={-1} data-testid="vf-reading" data-state={snapshot.state} data-voice-document={v2 ? (model.page ? 'page' : 'email') : undefined} style={v2 ? { paddingBottom: 72 } : undefined}>
         <div className={[s.body, dim ? s.bodyDim : ''].join(' ')} ref={bodyRef} data-doc-body="1">
           {body}
