@@ -828,6 +828,13 @@ globalThis.fetch = async (url, init = {}) => {
   return new Response(`unexpected ${method} ${u}`, { status: 500 });
 };
 const modifyCalls = () => gmail.calls.filter((c) => /\/modify$/.test(c.url)).length;
+const { fetchThread: fetchMockThread } = await jiti.import(path.join(root, 'src/lib/gmail.ts'));
+let parsedThreads = new Map();
+const gmailThread = (id) => parsedThreads.get(id);
+async function parseMockThread(id) {
+  parsedThreads.set(id, await fetchMockThread('tok', id));
+  return parsedThreads.get(id);
+}
 addThread('t1', 'Sarah Chen <sarah@corp.com>', 'Budget review', 'Hi Greg,\n\nCan we meet on Thursday about the budget?\n\nOn Mon, Bob wrote:\n> old stuff');
 addThread('t2', 'Bob Stone <bob@corp.com>', 'Lunch on Friday', 'Are you free for lunch on Friday?');
 addThread('t3', 'Carol Diaz <carol@legal.com>', 'Contract', 'The contract is ready to sign.');
@@ -886,7 +893,7 @@ await testAsync('loop · model reply: events, request layout, one THREAD OPENED 
   assert.match(blocks[0], /^SESSION RECEIPTS/);
   assert.match(blocks[1], /^THREAD OPENED — this email is now on screen \(email 1 of 3 in the Inbox list\)/);
   assert.match(blocks[1], /Can we meet on Thursday about the budget\?/);
-  assert.match(blocks[2], /^<state>\nNow: [^\n]+\(timezone America\/New_York\)\.\nOn screen: thread t1, email 1 of 3 in the Inbox list — in the inbox, not starred\.\nNo draft on screen\.\n<\/state>$/);
+  assert.match(blocks[2], /^<state>\nNow: [^\n]+\(timezone America\/New_York\)\.\nOn screen: thread t1, email 1 of 3 in the Inbox list — in the inbox, not starred\.\nNo draft on screen\.\nNo read-aloud of this email is in progress\.\n<\/state>$/);
   assert.equal(blocks[3], 'What is this about?');
   assert.deepEqual(req.messages[0].content[3].cache_control, { type: 'ephemeral' });
   assert.equal(request.countBreakpoints(req), 3);
@@ -1055,22 +1062,28 @@ await testAsync('loop · barge-in: interrupted reply is cut to what was heard; r
   assert.deepEqual(turns.map((r) => r.server.path).slice(-3), ['reflex', 'reflex', 'model']);
 });
 
-await testAsync('loop · read_email_aloud: one speak{email} per paragraph from the source, turn ends, interruption is noted', async () => {
+await parseMockThread('t4');
+await testAsync('loop · read_email_aloud starts a read: ONE `reading` event with the plan, no speak events, turn ends; read audio is never an interruption', async () => {
   const t = await turn({ userText: 'Read it to me.', focusPatch: { threadId: 't4', queue: ['t4'], index: 0 } });
   assert.equal(t.calls.length, 0);
-  assert.deepEqual(t.types, ['tool_started', 'speak', 'speak', 'tool_finished', 'turn_metrics', 'turn_done']);
-  assert.deepEqual(t.of('speak'), [
-    { type: 'speak', text: 'Hello Greg,', kind: 'email', ref: { threadId: 't4', messageId: 't4-m1', part: 0, parts: 2 }, label: "Reading Dana Wu's message" },
-    { type: 'speak', text: 'The numbers are in. Revenue is up.', kind: 'email', ref: { threadId: 't4', messageId: 't4-m1', part: 1, parts: 2 } },
-  ]);
+  assert.deepEqual(t.types, ['tool_started', 'reading', 'tool_finished', 'turn_metrics', 'turn_done']);
+  const { plan, startAt, reason } = t.of('reading')[0];
+  assert.deepEqual([startAt, reason], [{ message: 0, block: 0, sentence: 0 }, 'tool']);
+  assert.deepEqual(plan.messages[0].blocks, [{ kind: 'paragraph', sentences: ['Hello Greg,'] }, { kind: 'paragraph', sentences: ['The numbers are in.', 'Revenue is up.'] }], 'from the source: the signature is not read');
+  assert.equal(plan.hash, readPlan.buildReadPlan(gmailThread('t4')).hash, "the server's plan");
   const session = await getSession('u1', 'voice:test');
   const last = session.segment.messages[session.segment.messages.length - 1];
-  assert.deepEqual(last, { role: 'user', content: [{ type: 'tool_result', tool_use_id: last.content[0].tool_use_id, content: 'Reading 9 words aloud (the latest message, word for word from the source); the user can interrupt.' }] });
+  assert.match(last.content[0].content, /^Reading 9 words aloud \(the latest message, word for word from the source\)\. The app reads it and the user controls it/);
+  assert.deepEqual([session.readCursor.hash, session.readCursor.place, session.readCursor.messageId], [plan.hash, startAt, 't4-m1']);
   assert.ok(session.ledger.some((e) => e.kind === 'read' && /aloud \(9 words\)/.test(e.label)));
-  const next = await turn({ userText: 'What does she mean by up?', voice: { interrupted: { spokenText: 'Hello Greg, The numbers' } } }, [{ text: 'Revenue grew.' }]);
+  // a question while it is read: the model is told where the listener is, and nothing was "interrupted"
+  const reading = { threadId: 't4', hash: plan.hash, place: { message: 0, block: 1, sentence: 1 }, state: 'paused', at: Date.now() };
+  const next = await turn({ userText: 'What does she mean by up?', voice: { interrupted: { spokenText: 'Hello Greg, The numbers' }, reading } }, [{ text: 'Revenue grew.' }]);
   const tail = next.calls[0].messages[next.calls[0].messages.length - 1];
   assert.deepEqual(tail.content.map((b) => b.type), ['tool_result', 'text', 'text'], 'the new words share the message that answers the tool call');
-  assert.match(tail.content[1].text, /The user interrupted the read-aloud before it finished\./);
+  assert.match(tail.content[1].text, /The user is listening to this email being read aloud — paused at paragraph 2 of 2\. Answer briefly; the app resumes the reading by itself afterwards\./);
+  assert.doesNotMatch(tail.content[1].text, /interrupted/);
+  assert.deepEqual((await getSession('u1', 'voice:test')).readCursor.place, reading.place, 'the report moved the cursor');
 });
 
 await testAsync('loop · open / focus_changed: canned greeting or intro, no model, nothing introduced twice', async () => {
@@ -1537,6 +1550,7 @@ async function runFixture(f) {
   const started = realNow();
   Date.now = () => T + (realNow() - started); // the fixture's clock (snooze times, intro freshness, undo stack ages)
   const undoIds = [];
+  const requests = [];
   try {
     for (const [i, t] of f.turns.entries()) {
       gmail.fail = (u, method) => (f.setup.gmailFailures || []).some((x) => x.turn === i && x.method === method && u.endsWith(x.url));
@@ -1546,6 +1560,7 @@ async function runFixture(f) {
       await runTurn({ uid: 'ufx', userEmail: f.setup.userEmail, userName: 'Greg', mode: r.mode, sessionId: r.sessionId, tz: r.tz, sink, provider: model.provider, userText: r.text, event: parseTurnEvent(r.event), focusPatch: http.parseFocusPatch(r.focus), voice: parseVoiceExtras(r.voice), turnId: http.parseTurnId(r) });
       if (process.env.FX_DEBUG) console.error(JSON.stringify(sink.events.filter((e) => e.type === 'speak' || e.type === 'tool_finished')));
       assertFixtureEvents(sink.events, t.events, f.volatile, `${f.name} turn ${i}`);
+      requests.push(model.calls);
       for (const ev of sink.events) {
         if (ev.type === 'action' && ev.undo) undoIds.push(ev.undo.id);
         if (ev.type === 'undone') assert.ok(undoIds.includes(ev.undoId), `${f.name}: undone.undoId is an earlier action.undo.id`);
@@ -1555,6 +1570,7 @@ async function runFixture(f) {
     Date.now = realNow;
     gmail.fail = null;
   }
+  return requests;
 }
 
 for (const f of contractFixtures.filter((x) => x.name !== 'read-start-resume')) {
@@ -1594,6 +1610,42 @@ await testAsync('S4 · the stack outlives the receipt and the five-second window
   await turn({ sessionId: sid, userText: 'Star it' }, [{ toolCalls: [{ id: 'toolu_s4', name: 'star_email', args: {} }] }]);
   assert.equal(doc(sid).undoStack.length, 10);
   assert.equal(doc(sid).undoStack[0].id, 'old1');
+});
+
+// ---------------------------------------------------------------------------
+// S5 · reading: `reading` {plan, startAt, reason}; voice.reading → state block, cursor, "keep reading"
+// ---------------------------------------------------------------------------
+await testAsync('S5 · contract fixture "read-start-resume": read → a question mid-read (the model hears where the listener is) → "keep reading" from the marked place', async () => {
+  const f = contractFixtures.find((x) => x.name === 'read-start-resume');
+  const requests = await runFixture(f);
+  const asked = requests[2][0].messages;
+  const state = texts(asked[asked.length - 1]).find((x) => x.startsWith('<state>'));
+  assert.match(state, /The user is listening to this email being read aloud — paused at paragraph 2 of 4\. Answer briefly; the app resumes the reading by itself afterwards\. Do not call read_email_aloud to continue it\./);
+  assert.match(asked[asked.length - 1].content.find((b) => b.type === 'tool_result').content, /^Reading 64 words aloud/, 'the read\'s result and the question share one user message');
+});
+
+test('S5 · voice.reading is parsed strictly (the plan hash, a place, a state)', () => {
+  const ok = { threadId: 't1', hash: '422:9163ee', place: { message: 0, block: 2, sentence: 1 }, state: 'paused', at: 5 };
+  assert.deepEqual(http.parseReadingReport(ok), ok);
+  for (const bad of [{ ...ok, hash: 'x' }, { ...ok, state: 'gone' }, { ...ok, place: { message: -1, block: 0, sentence: 0 } }, { ...ok, place: { message: 0, block: 0 } }, { ...ok, threadId: '../t' }]) assert.equal(http.parseReadingReport(bad), undefined, JSON.stringify(bad));
+  assert.deepEqual(parseVoiceExtras({ reading: ok }).reading, ok);
+});
+
+await testAsync('S5 · the whole thread reads oldest → newest; images only says so; a card\'s Read continues a read that has a place left', async () => {
+  addThread('w1', 'Ana Ruiz <ana@x.org>', 'Plan', 'First note.', [rawMessage('w1-m2', 'w1', { from: 'Bob Stone <bob@corp.com>', subject: 'Re: Plan', body: 'Second note.\n\nWith two paragraphs.' })]);
+  const sid = 'voice:s5';
+  const all = await turn({ sessionId: sid, userText: 'Read me the whole thread', focusPatch: focusOn('w1') }, [{ toolCalls: [{ id: 'toolu_w', name: 'read_email_aloud', args: { which: 'all' } }] }]);
+  const plan = all.of('reading')[0].plan;
+  assert.deepEqual([plan.which, plan.messages.map((m) => [m.messageId, m.from])], ['all', [['w1-m1', 'Ana Ruiz'], ['w1-m2', 'Bob Stone']]]);
+  const tap = await turn({ sessionId: sid, event: 'card_action', voice: { cardAction: { kind: 'read', threadId: 'w1' }, reading: { threadId: 'w1', hash: plan.hash, place: { message: 1, block: 1, sentence: 0 }, state: 'paused', at: Date.now() } } });
+  assert.deepEqual([tap.of('reading')[0].reason, tap.of('reading')[0].startAt, tap.of('reading')[0].plan.which], ['resume', { message: 1, block: 1, sentence: 0 }, 'all']);
+  const fresh = await turn({ sessionId: 'voice:s5-fresh', event: 'card_action', focusPatch: focusOn('w1'), voice: { cardAction: { kind: 'read', threadId: 'w1' } } });
+  assert.deepEqual([fresh.of('reading')[0].reason, fresh.of('reading')[0].plan.which, fresh.of('reading')[0].startAt], ['tool', 'latest', { message: 0, block: 0, sentence: 0 }]);
+  gmail.threads.set('img', { id: 'img', messages: [{ ...rawMessage('img-m1', 'img', { from: 'Cam <cam@x.org>', subject: 'Photos', body: '' }), payload: { mimeType: 'text/html', headers: rawMessage('img-m1', 'img', { from: 'Cam <cam@x.org>', subject: 'Photos', body: '' }).payload.headers, body: { data: b64url('<img src="https://x/a.jpg"><img src="https://x/b.jpg"><img src="https://x/c.jpg">') } } }] });
+  const images = await turn({ sessionId: 'voice:s5-img', userText: 'Read it.', focusPatch: focusOn('img') });
+  assert.deepEqual([images.of('reading').length, images.of('speak').map((e) => e.text)], [0, ["There's no text in this one — it's just three images."]]);
+  const nothing = await turn({ sessionId: 'voice:s5-none', userText: 'Go on.', focusPatch: focusOn('w1') }, [{ text: 'Sure — with what?' }]);
+  assert.match(texts(nothing.calls[0].messages[nothing.calls[0].messages.length - 1]).find((x) => x.startsWith('<state>')), /No read-aloud of this email is in progress\./, 'edge case 13: the model is told nothing is being read');
 });
 
 await testAsync('review 1+3+12+A · undo windows start when the action happens; "undo" after commitAt still cancels; the draft comes back', async () => {
@@ -1857,7 +1909,7 @@ await testAsync('review 8 · a commit does not erase what was logged while draft
   assert.equal(doc(sid).pendingSend, undefined);
 });
 
-await testAsync('review 9 · read-aloud is bounded: parts ≤ 900 characters, 40 per call, "keep reading" continues', async () => {
+await testAsync('review 9 → reading plan · a 95,000-character wall is one plan of ≤ 200-character sentences, nothing lost; "keep reading" resumes at the reported sentence', async () => {
   const wall = Array.from({ length: 12_000 }, (_, i) => `word${i}`).join(' '); // ~95,000 characters, no sentence end, no blank line
   const parts = readAloud.messageParts({ body: wall });
   assert.ok(parts.length > 90 && parts.every((p) => p.length <= 900), `longest part ${Math.max(...parts.map((p) => p.length))}`);
@@ -1866,22 +1918,26 @@ await testAsync('review 9 · read-aloud is bounded: parts ≤ 900 characters, 40
   addThread('long', 'Dana Wu <dana@corp.com>', 'Minutes', wall);
   const sid = 'voice:long';
   const first = await turn({ sessionId: sid, userText: 'Read it.', focusPatch: focusOn('long') });
-  const spoken = first.of('speak');
-  assert.equal(spoken.filter((e) => e.kind === 'email').length, 40);
-  assert.ok(spoken.every((e) => e.text.length <= 900));
-  assert.deepEqual(spoken[spoken.length - 1], { type: 'speak', text: "That's the first part — say 'keep reading' for the rest.", kind: 'canned' });
-  assert.equal(doc(sid).readCursor.nextPart, 40);
-  assert.match(doc(sid).segment.messagesJson, /Stopped at part 40 of \d+; \\"keep reading\\" \(read_email_aloud with from_part=40\) continues/);
-  const more = await turn({ sessionId: sid, userText: 'Keep reading.' });
+  assert.deepEqual(first.types, ['tool_started', 'reading', 'tool_finished', 'turn_metrics', 'turn_done'], 'no 40-part window, no "that\'s the first part" line');
+  const { plan } = first.of('reading')[0];
+  const sentences = plan.messages[0].blocks.flatMap((b) => b.sentences);
+  assert.ok(sentences.length > 400 && sentences.every((x) => x.length <= 200));
+  assert.equal(sentences.join(' '), wall);
+  assert.equal(plan.words, 12_000);
+  // the client reports where the listener stopped; "keep reading" is a reflex that resumes there, with the same plan
+  const at = { message: 0, block: 0, sentence: 123 };
+  const more = await turn({ sessionId: sid, userText: 'Keep reading.', voice: { reading: { threadId: 'long', hash: plan.hash, place: at, state: 'ended', at: Date.now() } } });
   assert.equal(more.calls.length, 0, 'a reflex');
-  const next = more.of('speak').filter((e) => e.kind === 'email');
-  assert.equal(next.length, 40);
-  assert.equal(next[0].ref.part, 40);
-  assert.equal(next[0].text, parts[40]);
-  assert.equal(doc(sid).readCursor.nextPart, 80);
+  assert.deepEqual([more.of('reading')[0].startAt, more.of('reading')[0].reason, more.of('reading')[0].plan.hash], [at, 'resume', plan.hash]);
+  // after a long pause: the start of the paragraph; at the end: "That was the end of it."; nothing read at all: the model decides
+  const stale = readAloud.resumePlace(plan, { place: at, state: 'paused', at: Date.now() - 6 * 60_000 }, Date.now());
+  assert.deepEqual(stale, { message: 0, block: 0, sentence: 0 });
+  const lastPlace = { message: 0, block: 0, sentence: sentences.length - 1 };
+  const end = await turn({ sessionId: sid, userText: 'Keep reading.', voice: { reading: { threadId: 'long', hash: plan.hash, place: lastPlace, state: 'ended', at: Date.now() } } });
+  assert.deepEqual(end.of('speak').map((e) => e.text), ['That was the end of it.']);
+  assert.equal(end.of('reading').length, 0);
   assert.equal(reflex.matchReflex('keep reading', { hasThread: true, hasDraft: false, sendPending: false, batchPending: false }), null, 'nothing to continue: the model decides');
-  const { window, nextPart } = readAloud.readWindow(readAloud.readPlan([{ id: 'm', body: 'One.\n\nTwo.', from: { email: 'a@b.c' } }]), 1);
-  assert.deepEqual([window.map((w) => w.text), nextPart], [['Two.'], null]);
+  assert.deepEqual(reflex.matchReflex('go on', { hasThread: true, hasDraft: false, sendPending: false, batchPending: false, canResume: true }), { kind: 'tool', tool: 'read_email_aloud', args: { resume: true } });
 });
 
 test('review 10 · speech tokens: per-user rate limit with Retry-After, optional account allowlist', () => {

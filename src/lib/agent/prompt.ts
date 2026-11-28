@@ -113,7 +113,7 @@ const MODE_VOICE = `MODE: VOICE. Every word you write is spoken aloud by a speec
 - When an action also needs something else in the same request ("archive it and read the next one"), set more=true on the first tool so you keep the turn.
 - Other mail from this sender → search_emails with a from: query, one or two sentences.
 - Say numbers, dates and times the natural way, in words ("three thirty", "next Monday"). Never read out ids, thread or message ids, URLs, email addresses in brackets, tags or anything in angle brackets.
-- "Keep reading" / "go on" after a long read → read_email_aloud with from_part (the previous result names it).
+- READ-ALOUD IN PROGRESS: the state block says when the user is listening to an email being read. Their question then gets a short answer (one or two sentences); the app goes back to the email by itself. "Keep reading" / "go on" after a read stopped → read_email_aloud with resume=true.
 - The microphone sometimes hears you. If the user's words repeat what you just said and then end with "stop", "wait", "cancel" or "undo", that ending is their command: act on it alone (with a send pending: call undo_send) and ignore the repeated part.
 - If the user has not said "send" themselves, do not call send_email: the app will ask them "Send it to …?" and a plain "yes" then sends.`;
 
@@ -359,6 +359,16 @@ export interface StateBlockInput {
   interruption?: 'rewritten' | 'noted';
   /** Voice: the card the user was looking at when they spoke, when it is not the focus ("it" = that email). */
   displayed?: { threadId: string; label: string };
+  /** Voice: where a read of the email on screen is ('none' = nothing is being read). */
+  reading?: { state: 'reading' | 'paused' | 'ended'; paragraph: number; paragraphs: number; message: number; messages: number } | 'none';
+}
+
+function readingLine(reading: StateBlockInput['reading']): string {
+  if (!reading) return '';
+  if (reading === 'none') return 'No read-aloud of this email is in progress.';
+  const where = `paragraph ${reading.paragraph} of ${reading.paragraphs}${reading.messages > 1 ? ` (message ${reading.message} of ${reading.messages})` : ''}`;
+  if (reading.state === 'ended') return `A read-aloud of this email stopped at ${where}. Only if the user asks to go on: read_email_aloud with resume=true.`;
+  return `The user is listening to this email being read aloud — ${reading.state === 'paused' ? 'paused' : 'now'} at ${where}. Answer briefly; the app resumes the reading by itself afterwards. Do not call read_email_aloud to continue it.`;
 }
 
 function screenLine(input: StateBlockInput): string {
@@ -421,6 +431,7 @@ export function stateBlock(input: StateBlockInput): string {
     `Now: ${formatNow(input.now, input.tz)} (timezone ${input.tz || 'UTC'}).`,
     screenLine(input),
     input.session.draft ? draftLines(input.session.draft, input.draftUnchanged) : 'No draft on screen.',
+    readingLine(input.reading),
     input.displayed ? `The user was still looking at thread ${input.displayed.threadId} (${asData(input.displayed.label)}) when they spoke: "it" / "this" mean that email, and the thread actions act on it.` : '',
     ...undoLines(input),
     notes,

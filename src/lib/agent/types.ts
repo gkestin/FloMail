@@ -8,7 +8,7 @@
  */
 
 import type { EmailDraft, EmailThread } from '@/types';
-import type { CardAction, ServerTurnMetrics } from '@/lib/voice/contract';
+import type { CardAction, ReadingReport, ServerTurnMetrics } from '@/lib/voice/contract';
 import type { ReadPlace, ReadPlan } from './read-plan';
 
 export type AgentMode = 'voice' | 'text';
@@ -197,13 +197,22 @@ export interface RecentTurn {
   spoken?: string;
 }
 
-/** Where a capped read-aloud stopped, so "keep reading" can continue (tools/read-aloud.ts). */
+/**
+ * Where the listener is in a read of an email (tools/read-aloud.ts): set when a
+ * read starts, moved by the client's `voice.reading` reports, used by "keep
+ * reading" and the model's state block.
+ */
 export interface ReadCursor {
   threadId: string;
-  which: 'latest' | 'all' | 'first';
+  /** The plan's selection ('first' only in sessions written before the reading plan). */
+  which: 'latest' | 'all' | 'message' | 'first';
+  /** The message read ('latest' / 'message'): pinned, so a newer reply does not change what "go on" continues. */
   messageId?: string;
-  /** Index of the next part across the selected messages. */
-  nextPart: number;
+  /** planHash of the plan read. */
+  hash: string;
+  place: ReadPlace;
+  state?: 'reading' | 'paused' | 'ended';
+  /** When the place was last current (epoch ms). */
   at: number;
 }
 
@@ -519,6 +528,8 @@ export interface AgentContext {
    * as a tool moves the focus in this turn.
    */
   pronounThreadId?: string;
+  /** Voice: the client reader's place, as reported with this turn (`voice.reading`). */
+  reading?: ReadingReport;
   /** Set by update_draft in this turn: the draft before the edit (read_draft_aloud then says only what changed). */
   draftRevision?: { before: EmailDraft };
   /** Fetch the thread currently in focus (cached per turn). */

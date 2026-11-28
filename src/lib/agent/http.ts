@@ -4,7 +4,7 @@
 import 'server-only';
 import type { EmailDraft } from '@/types';
 import { HttpError } from '@/lib/server/auth';
-import type { CardAction, ClientTurnMetrics, SttProviderId, TtsProviderId, VoiceTurnEvent, VoiceTurnExtras } from '@/lib/voice/contract';
+import type { CardAction, ClientTurnMetrics, ReadingReport, SttProviderId, TtsProviderId, VoiceTurnEvent, VoiceTurnExtras } from '@/lib/voice/contract';
 import { isSnoozeOptionId } from '@/lib/snooze-options';
 import { isValidSessionId } from './session';
 import type { AgentMode, CardActionKind, MailFolderId, SessionFocus } from './types';
@@ -53,6 +53,23 @@ const CARD_KINDS: readonly CardActionKind[] = ['archive', 'snooze', 'star', 'uns
 
 function threadIdOf(value: unknown): string | undefined {
   return typeof value === 'string' && THREAD_ID.test(value) ? value : undefined;
+}
+
+function index(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value < 100_000 ? value : undefined;
+}
+
+/** `voice.reading`: where the client's reader is (the plan's own hash and a place in it). Anything malformed is dropped. */
+export function parseReadingReport(value: unknown): ReadingReport | undefined {
+  const r = asRecord(value);
+  const place = asRecord(r.place);
+  const threadId = threadIdOf(r.threadId);
+  const hash = typeof r.hash === 'string' && /^\d{1,9}:[0-9a-z]{1,13}$/.test(r.hash) ? r.hash : undefined;
+  const [message, block, sentence] = [index(place.message), index(place.block), index(place.sentence)];
+  const state = r.state === 'reading' || r.state === 'paused' || r.state === 'ended' ? r.state : undefined;
+  if (!threadId || !hash || message === undefined || block === undefined || sentence === undefined || !state) return undefined;
+  const at = typeof r.at === 'number' && Number.isFinite(r.at) && r.at > 0 ? r.at : Date.now();
+  return { threadId, hash, place: { message, block, sentence }, state, at };
 }
 
 /** `voice.cardAction` of a card_action turn; anything malformed is dropped (the route then answers 400). */
@@ -122,6 +139,8 @@ export function parseVoiceExtras(value: unknown): VoiceTurnExtras | undefined {
   if (cardAction) extras.cardAction = cardAction;
   const displayed = threadIdOf(v.displayedThreadId);
   if (displayed) extras.displayedThreadId = displayed;
+  const reading = parseReadingReport(v.reading);
+  if (reading) extras.reading = reading;
   return extras;
 }
 

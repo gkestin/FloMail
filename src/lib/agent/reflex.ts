@@ -10,7 +10,7 @@
  * "archive it and snooze the next" — goes to the model.
  */
 import type { SnoozeOptionId } from '@/lib/snooze-options';
-import type { AttentionMode, LastOffer, ReadCursor } from './types';
+import type { AttentionMode, LastOffer } from './types';
 
 export type ReflexAction =
   | { kind: 'tool'; tool: string; args: Record<string, unknown> }
@@ -36,8 +36,8 @@ export interface ReflexState {
   batchPending: boolean;
   /** The app's literal question that still stands for this turn (loop.ts standingOffer), if any. */
   lastOffer?: LastOffer['kind'];
-  /** Where a capped read-aloud of the email on screen stopped. */
-  readCursor?: Pick<ReadCursor, 'which' | 'messageId' | 'nextPart'>;
+  /** A read of the email on screen has a place (the client's report or the session's cursor): "keep reading" continues it. */
+  canResume?: boolean;
 }
 
 export const MAX_REFLEX_WORDS = 6;
@@ -130,10 +130,8 @@ function threadAction(utterance: string, state: ReflexState): ReflexAction | nul
   if (PREVIOUS.test(utterance)) return tool('go_to_previous_email');
   // With a draft on screen "read it" is ambiguous (the email or the draft): the model decides.
   if (READ.test(utterance)) return state.hasDraft ? null : tool('read_email_aloud', { which: 'latest' });
-  if (KEEP_READING.test(utterance) && state.readCursor) {
-    const { which, messageId, nextPart } = state.readCursor;
-    return tool('read_email_aloud', { which, ...(messageId ? { message_id: messageId } : {}), from_part: nextPart });
-  }
+  // Only with a place to continue from; otherwise the model hears "no read-aloud is in progress" (VOICE-UX edge case 13).
+  if (KEEP_READING.test(utterance) && state.canResume) return tool('read_email_aloud', { resume: true });
   const snooze = SNOOZE.exec(utterance);
   const preset = snooze ? snoozePreset(snooze[snooze.length - 1]) : null;
   return preset ? tool('snooze_email', { snooze_until: preset }) : null;

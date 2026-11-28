@@ -65,6 +65,7 @@ import { findRun, joinRun, replayRun, runInterrupted, runKey, runSink, startRun,
 import { takeWarmThread } from './thread-cache';
 import { getTool, statusLabelFor, toolsForMode } from './tools';
 import { arriveAt, introLineFor } from './tools/focus';
+import { knownPlace, readingStateOf } from './tools/read-aloud';
 import type {
   AgentContext,
   AgentMode,
@@ -573,6 +574,25 @@ export function standingOffer(session: Pick<AgentSession, 'lastOffer' | 'focus' 
   return offer;
 }
 
+/** The client reader's report moves the session's read cursor (same email, same plan); a report without a cursor starts one. */
+function followReader(ctx: AgentContext): void {
+  const report = ctx.reading;
+  if (!report || report.threadId !== ctx.session.focus.threadId) return;
+  const cursor = ctx.session.readCursor;
+  if (cursor && cursor.threadId === report.threadId && cursor.hash !== report.hash) return; // another text: the server's plan wins
+  const base = cursor ?? { threadId: report.threadId, which: 'latest' as const, hash: report.hash };
+  ctx.patchSession({ readCursor: { ...base, place: report.place, state: report.state, at: report.at } });
+}
+
+/** The previous turn ended by starting a read (its last message is read_email_aloud's result). */
+function endedWithRead(segment: AgentSession['segment']): boolean {
+  const messages = segment.messages;
+  const last = messages[messages.length - 1];
+  const call = messages[messages.length - 2];
+  if (!last || !call || last.role !== 'user' || call.role !== 'assistant') return false;
+  return call.content.some((b) => b.type === 'tool_use' && b.name === 'read_email_aloud');
+}
+
 /** Everything that may rewrite stored conversation happens here, once, before anything is appended. */
 function beginTurn(state: TurnState): void {
   const { ctx, live, params } = state;
@@ -584,11 +604,14 @@ function beginTurn(state: TurnState): void {
     state.offer = standingOffer(session, !!params.voice?.interrupted, now);
     ctx.patchSession({ lastOffer: undefined }); // an offer only stands for the very next turn
   }
-  if (session.readCursor && session.readCursor.threadId !== session.focus.threadId) ctx.patchSession({ readCursor: undefined });
+  // A cursor of another email, or one written before reading plans (no place), is gone.
+  if (session.readCursor && (session.readCursor.threadId !== session.focus.threadId || !session.readCursor.place)) ctx.patchSession({ readCursor: undefined });
+  followReader(ctx);
   if (session.pendingBatch && now - session.pendingBatch.at > BATCH_PENDING_MS) ctx.patchSession({ pendingBatch: undefined });
   if (params.voice?.interrupted) {
     const outcome = applyInterruption(session.segment, params.voice.interrupted.spokenText);
-    if (outcome !== 'none') state.interruption = outcome;
+    // Read audio is never the agent's interrupted reply (VOICE-UX §7.6.6): a cut-off read is the reader's place, not a barge-in.
+    if (outcome !== 'none' && !(outcome === 'noted' && endedWithRead(session.segment))) state.interruption = outcome;
   }
   const closed = rollSegment(session, now, ctx.tz);
   const trimmed = trimSegment(session, now, ctx.tz);
@@ -648,7 +671,8 @@ function buildStateBlock(state: TurnState, thread: EmailThread | null, displayed
   const draftUnchanged = !!sig && sig === session.segment.draftSig;
   session.segment.draftSig = sig;
   const shown = ctx.pronounThreadId ? { threadId: ctx.pronounThreadId, label: displayed ? describeThread(displayed) : 'another email' } : undefined;
-  return textBlock(stateBlock({ now: ctx.now, tz: ctx.tz, session, thread, notes, draftUnchanged, interruption: state.interruption, displayed: shown }));
+  const reading = ctx.mode === 'voice' && thread && thread.id === session.focus.threadId ? readingStateOf(ctx, thread) : undefined;
+  return textBlock(stateBlock({ now: ctx.now, tz: ctx.tz, session, thread, notes, draftUnchanged, interruption: state.interruption, displayed: shown, reading }));
 }
 
 /**
@@ -827,7 +851,7 @@ function reflexFor(state: TurnState, text: string): ReflexAction | null {
     lastActionAt: lastAction && lastAction.undoUntil > Date.now() ? lastAction.at : undefined,
     batchPending: !!session.pendingBatch,
     lastOffer: state.offer?.kind,
-    readCursor: session.readCursor,
+    canResume: !!session.focus.threadId && !!knownPlace(ctx, session.focus.threadId),
   });
 }
 
@@ -1099,6 +1123,7 @@ async function executeTurn(params: RunTurnParams, turnId: string | undefined, ru
       if (params.mode === 'voice') {
         // Brief (looking) or Full (listening only), as the client measured it; absent = Full (VOICE-UX §10).
         ctx.attention = params.voice?.attention;
+        ctx.reading = params.voice?.reading;
         ctx.voiceStyle = await style;
         // "It" / "this" = the email whose card the user saw when they started speaking (VOICE-UX §16.6b).
         const shown = params.voice?.displayedThreadId;
