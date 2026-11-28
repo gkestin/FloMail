@@ -4,6 +4,8 @@
  * Isomorphic: types and constants only. See docs/VOICE-V3.md.
  */
 
+import type { AttentionMode } from '@/lib/agent/types';
+
 export type SttProviderId = 'deepgram-flux' | 'elevenlabs-scribe' | 'webspeech';
 export type TtsProviderId = 'deepgram-aura' | 'elevenlabs' | 'webspeech';
 
@@ -17,6 +19,19 @@ export const CAPTURE_SAMPLE_RATE = 16_000;
 export const CAPTURE_FRAME_MS = 80;
 /** PCM sample rate requested from TTS vendors. */
 export const TTS_SAMPLE_RATE = 24_000;
+
+/**
+ * Speaking-speed setting and each vendor's NATIVE, pitch-preserving range (LIVE-VERIFIED
+ * 2026-11-28, scripts/voice/probe-speed-pitch.mjs: Aura 0.8/1.2/1.5 and ElevenLabs 0.8/1.2
+ * change duration as asked with median F0 within ±7 %; Aura rejects 1.8, ElevenLabs rejects 1.4).
+ * Never use AudioBufferSourceNode.playbackRate for speed — resampling ×1.25 raised F0 226 → 270 Hz.
+ * Speed beyond a vendor's range is made up client-side with a pitch-preserving time-stretch.
+ */
+export const SPEED_RANGE = { min: 0.7, max: 1.5 } as const;
+export const NATIVE_SPEED_RANGE: Readonly<Record<'deepgram-aura' | 'elevenlabs', { min: number; max: number }>> = {
+  'deepgram-aura': { min: 0.7, max: 1.5 },
+  elevenlabs: { min: 0.7, max: 1.2 },
+};
 
 export interface VoiceTokenRequest {
   sessionId: string;
@@ -140,6 +155,8 @@ export interface VoiceTurnExtras {
   reflex?: boolean;
   /** Client-generated id echoed back in `turn_metrics`. */
   turnId?: string;
+  /** Looking at the screen or listening only (docs/VOICE-V3.md §9.4). Default 'screen'. */
+  attention?: AttentionMode;
 }
 
 /** Non-utterance turns in voice mode. */

@@ -189,3 +189,53 @@ Rules: compact **only at thread boundaries** (or when the open segment exceeds ~
 Measured in the live browser runs (brain scripted, vendors real): Flux interim text every ~240 ms; end-of-turn decision 82 ms after speech ends (Flux) / ~200–400 ms (Scribe); request leaves in the same tick; first audio 220–270 ms after the first text on both voices.
 
 **Not verified anywhere yet** (needs Greg's ears and a signed-in session): the deployed brain end to end with real Gmail/Firestore under the new context manager; acoustic echo with real loudspeakers (the echo filter and the "Interrupt by voice" setting are the safety net); iOS (WKWebView audio session, background capture); the browser-speech fallbacks.
+
+## 9. Item-centric voice: one email, one container, one voice segment (2026-11-28)
+
+Greg, after using v3: (a) after "archive it" the agent said "Archived — <full subject>" and, in the same breath and the same bubble, introduced the next email — no audible or visible boundary; he does not need the title of the email they were just discussing; (b) he wants the screen item-centric, not a chat transcript: one container per email (sender, subject, gist, tap-able actions), summaries and answers appended INTO it, the earlier thread expandable, archived items visibly leaving; (c) it should behave differently when he is looking at the screen vs listening with the screen off; (d) he told the agent "don't say the title of the archived thing" and it kept doing it — because that line was hard-coded in `tools/actions.ts` (`"${verb} — ${describeThread(thread)}."`) and the model never saw the instruction; (e) changing speed must not change pitch.
+
+Precedents (research 2026-11-28, sources in the session notes): Google — implicit confirmation of reversible actions, "don't belabor confirmations", earcons brief and few; Alexa Brief Mode — a short sound instead of a spoken confirmation; Apple WWDC26 `IntentDialog(full:, supporting:)` — the short line with a visual, the full line only on voice-only devices (AirPods); Alexa/Google multimodal guidance — with a screen, speak less and let the screen carry detail; Siri announces only when headphones are in and the phone is locked; read speech: ~0.8 s between sentences, ~1.1 s at topic/paragraph boundaries.
+
+### 9.1 Attribution: every event says which email it is about
+`assistant_text`, `tool_started`, `tool_finished` carry `threadId` (string = that email; `null` = inbox level) = the focus thread when the model step / tool call started. `speak` always carries `ref.threadId` when it concerns an email. `action` has `threadIds`, `summary` has `threadId`, `draft` has `draft.threadId`. The client attaches the user's final utterance to the card in focus when it was finalized. Nothing about email B is ever rendered in A's container.
+
+### 9.2 Speech segmentation
+After an action on the email in focus the server emits, in this order:
+1. `action` (receipt, undo window) — about A
+2. `speak {kind:'ack', text, earcon, ref:{threadId:A}}` — text from the speech policy (§9.3), often `''` (sound only)
+3. `focus`, `item {header: B}`, `navigate {thread: B}`
+4. `tool_finished`
+5. `speak {kind:'intro', ref:{threadId:B}}` (cached intro) — or, without a cached intro, the model's next step, whose `assistant_text` carries `threadId: B`.
+
+The ack and the intro are never one string, one caption or one TTS utterance. The client plays the earcon (≤ 250 ms), the ack text if any, then holds **~400 ms of silence** before B's first word (boundary ≈ 0.9–1.2 s, paragraph-level), and moves the screen to B's card at the start of that gap. Pauses are inserted client-side between separate TTS utterances — not with SSML (Aura-2 has no pauses; ElevenLabs breaks can add artifacts).
+
+### 9.3 Speech policy (one table, `src/lib/agent/speech-policy.ts`)
+Keyed by action × attention × whether the target is the email being discussed × `VoiceStyle.confirmations`.
+
+| Action on… | screen (auto) | eyes-free (auto) | silent | short | named |
+|---|---|---|---|---|---|
+| the email in focus: archive / star / move | earcon only | "Archived." | earcon | "Archived." | "Archived Parth's email." |
+| skip / next | nothing (intro follows) | nothing ("Next, from …" intro) | nothing | nothing | nothing |
+| snooze (any) | "Till Monday, 8 AM." | "Snoozed till Monday, 8 AM." | "Till Monday, 8 AM." | same as auto | "Snoozed Parth's email till Monday, 8 AM." |
+| an email that is NOT the one in focus (disambiguation) | "Archived Sarah's email." | same | same | same | same |
+| batch | "Archived 14." | "Archived 14 newsletters." | "Archived 14." | "Archived 14." | "Archived 14 newsletters." |
+| undo | "Undone — it's back." (the card returns, §9.6) | same | earcon 'undo' + "Undone." | "Undone." | "Undone — Parth's email is back." |
+| send (pending) | earcon 'sent' + "Sending. Say stop to cancel." | "Sending to Parth. Say stop to cancel." | earcon + "Sending." | "Sending." | "Sending to Parth." |
+| errors | always spoken, plainly | | | | |
+
+Intros: screen → "From Parth: thanks for the class; asks about office hours." eyes-free → "Next, from Parth: …" after an action, plus the subject when `intros:'full'`. Long-form content (drafts, lists) stays on screen in screen mode; eyes-free reads back recipients and the gist before "Send it?".
+
+### 9.4 Attention: looking vs listening
+Client-side `attention` sent on every turn and card action (`voice.attention`). Auto: `document.visibilityState === 'visible'` (and, in the iOS shell, `@capacitor/app` `appStateChange.isActive`) → `screen`; hidden / backgrounded / locked → `eyes-free`; any tap, scroll or key in voice mode → `screen` again. A header pill ("Looking · Listening") overrides it until the app's visibility next changes, and "I'm not looking" / "I'm looking" (a tool that emits `attention`) does the same by voice. Headphone detection is not available on the web (Safari has no output-device API); a native audio-route plugin may later only change defaults, never switch modes on its own.
+
+### 9.5 The card (client)
+One container per email, top to bottom: header (sender, subject, time, position "3 of 12", unread/star/attachment badges) → gist (the intro, revealed as it is spoken) → actions row (Archive · Snooze · Star · Reply · Read · Summary · Skip — tap = the same deterministic tools via `POST /api/agent/action {kind: CardActionKind, threadId, option?, customDate?, attention}`, which returns the same events as the voice path, spoken the same way) → the email (latest message collapsed to a few lines, "Show email"; expands and follows the paragraph while being read aloud; "N earlier messages") → a timeline inside the card: the user's utterances as small chips, the agent's answers, summaries, the read-aloud block, the draft card (DraftCard docked here), receipts ("✓ Archived · Undo 4 s"). Inbox-level talk (brief, waiting-on, triage start) lives in an inbox card. Finished emails collapse into a compact "Done" trail above the current card (archived / snoozed / skipped / sent, with Undo while the window is open; tap to reopen). The full linear transcript stays available behind a "History" toggle.
+
+### 9.6 Undo brings the email back
+Undoing an archive/snooze of the email that was just left re-inserts it into the queue at its old position and focuses it again (`item`, `focus`, `navigate`), so the card slides back.
+
+### 9.7 Standing preferences are obeyed by code and model
+`users/{uid}/settings/voiceStyle` (`VoiceStyle`: `confirmations`, `intros`, `instructions[]`). Tool `set_voice_preference({confirmations?, intros?, add_instruction?, remove_instruction?})` — the model calls it whenever the user states how it should talk ("don't say the title", "be briefer", "stop asking if I want it read"); it saves, emits `preference_saved {label, style}` (chip: "Saved: confirmations — sound only · Edit") and answers "Got it." The speech policy, the intro generator and the stable system prompt all read the same document, so a preference applies to canned lines as well as to the model. Settings → Voice → "How FloMail talks" shows and edits it (client writes the same document; rules already allow it).
+
+### 9.8 Speed without pitch change
+Measured (§2 live measurements, `probe-speed-pitch.mjs`): native vendor speed keeps pitch; `playbackRate` does not. So: Aura grants always carry `speed` (0.7–1.5, connection query param); ElevenLabs carries `speed` (0.7–1.2, per context in `voice_settings`); the client never sets `playbackRate ≠ 1` on vendor audio; a requested speed above the vendor's native maximum (ElevenLabs 1.2–1.5) is made up by a pitch-preserving WSOLA time-stretch on the PCM before scheduling, with caption/alignment/barge-in times divided by the stretch ratio; Web Speech uses its own `rate`.

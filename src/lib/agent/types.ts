@@ -257,9 +257,14 @@ export interface BatchPreviewItem {
 
 export type UIEvent =
   | { type: 'status'; text: string } // "Searching emails… (2/3)"
-  | { type: 'tool_started'; name: string; label: string }
-  | { type: 'tool_finished'; name: string; label: string; summary?: string; ok: boolean }
-  | { type: 'assistant_text'; text: string; final: boolean } // streamed spoken/written reply
+  /**
+   * Item attribution (docs/VOICE-V3.md §9): `threadId` = the email this event is ABOUT
+   * (the focus thread when the tool call / model step started); `null` = inbox level;
+   * absent = unknown (legacy) — the client attaches it to the current card.
+   */
+  | { type: 'tool_started'; name: string; label: string; threadId?: string | null }
+  | { type: 'tool_finished'; name: string; label: string; summary?: string; ok: boolean; threadId?: string | null }
+  | { type: 'assistant_text'; text: string; final: boolean; threadId?: string | null } // streamed spoken/written reply
   | { type: 'draft'; draft: EmailDraft } // show/update the draft card
   | { type: 'draft_cleared'; reason: 'discarded' | 'sent' | 'replaced' | 'deleted' }
   | { type: 'send_pending'; pending: PendingSend }
@@ -292,12 +297,74 @@ export type UIEvent =
    * read-aloud segments (one paragraph per event) and highlight `ref` on screen.
    * Text mode renders `intro`/`canned` as assistant text and ignores the rest.
    */
-  | { type: 'speak'; text: string; kind: SpeakKind; ref?: SpeakRef; label?: string }
+  | { type: 'speak'; text: string; kind: SpeakKind; ref?: SpeakRef; label?: string; earcon?: Earcon }
+  /**
+   * The card for the email that is (now) in focus — emitted with every focus change,
+   * BEFORE that email's intro, so the screen can show sender/subject at once (§9).
+   */
+  | { type: 'item'; header: ItemHeader }
+  /** A standing voice preference was saved (set_voice_preference / settings); show "Saved: … · Edit". */
+  | { type: 'preference_saved'; label: string; style: VoiceStyle }
+  /** The user said "I'm not looking" / "I'm looking": switch the client's attention mode (§9.4). */
+  | { type: 'attention'; mode: AttentionMode }
   /** Server timings of this turn (Settings → Agent activity; the client adds its own). */
   | { type: 'turn_metrics'; metrics: ServerTurnMetrics }
   | { type: 'turn_done' };
 
-export type SpeakKind = 'email' | 'draft' | 'intro' | 'canned';
+/**
+ * `ack`: the confirmation of a completed action, ABOUT the thread acted on (ref.threadId).
+ * Its text may be '' — sound only (earcon). Always its own segment: never shares a
+ * caption or a TTS utterance with the next email's `intro` (§9.2).
+ */
+export type SpeakKind = 'email' | 'draft' | 'intro' | 'canned' | 'ack';
+
+/** Short non-speech sounds (≤ 250 ms, distinguishable, always paired with a visual). */
+export type Earcon = 'done' | 'snooze' | 'sent' | 'undo' | 'error';
+
+/** Is the user looking at the screen, or listening only (screen off / app in background)? */
+export type AttentionMode = 'screen' | 'eyes-free';
+
+/** What a card needs to render an email before (or without) the full thread. */
+export interface ItemHeader {
+  threadId: string;
+  from: { name?: string; email: string };
+  subject: string;
+  /** Epoch ms of the latest message. */
+  date: number;
+  snippet: string;
+  messageCount: number;
+  unread: boolean;
+  starred: boolean;
+  hasAttachments: boolean;
+  /** Position in the queue being walked (1-based index), when there is one. */
+  position?: { index: number; total: number };
+}
+
+/**
+ * Standing preferences about how the voice agent talks (users/{uid}/settings/voiceStyle).
+ * Written by the `set_voice_preference` tool or the settings UI; read by the code that
+ * speaks canned lines AND by the prompt, so "don't say the title" is obeyed everywhere.
+ */
+export interface VoiceStyle {
+  /**
+   * auto  — screen: sound only for the email in focus; listening: one word ("Archived.");
+   *         name the email only when it is not the one being discussed.
+   * silent — sound only (still says snooze times, batch counts, errors and disambiguation).
+   * short — one word always ("Archived.").
+   * named — name the email ("Archived Parth's email.").
+   */
+  confirmations: 'auto' | 'silent' | 'short' | 'named';
+  /** auto — screen: who + gist; listening: "Next, from …" + gist. short — gist only. full — adds the subject. */
+  intros: 'auto' | 'short' | 'full';
+  /** Free-form standing instructions in the user's words (≤ 12 × ≤ 200 chars). */
+  instructions: string[];
+  updatedAt?: number;
+}
+
+export const DEFAULT_VOICE_STYLE: VoiceStyle = { confirmations: 'auto', intros: 'auto', instructions: [] };
+
+/** Buttons on a voice card (POST /api/agent/action) — deterministic, same tools as the brain (§9.5). */
+export type CardActionKind = 'archive' | 'snooze' | 'star' | 'unstar' | 'move_to_inbox' | 'skip' | 'previous' | 'read' | 'read_draft';
 
 export interface SpeakRef {
   threadId?: string;

@@ -173,7 +173,8 @@ function sameReadingTarget(a: SpeakRef | undefined, b: SpeakRef | undefined): bo
  * them into one "Reading" block per message; text mode shows the mail itself.
  */
 function applySpeak(state: AgentViewState, event: Extract<UIEvent, { type: 'speak' }>): AgentViewState {
-  if (event.kind === 'intro' || event.kind === 'canned') {
+  // Placeholder until the item-centric reducer lands (docs/VOICE-V3.md §9): an `ack` is an agent caption.
+  if (event.kind === 'intro' || event.kind === 'canned' || event.kind === 'ack') {
     const [id, next] = nextId(finishStreaming(state), 'assistant');
     return {
       ...push(next, { kind: 'assistant', id, text: event.text, at: Date.now(), streaming: false }),
