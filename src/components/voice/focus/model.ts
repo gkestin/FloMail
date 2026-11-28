@@ -239,3 +239,10 @@ export function draftForThread(draft: EmailDraft | null, threadId: string): Emai
   if (!draft) return null;
   return draft.threadId === threadId ? draft : null;
 }
+
+/** "Parth Nikumbh" for parth@…, when any card or the list knows the address; else the local part. */
+export function nameForAddress(address: string, known: ReadonlyArray<{ name?: string; email: string }>): string {
+  const email = address.replace(/^.*<(.+)>.*$/, '$1').trim().toLowerCase();
+  const hit = known.find((k) => k.email.toLowerCase() === email && k.name);
+  return hit?.name ?? email.split('@')[0];
+}

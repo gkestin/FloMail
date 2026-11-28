@@ -15,7 +15,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { useAnimate, useReducedMotion, type AnimationPlaybackControls } from 'framer-motion';
-import type { EmailThread } from '@/types';
+import type { EmailDraft, EmailThread } from '@/types';
 import type { AgentTurnApi } from '@/hooks/useAgentTurn';
 import type { AttentionApi } from '@/hooks/useAttention';
 import type { UIEvent } from '@/lib/agent/types';
@@ -30,8 +30,9 @@ import { EmailCardContent, InboxCardContent, type InboxRow } from './Card';
 import { ActionBar, DoneSheet, OutcomeSlot, Rail, TopStrip, type RailItem } from './Chrome';
 import { Dock, Transport, type DockView, type RightButton } from './Dock';
 import { ReadingView } from './ReadingView';
+import { browserHintStorage, HINT_MS, HINT_TEXT, HintBook, type HintId } from './hints';
 import { useReading } from './useReading';
-import { actionsFor, cardModel, draftForThread, TOOL_ACTION, type ActionId } from './model';
+import { actionsFor, cardModel, draftForThread, nameForAddress, TOOL_ACTION, type ActionId } from './model';
 import s from './focus.module.css';
 
 /**
@@ -211,6 +212,60 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
   const readingRef = useRef(reading);
   readingRef.current = reading;
 
+  // ── one-time hints in the status line (§13) ──────────────────────────────
+  const hintBook = useMemo(() => new HintBook(browserHintStorage()), []);
+  // A hint waits for the dock to be idle (listening; the read hint: reading), then stays HINT_MS.
+  const [hint, setHint] = useState<{ id: HintId; until: number | null } | null>(null);
+  const showHint = useCallback(
+    (id: HintId) => {
+      if (!hintBook.take(id)) return;
+      setHint({ id, until: null });
+    },
+    [hintBook],
+  );
+  const hintVisible = !!hint && (hint.id === 'read' ? reading.playing : session.state === 'listening' && !session.muted);
+  useEffect(() => {
+    if (!hint) return;
+    if (hint.until === null) {
+      if (hintVisible) setHint({ ...hint, until: Date.now() + HINT_MS });
+      return;
+    }
+    const timer = setTimeout(() => setHint(null), Math.max(0, hint.until - Date.now()));
+    return () => clearTimeout(timer);
+  }, [hint, hintVisible]);
+  useEffect(() => {
+    if (reading.playing) showHint('read');
+  }, [reading.playing, showHint]);
+  const lastReceipt = view.voice.receipt;
+  useEffect(() => {
+    if (lastReceipt?.kind === 'action' && lastReceipt.action === 'archive') showHint('undo');
+  }, [lastReceipt, showHint]);
+  const handledCount = view.voice.done.filter((d) => !d.undone).length;
+  useEffect(() => {
+    if (handledCount >= 3) showHint('snooze');
+  }, [handledCount, showHint]);
+
+  // ── the keyboard on a phone (edge 22): the dock rides above it, the action bar steps aside ──
+  const [keyboard, setKeyboard] = useState<{ height: number; top: number } | null>(null);
+  useEffect(() => {
+    const vv = typeof window !== 'undefined' ? window.visualViewport : null;
+    if (!vv || !inputOpen) {
+      setKeyboard(null);
+      return;
+    }
+    const update = (): void => {
+      const open = vv.height < window.innerHeight - 120;
+      setKeyboard(open ? { height: Math.round(vv.height), top: Math.round(vv.offsetTop) } : null);
+    };
+    update();
+    vv.addEventListener('resize', update);
+    vv.addEventListener('scroll', update);
+    return () => {
+      vv.removeEventListener('resize', update);
+      vv.removeEventListener('scroll', update);
+    };
+  }, [inputOpen]);
+
   // ── receipts (RECEIPT_MS timer), automatic retry ─────────────────────────
   // Receipts are timed by the screen from their ONSET on screen (below), not from the event; `now` re-renders.
   void now;
@@ -273,16 +328,27 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
   const threadId = shown ?? null;
   const card = threadId ? view.voice.cards[threadId] ?? null : null;
   const model = threadId ? cardModel(threadId, card, props.threadFor(threadId), listById.get(threadId)) : null;
-  const draft = threadId ? draftForThread(view.draft, threadId) : null;
+  // While a send waits in its undo window the draft stays on its card, dimmed (§7.7); the reducer has let it go.
+  const lastDraft = useRef<EmailDraft | null>(null);
+  if (view.draft) lastDraft.current = view.draft;
   const sending = !!view.pendingSend && (!view.pendingSend.threadId || view.pendingSend.threadId === threadId);
+  const draft = threadId ? draftForThread(view.draft ?? (sending ? lastDraft.current : null), threadId) : null;
   const handled = new Set(shownFocus?.handled ?? []);
   const readerSnap = threadId && reading.openFor === threadId ? reading.snapshot(threadId) : null;
   const actionSet = actionsFor(
     threadId && model
-      ? { kind: 'email', category: model.category, hasUnsubscribe: model.hasUnsubscribe, inInbox: model.inInbox, starred: model.starred, draft: !!draft, sending, reading: !!readerSnap }
+      ? { kind: 'email', category: model.category, hasUnsubscribe: model.hasUnsubscribe, inInbox: model.inInbox, starred: model.starred, draft: !!draft && !sending, sending, reading: !!readerSnap }
       : { kind: 'inbox' },
   );
 
+  const known = useMemo(
+    () => [
+      ...Object.values(view.voice.cards).flatMap((c) => (c.header ? [c.header.from] : [])),
+      ...props.list.flatMap((t) => t.messages.map((m) => m.from)),
+    ],
+    [view.voice.cards, props.list],
+  );
+  const nameFor = useCallback((address: string) => nameForAddress(address, known), [known]);
   const inboxRows: InboxRow[] = useMemo(() => {
     if (view.brief) {
       return view.brief.items
@@ -457,8 +523,9 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
     live: live && live.kind === 'user' ? live.text : null,
     final: lastUser && lastUser.kind === 'user' && (session.state === 'thinking' || session.state === 'acting') ? lastUser.text : null,
     ephemeral: view.voice.ephemeral,
-    hint: view.voice.notice && Date.now() - view.voice.notice.at < 6000 ? view.voice.notice.text : null,
+    hint: view.voice.notice && Date.now() - view.voice.notice.at < 6000 ? view.voice.notice.text : hint && hintVisible && hint.id !== 'read' ? HINT_TEXT[hint.id] : null,
   };
+  const readingStatus = reading.status && hint?.id === 'read' && hintVisible ? { ...reading.status, text: HINT_TEXT.read } : reading.status;
 
   const doneCount = view.voice.done.filter((d) => !d.undone).length;
   const togo = threadId ? toGo(shownFocus) : null;
@@ -466,7 +533,14 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
   const atIndex = threadId && shownFocus ? shownFocus.queue.indexOf(threadId) : -1;
 
   return (
-    <div className={s.root} data-testid="voice-focus" data-displayed={threadId ?? INBOX_CARD} data-attention={attention.mode}>
+    <div
+      className={s.root}
+      data-testid="voice-focus"
+      data-displayed={threadId ?? INBOX_CARD}
+      data-attention={attention.mode}
+      data-keyboard={keyboard ? '1' : '0'}
+      style={keyboard ? { position: 'fixed', left: 0, right: 0, top: keyboard.top, height: keyboard.height, zIndex: 50 } : undefined}
+    >
       {props.desktop && <Rail items={railItems} current={threadId} doneCount={doneCount} onOpen={openThread} onDone={() => setDoneOpen(true)} />}
       <div className={s.main}>
         <div className={s.col}>
@@ -512,6 +586,7 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
                       onBodyTap={props.tapReads === false ? undefined : () => act('read')}
                       continueLabel={threadId ? reading.continueLabel(threadId) : null}
                       onMoveToInbox={() => act('move_to_inbox')}
+                      nameFor={nameFor}
                     />
                   ) : (
                     <InboxCardContent brief={view.brief} rows={inboxRows} total={inboxRows.length} onOpen={openThread} />
@@ -526,7 +601,9 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
                 onRetry={() => failure?.retry && card_({ ...failure.retry, retry: true })}
                 onDismiss={(id) => agent.update((st) => dismissFailure(st, id))}
                 onEditPreference={() => props.onEditPreference?.()}
+                nameFor={nameFor}
               />
+              {!keyboard && (
               <ActionBar
                 set={actionSet}
                 pressed={pressed && pressed.threadId === threadId ? pressed.id : null}
@@ -535,6 +612,7 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
                 onSnooze={snooze}
                 waitingCount={view.brief?.waitingOn?.length}
               />
+              )}
             </div>
           </div>
           <Dock
@@ -547,7 +625,7 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
             inputOpen={inputOpen}
             onInputOpen={setInputOpen}
             transport={readerSnap ? <Transport speed={reading.speed} playing={reading.playing} onSpeed={reading.cycleSpeed} onBack={reading.back} onToggle={reading.toggle} onForward={reading.forward} /> : undefined}
-            readingStatus={readerSnap ? reading.status : null}
+            readingStatus={readerSnap ? readingStatus : null}
             readingPlays={!!readerSnap && reading.playing}
           />
         </div>

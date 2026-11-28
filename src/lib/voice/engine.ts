@@ -134,6 +134,8 @@ export interface VoiceView {
 const TICK_MS = 60;
 /** After a tap or key, the next intro waits until this long has passed without input (§7.1 rapid input). */
 export const INTRO_HOLD_MS = 800;
+/** Audio-only: the end-of-turn tick plays only if no earcon or speech starts within this (L19). */
+export const TICK_WAIT_MS = 700;
 /** A tool that was running when the user interrupted gets this long to report before the next turn goes out. */
 const SETTLE_MS = 1200;
 const FOCUS_DEBOUNCE_MS = 250;
@@ -199,6 +201,9 @@ export class VoiceEngine {
   private speedOverride: number | null = null;
   /** Duck then commit (L17): voice onset ducks the agent; admitted words stop it; else it comes back. */
   private readonly duck = new DuckController();
+  /** Last time anything was scheduled to sound (earcon, cue, speech) — the end-of-turn tick waits for it. */
+  private lastSoundAt = Number.NEGATIVE_INFINITY;
+  private endTickTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(private readonly opts: VoiceEngineOptions) {
     this.trace = opts.trace ?? noTrace;
@@ -422,6 +427,7 @@ export class VoiceEngine {
     if (this.lastEarcon && this.lastEarcon.name === name && now - this.lastEarcon.at < EARCON_REPEAT_MS) return;
     if (!this.playback || this.opts.earcons?.() === false) return;
     this.lastEarcon = { name, at: now };
+    this.lastSoundAt = now;
     this.earconSeq += 1;
     this.playback.cue(`e${this.earconSeq}`, { earcon: name });
     this.trace('earcon', { name });
@@ -663,8 +669,10 @@ export class VoiceEngine {
           const send = this.guard.finish(effect.text, effect.send);
           this.trace('final', { text: effect.text, send, source: 'voice' });
           if (this.undoReply === 'wait') this.undoReply = send ? 'turn' : 'say';
-          if (send) this.sendTurn({ text: effect.text });
-          else this.sayUndoLine();
+          if (send) {
+            this.sendTurn({ text: effect.text });
+            this.armEndTick();
+          } else this.sayUndoLine();
           break;
         }
         case 'userDiscard':
@@ -952,7 +960,10 @@ export class VoiceEngine {
       return;
     }
     const earcon = cue.earcon && this.opts.earcons?.() !== false ? cue.earcon : undefined;
-    if (earcon) this.lastEarcon = { name: earcon, at: performance.now() };
+    if (earcon) {
+      this.lastEarcon = { name: earcon, at: performance.now() };
+      this.lastSoundAt = performance.now();
+    }
     // Rapid input (§7.1): the next intro waits until INTRO_HOLD_MS have passed without a tap or key.
     const sinceInput = performance.now() - this.lastInputAt;
     const gapMs = cue.kind === 'intro' && sinceInput < INTRO_HOLD_MS ? Math.max(cue.gapMs, INTRO_HOLD_MS - sinceInput) : cue.gapMs;
@@ -1032,6 +1043,7 @@ export class VoiceEngine {
       // The voice stopped (admitted barge-in, or it ended): the next one starts at full volume.
       if (!audible && this.duck.settled() === 'restore') this.restoreFromDuck(this.view.get().state === 'hearing' ? 'admitted' : 'audio ended');
       if (audible) {
+        this.lastSoundAt = performance.now();
         this.metrics.firstAudio(performance.now());
         this.publishTimings();
       }
@@ -1051,6 +1063,20 @@ export class VoiceEngine {
     if (this.duck.onset(performance.now(), { audible: this.wasAudible, enabled }) !== 'duck') return;
     this.playback?.duck();
     this.trace('duck', { rms: Math.round(onset.rms * 1000) / 1000, floor: Math.round(onset.floor * 1000) / 1000 });
+  }
+
+  /**
+   * Audio-only (L19, §7.1): "I heard you" as a soft tick at the end of the user's
+   * turn — only when nothing (an earcon, the reply) starts within TICK_WAIT_MS.
+   */
+  private armEndTick(): void {
+    if (this.opts.context().attention !== 'eyes-free') return;
+    if (this.endTickTimer) clearTimeout(this.endTickTimer);
+    const heardAt = performance.now();
+    this.endTickTimer = setTimeout(() => {
+      this.endTickTimer = null;
+      if (this.lastSoundAt < heardAt && !this.wasAudible && this.isLive()) this.earcon('tick');
+    }, TICK_WAIT_MS);
   }
 
   private restoreFromDuck(why: string): void {
@@ -1102,8 +1128,10 @@ export class VoiceEngine {
     this.startSeq += 1;
     if (this.tickTimer) clearInterval(this.tickTimer);
     if (this.focusTimer) clearTimeout(this.focusTimer);
+    if (this.endTickTimer) clearTimeout(this.endTickTimer);
     this.tickTimer = null;
     this.focusTimer = null;
+    this.endTickTimer = null;
     const result = this.queue.interrupt();
     this.playback?.stop(result.cancelled);
     // Paused mid-sentence: the next turn still tells the brain how far it got.

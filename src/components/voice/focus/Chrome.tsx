@@ -79,10 +79,11 @@ export interface OutcomeSlotProps {
   onRetry: () => void;
   onDismiss: (id: string) => void;
   onEditPreference: () => void;
+  nameFor: (address: string) => string;
 }
 
 /** One 44 px row by priority, in a constant 52 px inset (nothing moves when it comes or goes). One onset, then still. */
-export function OutcomeSlot({ outcome, onUndo, onUndoSend, onRetry, onDismiss, onEditPreference }: OutcomeSlotProps) {
+export function OutcomeSlot({ outcome, onUndo, onUndoSend, onRetry, onDismiss, onEditPreference, nameFor }: OutcomeSlotProps) {
   const reduced = useReducedMotion();
   if (!outcome) return null;
   let key: string;
@@ -107,7 +108,7 @@ export function OutcomeSlot({ outcome, onUndo, onUndoSend, onRetry, onDismiss, o
     );
   } else if (outcome.type === 'sending') {
     key = `send-${outcome.pending.draftId}`;
-    const to = outcome.pending.to.map((a) => a.split('@')[0]).join(', ');
+    const to = outcome.pending.to.map(nameFor).join(', ');
     row = (
       <div className={s.oc} data-testid="vf-outcome" data-kind="sending" aria-live="polite">
         <Icon name="send" small />

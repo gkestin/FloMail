@@ -771,7 +771,8 @@ function applyVoiceItems(prev: AgentViewState, next: AgentViewState, event: UIEv
       break;
     }
     case 'send_committed': {
-      const who = event.to.map((a) => a.split('@')[0]).join(', ');
+      const names = Object.values(v.cards).flatMap((c) => (c.header ? [c.header.from] : []));
+      const who = event.to.map((a) => names.find((n) => n.email.toLowerCase() === a.toLowerCase() && n.name)?.name ?? a.split('@')[0]).join(', ');
       const [id, w] = nextVoiceId(v, 'receipt');
       v = { ...w, receipt: { id, kind: 'sent', what: 'Sent', who: `to ${who}`, threadIds: [], at: now } };
       break;

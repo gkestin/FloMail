@@ -191,7 +191,7 @@ async function openPage(base, sc, viewport) {
   await page.addInitScript((mail) => {
     window.__mockMail = mail;
   }, mailFrom(fx, sc.extraMail !== false));
-  await page.addInitScript(installBrain, { turns: fx.turns, delays: sc.delays, planOverride: sc.plan ?? null });
+  await page.addInitScript(installBrain, { turns: [...fx.turns, ...(sc.extraTurns ?? [])], delays: sc.delays, planOverride: sc.plan ?? null });
   await page.addInitScript(installSampler);
   const params = new URLSearchParams({ screen: 'focus', autostart: '1', ...(sc.query ?? {}) });
   if (sc.attention === 'full') params.set('attention', 'full');
@@ -674,6 +674,111 @@ const scenarios = [
       results.push({ name: 'it ducked first, on voice energy, before any words were recognised', pass: !!duck && !!firstInterim && duck.t < firstInterim.t, detail: duck && firstInterim ? `duck ${Math.round(firstInterim.t - duck.t)} ms before the first words` : 'n/a' });
       results.push({ name: 'it stopped within 200 ms of the first admitted words', pass: !!barge && !!admittedInterim && barge.t - admittedInterim.t <= 200, detail: barge && admittedInterim ? `${Math.round(barge.t - admittedInterim.t)} ms` : 'n/a' });
       return results;
+    },
+  },
+  {
+    id: 'states',
+    fixture: 'archive-intro-cached',
+    // Turns of the scenario's own (same event shapes as the contract): a question, a saved preference, a draft, a send.
+    extraTurns: [
+      {
+        request: { text: 'Did I already answer him about office hours?' },
+        events: [
+          { type: 'assistant_text', text: 'No — your last message to him was on Nov 18, with the practice-exam solutions. ', final: false, threadId: 'fx-parth' },
+          { type: 'assistant_text', text: "Office hours weren't mentioned.", final: false, threadId: 'fx-parth' },
+          { type: 'assistant_text', text: "No — your last message to him was on Nov 18, with the practice-exam solutions. Office hours weren't mentioned.", final: true, threadId: 'fx-parth' },
+          { type: 'turn_done' },
+        ],
+      },
+      {
+        request: { text: "Don't say the titles." },
+        events: [
+          { type: 'preference_saved', label: 'no titles in confirmations', style: { confirmations: 'silent', intros: 'auto', instructions: ["don't say the title"] } },
+          { type: 'speak', kind: 'canned', text: 'Got it.' },
+          { type: 'turn_done' },
+        ],
+      },
+      {
+        request: { text: 'Reply saying office hours are Tuesday three to five.' },
+        events: [
+          { type: 'tool_started', name: 'draft_reply', label: 'Drafting…', threadId: 'fx-parth' },
+          { type: 'draft', draft: { threadId: 'fx-parth', to: ['parth@example.edu'], subject: 'Re: Thanks for the class', type: 'reply', body: 'Hi Parth — glad you enjoyed it! Yes, office hours are on next week: Tuesday 3–5 in Jefferson 256. See you then.\n\nGreg' } },
+          { type: 'tool_finished', name: 'draft_reply', label: 'Drafting…', ok: true, threadId: 'fx-parth' },
+          { type: 'speak', kind: 'canned', text: 'Send it to Parth?', ref: { threadId: 'fx-parth' } },
+          { type: 'turn_done' },
+        ],
+      },
+      {
+        request: { text: 'Send it.' },
+        events: [
+          { type: 'tool_started', name: 'send_email', label: 'Sending…', threadId: 'fx-parth' },
+          { type: 'send_pending', pending: { draftId: 'd1', threadId: 'fx-parth', to: ['parth@example.edu'], subject: 'Re: Thanks for the class', commitAt: 4102444800000, createdAt: 0 } },
+          { type: 'speak', kind: 'ack', text: '', earcon: 'sent', ref: { threadId: 'fx-parth' } },
+          { type: 'tool_finished', name: 'send_email', label: 'Sending…', ok: true, threadId: 'fx-parth' },
+          { type: 'turn_done' },
+        ],
+      },
+    ],
+    delays: { 2: 1600 },
+    title: 'More states: thinking (> 1 s), an answer as a note, a saved preference, a draft with Send, sending with Undo',
+    async run({ page, flux, desktop }) {
+      const results = [];
+      await waitTrace(page, turnsDone(1), 30_000);
+      await sleep(300);
+      flux.say('Did I already answer him about office hours?', 1600);
+      await waitTrace(page, `(t) => t.some((e) => e.type === 'turn_request' && /office hours/i.test(e.text || ''))`, 10_000);
+      await sleep(1250);
+      await shot(page, 'thinking', desktop);
+      const thinking = await page.evaluate(() => document.querySelector('[data-testid="vf-status"]')?.textContent);
+      results.push({ name: '"Thinking…" only after 1 s (L5), with the user\'s words as the caption', pass: thinking === 'Thinking…', detail: thinking });
+      await page.waitForSelector('[data-testid="vf-note"][data-t1="1"]', { timeout: 10_000 }).catch(() => undefined);
+      await sleep(3200);
+      await shot(page, 'answer', desktop);
+      await waitTrace(page, turnsDone(2), 20_000);
+      const note = await page.evaluate(() => document.querySelector('[data-testid="vf-note"]')?.textContent ?? '');
+      results.push({ name: 'the answer is a note in the card (revealed as spoken), with the request line', pass: /You · Did I already answer him/i.test(note) && /mentioned\.$/.test(note), detail: note.slice(-40) });
+      flux.say("Don't say the titles.", 900);
+      await page.waitForSelector('[data-testid="vf-outcome"][data-kind="preference"]', { timeout: 10_000 }).catch(() => undefined);
+      await sleep(300);
+      await shot(page, 'pref', desktop);
+      results.push({ name: 'a saved preference shows in the outcome slot ("Saved · … · Edit")', pass: !!(await page.$('[data-testid="vf-outcome"][data-kind="preference"]')) });
+      await waitTrace(page, turnsDone(3), 20_000);
+      flux.say('Reply saying office hours are Tuesday three to five.', 2000);
+      await page.waitForSelector('[data-testid="vf-draft"]', { timeout: 10_000 }).catch(() => undefined);
+      await sleep(700);
+      await shot(page, 'draft', desktop);
+      const primary = await page.evaluate(() => [...document.querySelectorAll('[data-primary="1"]')].map((b) => b.textContent));
+      results.push({ name: 'draft present: Send is the one primary', pass: primary.length === 1 && primary[0] === 'Send', detail: primary.join(',') });
+      await waitTrace(page, turnsDone(4), 20_000);
+      flux.say('Send it.', 700);
+      await page.waitForSelector('[data-testid="vf-outcome"][data-kind="sending"]', { timeout: 10_000 }).catch(() => undefined);
+      await sleep(600);
+      await shot(page, 'sending', desktop);
+      const sendingPrimary = await page.$$('[data-primary="1"]');
+      results.push({ name: 'sending: "Sending · to parth · Undo", the draft stays dimmed, nothing emphasized', pass: !!(await page.$('[data-testid="vf-outcome"][data-kind="sending"]')) && !!(await page.$('[data-testid="vf-draft"]')) && sendingPrimary.length === 0 });
+      const tr = await trace(page);
+      results.push({ name: 'the "sent" earcon plays (in the graph)', pass: tr.some((e) => e.type === 'cue' && e.earcon === 'sent') });
+      results.push({ name: 'Brief: no end-of-turn tick', pass: !tr.some((e) => e.type === 'earcon' && e.name === 'tick') });
+      results.push({ name: '≤ 1 emphasized button and ≤ 1 T1 element in every frame', ...framesOk(await page.evaluate(() => window.__dom)) });
+      return results;
+    },
+  },
+  {
+    id: 'tick',
+    fixture: 'archive-intro-uncached',
+    attention: 'full',
+    phoneOnly: true,
+    delays: { 1: 1500 },
+    title: 'Audio only: a soft tick at the end of the user\'s turn when nothing sounds within 700 ms',
+    async run({ page, flux }) {
+      await waitTrace(page, turnsDone(1), 30_000);
+      await sleep(300);
+      flux.say('Can you archive this one?', 1300);
+      const ticked = await waitTrace(page, `(t) => t.some((e) => e.type === 'earcon' && e.name === 'tick')`, 8000);
+      const tr = await trace(page);
+      const req = tr.find((e) => e.type === 'turn_request' && e.text);
+      const tick = tr.find((e) => e.type === 'earcon' && e.name === 'tick');
+      return [{ name: 'the tick plays ~700 ms after the turn was sent, before the slow reply', pass: ticked && !!req && tick.t - req.t >= 690 && tick.t - req.t < 900, detail: req && tick ? `${Math.round(tick.t - req.t)} ms` : 'none' }];
     },
   },
   {

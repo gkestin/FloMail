@@ -7,7 +7,7 @@
  * user's live words, or an ephemeral agent line (§8.4) that fades 2 s after it
  * was spoken. Reading mode swaps ⌨ for the transport (ReadingDock).
  */
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { VoiceState } from '@/lib/voice/turn-manager';
 import type { RevealStore } from '@/lib/voice/store';
 import { useReveal } from '@/lib/voice/session';
@@ -80,16 +80,19 @@ function Bars({ onLevel }: { onLevel: (fn: (level: number) => void) => () => voi
   );
 }
 
-function AgentCaption({ reveals, line }: { reveals: RevealStore; line: { key: string; text: string; at: number } }) {
+function AgentCaption({ reveals, line, onFaded }: { reveals: RevealStore; line: { key: string; text: string; at: number }; onFaded: (key: string) => void }) {
   const reveal = useReveal(reveals, line.key);
   const [faded, setFaded] = useState(false);
   const status = reveal?.status;
   useEffect(() => {
     setFaded(false);
     if (status === 'speaking' || status === 'pending') return;
-    const timer = setTimeout(() => setFaded(true), CAPTION_FADE_MS);
+    const timer = setTimeout(() => {
+      setFaded(true);
+      onFaded(line.key);
+    }, CAPTION_FADE_MS);
     return () => clearTimeout(timer);
-  }, [status, line.key]);
+  }, [status, line.key, onFaded]);
   const text = reveal && reveal.status !== 'done' ? line.text.slice(0, reveal.chars) : line.text;
   if (!text.trim()) return null;
   return (
@@ -121,6 +124,20 @@ export function Dock({ view, reveals, onLevel, onRight, onSendText, onTyping, in
   const slowConnect = useElapsed(view.state, CONNECTING_LABEL_MS);
   const [typed, setTyped] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
+  // An agent line is shown once: faded, or talked over, it never comes back.
+  const spent = useRef(new Set<string>());
+  const [, rerender] = useState(0);
+  const markSpent = useMemo(
+    () => (key: string) => {
+      if (spent.current.has(key)) return;
+      spent.current.add(key);
+      rerender((n) => n + 1);
+    },
+    [],
+  );
+  useEffect(() => {
+    if (view.state === 'hearing' && view.ephemeral) spent.current.add(view.ephemeral.key);
+  }, [view.state, view.ephemeral]);
   useEffect(() => {
     if (inputOpen) inputRef.current?.focus();
   }, [inputOpen]);
@@ -174,8 +191,8 @@ export function Dock({ view, reveals, onLevel, onRight, onSendText, onTyping, in
     status = readingStatus.text;
     indicator = readingStatus.indicator === 'ring' ? ring : speaker;
   }
-  if (!caption && view.ephemeral && (view.state === 'speaking' || view.state === 'listening' || view.state === 'thinking')) {
-    caption = <AgentCaption key={view.ephemeral.key} reveals={reveals} line={view.ephemeral} />;
+  if (!caption && view.ephemeral && !spent.current.has(view.ephemeral.key) && (view.state === 'speaking' || view.state === 'listening' || view.state === 'thinking')) {
+    caption = <AgentCaption key={view.ephemeral.key} reveals={reveals} line={view.ephemeral} onFaded={markSpent} />;
   }
   if (transport) caption = caption && view.state === 'hearing' ? caption : null;
 

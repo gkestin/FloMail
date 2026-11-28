@@ -116,6 +116,22 @@ export async function run({ test, load, assert }) {
     }
   });
 
+  await test('hints (§13): each at most 3 times across sessions, once per session; storage that throws is survived', async () => {
+    const { HintBook, HINT_MAX_SHOWS } = await load('src/components/voice/focus/hints.ts');
+    const store = new Map();
+    const storage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) };
+    let shows = 0;
+    for (let session = 0; session < 5; session++) {
+      const book = new HintBook(storage);
+      if (book.take('undo')) shows += 1;
+      assert.equal(book.take('undo'), false, 'once per session');
+    }
+    assert.equal(shows, HINT_MAX_SHOWS);
+    const broken = new HintBook({ getItem: () => { throw new Error('blocked'); }, setItem: () => { throw new Error('blocked'); } });
+    assert.equal(broken.take('read'), true);
+    assert.equal(new HintBook(null).take('snooze'), true);
+  });
+
   await test('swap direction (L11): done leaves up, skip left, previous right, undo reverses, a tap fades', async () => {
     const { swapDirection } = await load('src/lib/voice/choreographer.ts');
     let s = vm.initialAgentView('voice');

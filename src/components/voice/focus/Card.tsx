@@ -131,8 +131,8 @@ function Notes({ card, reveals }: { card: VoiceCard; reveals: RevealStore }) {
   );
 }
 
-function DraftBlock({ draft, sending, speaking }: { draft: EmailDraft; sending: boolean; speaking: boolean }) {
-  const to = draft.to.map((a) => a.split('@')[0]).join(', ');
+function DraftBlock({ draft, sending, speaking, nameFor }: { draft: EmailDraft; sending: boolean; speaking: boolean; nameFor: (address: string) => string }) {
+  const to = draft.to.map(nameFor).join(', ');
   return (
     <div className={[s.draft, speaking ? s.t1 : '', sending ? s.draftDim : ''].join(' ')} data-testid="vf-draft">
       <div className={s.draftH}>
@@ -189,10 +189,12 @@ export interface EmailCardProps {
   onMoveToInbox: () => void;
   /** Rendered after the body (the reading controller's tint lives on these paragraphs). */
   bodyRef?: (el: HTMLDivElement | null) => void;
+  /** A recipient's name from its address. */
+  nameFor: (address: string) => string;
 }
 
 /** The focus card's scroll content (header → gist → body → read row → notes → draft). */
-export const EmailCardContent = memo(function EmailCardContent({ model, card, draft, sending, reveals, speed, onRead, onBodyTap, continueLabel, onMoveToInbox, bodyRef }: EmailCardProps) {
+export const EmailCardContent = memo(function EmailCardContent({ model, card, draft, sending, reveals, speed, onRead, onBodyTap, continueLabel, onMoveToInbox, bodyRef, nameFor }: EmailCardProps) {
   const [earlierOpen, setEarlierOpen] = useState(false);
   const previewRef = useRef<HTMLDivElement | null>(null);
   const introSpeaking = useSpeaking(reveals, card?.introKey);
@@ -299,7 +301,7 @@ export const EmailCardContent = memo(function EmailCardContent({ model, card, dr
       </div>
       {earlierOpen && <Earlier messages={model.earlier} onClose={() => setEarlierOpen(false)} />}
       {card && <Notes card={card} reveals={reveals} />}
-      {draft && <DraftBlock draft={draft} sending={sending} speaking={false} />}
+      {draft && <DraftBlock draft={draft} sending={sending} speaking={false} nameFor={nameFor} />}
     </>
   );
 });
