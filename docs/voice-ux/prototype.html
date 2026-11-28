@@ -94,6 +94,7 @@ svg{display:block}
 .kb{width:44px;height:44px;display:grid;place-items:center;color:var(--t3);border-radius:12px;flex:none}
 .tcol{flex:1;min-width:0;display:flex;flex-direction:column;justify-content:center;gap:4px;position:relative;padding-left:4px}
 .sline{display:flex;align-items:center;gap:9px;font-size:13px;line-height:18px;font-weight:500;color:var(--t3);height:20px;position:relative}
+.sline span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .ind{width:22px;height:18px;flex:none;display:flex;align-items:center;justify-content:center;gap:2.5px}
 .dot{width:8px;height:8px;border-radius:50%;background:var(--accent)}
 .ring{width:9px;height:9px;border-radius:50%;border:1.5px solid var(--t3)}
@@ -168,6 +169,24 @@ svg{display:block}
 .desk .preview{font-size:16px;line-height:26px}
 .desk .body{padding:20px 32px 24px;font-size:17px;line-height:28px;max-width:calc(66ch + 64px)}
 .desk .dock{padding:0 2px}
+
+
+/* tools: results card, answer sheet, sources, page card */
+.rhead h2{font-size:20px;line-height:28px;font-weight:600}
+.filt{margin-top:4px;font-size:13px;color:var(--t3);display:flex;gap:6px;align-items:center}
+.rrow{display:grid;grid-template-columns:32px 1fr auto;column-gap:12px;padding:12px 0;border-top:1px solid var(--border);position:relative}
+.rrow .av{width:32px;height:32px;font-size:13px}
+.rrow .n{font-size:15px;font-weight:600;line-height:20px}
+.rrow .sj{font-size:14px;line-height:20px;color:var(--t1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rrow .sn{font-size:13px;line-height:18px;color:var(--t3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rrow .d{font-size:12px;color:var(--t3);white-space:nowrap}
+.badge{display:inline-block;font-size:11px;color:var(--t3);border:1px solid var(--border-2);border-radius:6px;padding:0 5px;margin-left:6px;line-height:16px}
+.strip{height:44px;flex:none;margin:0 12px 8px;border-radius:14px;background:var(--bg-card);border:1px solid var(--border);display:flex;align-items:center;gap:10px;padding:0 12px;font-size:13px;color:var(--t2)}
+.strip .av{width:24px;height:24px;font-size:11px}
+.strip span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.srcs{margin-top:10px;font-size:12px;color:var(--t3);display:flex;gap:12px;flex-wrap:wrap}
+.srcs b{font-weight:600;color:var(--t2);margin-right:4px}
+.pmeta{font-size:13px;color:var(--t3);margin-top:4px}
 
 /* sheet */
 .sheetview{display:flex;flex-wrap:wrap;gap:28px;padding:28px;background:#000;width:max-content}
@@ -344,6 +363,40 @@ P.inbox = { cap:'15 · Nothing open: inbox card; the row being spoken carries th
     </div>${actions([['Start','p'],'Clean up noise','Waiting on','more'])}</div></div>`+dock({ind:'spk', status:'Speaking', btn:'stop'}) };
 P.full = { cap:'16 · Full (audio only): same screen; the ack caption is just “Archived.”', html: () => topStrip({att:'full', pos:'7 to go', done:5})+emailCard(E.maya,{outcome:[{what:'Archived', who:'Parth Nikumbh'}], actions:[['Archive','p'],'Reply','Snooze','more']})+dock({ind:'spk', status:'Speaking', agent:true, cap:'Archived.', btn:'stop'}) };
 P.muted = { cap:'17 · Muted (= paused): slashed mic, one meaning', html: () => topStrip()+emailCard(E.parth)+dock({ind:'muted', status:'Muted — tap to talk', btn:'muted'}) };
+
+
+/* ---- tools (VOICE-TOOLS.md) ---- */
+const rrow = (i,c,n,d,sj,sn,b,t1) => `<div class="rrow ${t1?'t1bar':''}"><div class="av" style="background:${c}">${i}</div><div style="min-width:0"><div class="n">${n}${b?`<span class="badge">${b}</span>`:''}</div><div class="sj">${sj}</div><div class="sn">${sn}</div></div><div class="d">${d}</div></div>`;
+const resultsCard = (o={}) => `<div class="cardwrap"><div class="card"><div class="scroll">
+  <div class="rhead"><h2>Search</h2><div class="filt">Maya Chen · “lab” · all mail · 3</div></div>
+  <div style="margin-top:14px">
+  ${rrow('M','#86efac','Maya Chen','Tue','December lab schedule + room change','Thursday section moves to Science Center 304…','',o.t1===1)}
+  ${rrow('M','#86efac','Maya Chen','Nov 3','Lab writeup rubric','Attached is the rubric for the final writeups…','Archived',o.t1===2)}
+  ${rrow('M','#86efac','Maya Chen','Sep 12','Lab safety training — sign up','Please sign up for one of the three sessions…','Archived',o.t1===3)}
+  </div>${o.notes||''}</div>
+  ${outcome(o.outcome)}${actions([['Open','p'],'More','Refine','more'])}</div></div>`;
+P.searching = { cap:'T1 · Mail search running (>1 s): plain-words status, no raw syntax', html: () => topStrip()+emailCard(E.parth)+dock({status:'Searching all mail for Maya · lab…', sweep:true, cap:'find Maya’s email about the lab', btn:'stop'}) };
+P.results = { cap:'T2 · Results card in focus; the row being spoken carries the bar', html: () => topStrip({pos:'3 results'})+resultsCard({t1:1})+dock({ind:'spk', status:'Speaking', btn:'stop'}) };
+P.resultopen = { cap:'T3 · “Open the second one”: the results become the queue (2 of 3)', html: () => topStrip({pos:'2 of 3 results'})+emailCard({...E.maya, subject:'Lab writeup rubric', time:'Nov 3', count:1, words:40, body:['Hi all,','Attached is the rubric for the final writeups. Please read it before you start.','— Maya'], read:'15 s'},{actions:[['Move to inbox','p'],'Reply','Snooze','more']})+dock({status:'Listening'}) };
+P.webanswer = { cap:'T4 · Unrelated web question: answer sheet over the email; sources row; email strip on top', html: () => topStrip()+`<div class="strip"><div class="av" style="background:#93c5fd">P</div><span>‹ Parth Nikumbh · Happy Thanksgiving!!!</span></div>`+`<div class="cardwrap"><div class="card"><div class="scroll">
+  <div class="note"><div class="q">You · will it rain in Boston tomorrow?</div><div class="a t1bar">Probably not — a 10% chance, clearing by noon, high of 41°F.</div></div>
+  <div class="srcs"><span><b>1</b>weather.gov · today</span><span><b>2</b>weather.com · 2 h</span><span>+3</span></div>
+  </div>${actions(['Back to email','more'])}</div></div>`+dock({ind:'spk', status:'Speaking', btn:'stop'}) };
+P.webnote = { cap:'T5 · Web question about the email: the answer is a note in the card, with sources', html: () => topStrip()+emailCard(E.parth,{notes:`<div class="notes"><div class="note"><div class="q">You · is Jefferson 256 still the physics lab room?</div><div class="a t1bar">Yes — the department’s spring schedule still lists Jefferson 256 for office hours.</div><div class="srcs"><span><b>1</b>physics.harvard.edu · Oct</span></div></div></div>`})+dock({ind:'spk', status:'Speaking', btn:'stop'}) };
+P.page = { cap:'T6 · Opened a source: page card with Read; reading works like email', html: () => topStrip()+`<div class="strip"><div class="av" style="background:#93c5fd">P</div><span>‹ Parth Nikumbh · Happy Thanksgiving!!!</span></div>`+`<div class="cardwrap"><div class="card"><div class="scroll">
+  <div class="sender">weather.gov</div><div class="subject" style="margin-top:4px">Boston, MA — 7-day forecast</div><div class="pmeta">Updated 6:40 AM · 2 min</div><div class="sep"></div>
+  <div class="preview"><p>Tomorrow: Mostly sunny after a slight chance of morning showers. High near 41. West wind 10 to 15 mph. Chance of precipitation is 10%.</p><p>Saturday: Sunny, with a high near 44.</p><p>Saturday night: Partly cloudy, with a low around 30.</p></div>
+  <div class="readrow"><button class="tbtn">${ic('play','sm')}Read · 2 min</button></div></div>${actions(['Back to email','more'])}</div></div>`+dock({status:'Listening'}) };
+P.catchup = { cap:'T7 · “What’s new since this morning?”: catch-up note on the inbox card', html: () => topStrip({pos:'inbox', done:0})+`<div class="cardwrap"><div class="card"><div class="scroll ib2">
+    <h2>Since 9:00</h2><div class="counts">6 new · 2 need you</div>
+    <div class="lbl">Needs you</div>
+    <div class="row t1bar"><div class="av" style="background:#fcd34d">D</div><div><div class="n">Dean’s office</div><div class="w">Wants your course evaluation plan by Friday</div></div></div>
+    <div class="row"><div class="av" style="background:#86efac">M</div><div><div class="n">Maya Chen</div><div class="w">Asks for two demo-day volunteers</div></div></div>
+    <div class="lbl">FYI · 4</div>
+    <div class="row"><div class="av" style="background:#c4b5fd">G</div><div><div class="n">GitHub, Substack, 2 more</div><div class="w">Notifications and newsletters</div></div></div>
+  </div>${actions([['Start','p'],'Clean up noise','more'])}</div></div>`+dock({ind:'spk', status:'Speaking', btn:'stop'}) };
+P.unsub = { cap:'T8 · Unsubscribe: pinned like a send (10 s to undo), then archived', html: () => topStrip({pos:'7 to go', done:5})+emailCard({...E.maya, initial:'K', color:'#f9a8d4', sender:'Klarna', subject:'Black Friday picks for you', time:'8:02 AM', count:1, words:30, body:['Our biggest deals of the year are here. Shop now and pay later.'], read:'10 s'},{outcome:[{icon:'clock', what:'Unsubscribing', who:'from Klarna'}], actions:['Archive','Snooze','more']})+dock({status:'Listening'}) };
+P.slowfull = { cap:'T9 · Full mode, tool slow (2.5 s): code says the status once', html: () => topStrip({att:'full'})+emailCard(E.parth)+dock({status:'Searching the web for “demo day pizza near Harvard”…', sweep:true, agent:true, cap:'One sec — searching the web.', btn:'stop'}) };
 
 /* desktop */
 const rail = (cur=0) => `<aside class="rail"><div class="brand">FloMail · Voice</div>
