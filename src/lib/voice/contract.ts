@@ -173,6 +173,12 @@ export interface VoiceTurnExtras {
    * shown yet (docs/VOICE-UX.md §16.6b).
    */
   displayedThreadId?: string;
+  /**
+   * The AI summary sentence the user last heard or tapped when they started speaking (VOICE-UX-V2
+   * §12.7.1): "where does it say that?" points at its passage. `sentence` indexes `summary.sentences`
+   * of that email's intro. Absent: the server takes the last sentence it spoke.
+   */
+  summarySentence?: { threadId: string; sentence: number };
 }
 
 /**

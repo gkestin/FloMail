@@ -84,6 +84,11 @@ export interface EmailDraft {
   references?: string;    // Chain of Message-IDs for threading
   attachments?: DraftAttachment[]; // Attachments to include
   gmailDraftId?: string;  // ID of existing Gmail draft (for updates)
+  /**
+   * Voice v2 (VOICE-UX-V2 §11.5): phrases the AI added that the user did not say — each an exact
+   * substring of `body`; shown dotted-underlined until the user edits or sends. Server-kept.
+   */
+  added?: string[];
 }
 
 // Chat Types

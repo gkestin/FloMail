@@ -435,8 +435,15 @@ export type UIEvent =
       note?: string;
     }
   /** `webId`: the answer is about that `web_results` set (the client shows it in the answer sheet with its sources). */
-  /** `purpose: 'intro'`: the model step that introduces a newly focused email (the lane's "AI summary", VOICE-UX-V2 §10.19). */
-  | { type: 'assistant_text'; text: string; final: boolean; threadId?: string | null; webId?: string; purpose?: 'intro' } // streamed spoken/written reply
+  /**
+   * `purpose` (VOICE-UX-V2 §10.19, §11.4):
+   * - 'intro': the model step that introduces a newly focused email (the lane's "AI summary").
+   * - 'ack': model words in a turn that already ran an action (a receipt, a draft …) that are only a
+   *   short acknowledgement (≤ 6 words, no "?") — the client tints the receipt line while they are
+   *   spoken and adds no AI turn. Streamed deltas carry the provisional value for the text so far;
+   *   the FINAL event decides (a delta marked 'ack' whose final is unmarked is a normal AI turn).
+   */
+  | { type: 'assistant_text'; text: string; final: boolean; threadId?: string | null; webId?: string; purpose?: 'intro' | 'ack' } // streamed spoken/written reply
   | { type: 'draft'; draft: EmailDraft } // show/update the draft card
   | { type: 'draft_cleared'; reason: 'discarded' | 'sent' | 'replaced' | 'deleted' }
   | { type: 'send_pending'; pending: PendingSend }
@@ -498,7 +505,19 @@ export type UIEvent =
    * read-aloud segments (one paragraph per event) and highlight `ref` on screen.
    * Text mode renders `intro`/`canned` as assistant text and ignores the rest.
    */
-  | { type: 'speak'; text: string; kind: SpeakKind; ref?: SpeakRef; label?: string; earcon?: Earcon }
+  /**
+   * `summary` (VOICE-UX-V2 §12.7.1–2), on an `intro` that speaks an email's AI summary: the
+   * summary with, per sentence, its exact character range in `text` (`spans[i]` ↔ `sentences[i]`;
+   * the "From Maya —" prefix is outside every span) — the client tints sentence by sentence and
+   * knows which pointer belongs to the sentence being heard.
+   */
+  | { type: 'speak'; text: string; kind: SpeakKind; ref?: SpeakRef; label?: string; earcon?: Earcon; summary?: SpokenSummary }
+  /**
+   * "Where does it say that?" / a tap on a summary sentence answered by the server (§12.7.1):
+   * show the email scrolled to `quote` (an exact substring of that message's reader text) and mark
+   * it (white 14 %, not cyan). `sentence`: the summary sentence it is the pointer of.
+   */
+  | { type: 'passage'; threadId: string; messageId?: string; quote: string; sentence?: number }
   /**
    * The card for the email that is (now) in focus — emitted with every focus change,
    * BEFORE that email's intro, so the screen can show sender/subject at once (§9).
@@ -603,6 +622,60 @@ export interface ItemHeader {
   hasDraft?: boolean;
   /** Images in the latest message; with wordCount 0 the card shows "N images · Original" instead of Read. */
   imageCount?: number;
+  /**
+   * The AI summary of what is new in this thread for Greg (VOICE-UX-V2 §12.7.1–2), when one is
+   * known (the cached intro). The same object the `intro` speak carries in `summary` when spoken.
+   */
+  summary?: EmailSummary;
+  /** What Greg has seen of this thread (revisit, one-line intros; §12.3 G, §12.7.2, §12.7.5). */
+  readState?: ThreadReadState;
+}
+
+/**
+ * One sentence of an AI summary and the passage it rests on: `quote` is an exact substring of
+ * message `messageId`'s reader text (the read plan's / the rendered body's words; the server
+ * drops a pointer whose quote is not one, after normalizing whitespace, quotes and dashes).
+ */
+export interface SummarySentence {
+  text: string;
+  quote?: string;
+  messageId?: string;
+}
+
+/** An email's AI summary, triage first: what is asked of Greg and by when, then the facts. */
+export interface EmailSummary {
+  /** 1–3 sentences, spoken as written (≤ SUMMARY_MAX_WORDS together); numbers, dates and names copied verbatim. */
+  sentences: SummarySentence[];
+  /** One line: the ask (and its deadline) for the collapsed chip; absent for FYI / noise. */
+  ask?: string;
+  /** The summarizer's judgement (the summary block's label "AI summary · needs you"). */
+  category?: 'needs_you' | 'fyi' | 'noise';
+  /**
+   * 'latest' — the latest message (a new thread, or nothing read before it); 'new' — only what is
+   * new since Greg last read the thread (`newCount` messages since `since`); 'seen' — Greg has read
+   * it all: a one-line intro (one sentence).
+   */
+  scope: 'latest' | 'new' | 'seen';
+  newCount?: number;
+  since?: number;
+  /** The latest message it describes (a newer message makes it stale). */
+  messageId: string;
+}
+
+/** `EmailSummary` as spoken in a `speak` event: `spans[i]` = `[start, end)` of `sentences[i].text` in the speak text. */
+export interface SpokenSummary extends EmailSummary {
+  spans: Array<[number, number]>;
+}
+
+/**
+ * Read state (Gmail's per-message UNREAD labels; docs: intro-text.ts newSinceRead): `seen` — no
+ * message is unread; `newCount` — unread messages from others after Greg's last read / reply;
+ * `lastReadAt` — the newest message he has read or written (epoch ms).
+ */
+export interface ThreadReadState {
+  seen: boolean;
+  newCount: number;
+  lastReadAt?: number;
 }
 
 // ---------------------------------------------------------------------------
