@@ -1,6 +1,6 @@
-# FloMail tools — search, web, and the tool layer (draft 2, 2026-11-28)
+# FloMail tools — search, web, and the tool layer (draft 3 — build spec, 2026-11-28)
 
-**Draft 2:** revised after critique round 1 (UX: 2 blockers, 10 majors; engineering: feasibility against the code). **§13 lists the decisions and overrides §§1–11 wherever they differ.**
+**Draft 2:** revised after critique round 1 (UX: 2 blockers, 10 majors; engineering: feasibility against the code). **§13 lists the decisions and overrides §§1–11 wherever they differ; §14 (after critique round 2) overrides §13.** Prototype states T3, T7, T8, T9 predate §13–14; where they differ, the text wins.
 
 Companion to `docs/VOICE-UX.md` (the focus design, whose laws L1–L20 apply here unchanged). This document gives every tool the same treatment the email card got: what the user sees, hears and can do while it runs and after it finishes, how fast it must be, what it costs, and what the model sees. Research behind it (2026-11-28): web search providers and benchmarks, Gmail search API and NL→query failure modes, Claude tool-use best practice and precedent voice products; summarized in §12.
 
@@ -210,3 +210,42 @@ Haiku 5.5 (thinking off) for every conversational call; Sonnet 5.5 only inside t
 **Deferred to v2:** speculative/hedged search; parallel query variants; background jobs; citation markers; PDFs and paywall detection; broad-summary sub-call and Sonnet catch-ups; label creation; `history.list` catch-up; Gmail-MCP backend (the `MailBackend` seam is v1; verify the reported 2027-02-01 Google rule before January).
 
 **Contract (C0 for this build)** — types.ts: `tool_started`/`tool_finished` + `callId`, `action?`, `spokenLabel?`; `tool_finished` + `what?`, `trace?`, `skipped?`; `tool_status {callId, label}`; `results {results: MailResults}` with `MailResults {id, filterLine, query, rows: ResultRow[], total, hasMore, confident, relaxed?, mode: 'card'|'queue'}` and `ResultRow {ref, threadId, messageId, from, date, subject, snippet, messageCount, unread, hasAttachments, badges}`; `web_results {id, query, aboutThreadId?, results: WebSource[]}` (`WebSource {ref, title, host, url, date?}`); `assistant_text.webId?`; `page {page: PageView}`; `catch_up {since, items}`; `pending_action / pending_committed / pending_cancelled {kind: 'send'|'unsubscribe', ...}`; `draft_partial {callId, body}`; `SessionFocus.subject`, `resultsId?`, `previous?`, `queueSource` + `'results' | 'catch_up'`; `ReadBlock.kind` + `heading`, `list_item`; `ReadPlan.source?: 'email'|'page'`; `UndoableActionKind` + `label`, `unlabel`, `follow_up`, `mark_read`, `mark_unread`; `CardActionKind` + `open_result`, `results_more`, `close_results`, `unsubscribe`, `follow_up`. contract.ts: nothing new for v1 (no early web search).
+
+## 14. Draft 3 decisions (critique round 2; override §13)
+
+**Undo**
+1. Pending items first (cancelling is the safe direction), then the undo stack. Whenever the target is not the newest action, both modes name it: "Stopped the Klarna unsubscribe — say undo again for Maya's." A reminder attached to a pending send is undone before the send. Cancelling a send brings its email back on screen with the draft. Contract fixtures: `unsubscribe → archive → undo`, `send → remind → undo`.
+
+**Focus and references**
+2. **Focus stack** `SessionFocus.stack` (≤ 4: email → results → result → page) replaces a single `previous`. "Back" pops one level; with nothing above it, "back" = previous email. In Full queue mode "back" from a result goes to the results (spoken: "Back to the 40 results — say next or narrow it.").
+3. **Reading wins:** no queue mode and no focus change while reading; a search asked mid-read answers in the aside (≤ 3 labelled hits + the total, with chips to open).
+4. **References by verb (speech has no italics):** archive / snooze / reply / label / star / unsubscribe → the displayed email; open / ordinals ("the second one") → the most recent list (`session.lastList {kind: 'mail'|'web', id, at}`); "read it" / "more" → the displayed email, unless the previous turn showed a list — then ask once: "The email or the weather page?"
+5. The answer sheet always sits above the outcome slot (never covers a pending send or a failure). The page card has no stepper and one way back.
+
+**Search**
+6. Full-mode labels are written by code from the subject (strip Re:/Fwd:/[tags], first ~5 words). Queue mode opens the **best-ranked** hit ("best match first"); the queue holds ≤ 20 refs, "next" beyond them re-queries with the page token.
+7. `answer_from_mail` is cut from v1: `search_mail intent:'answer'` + `get_email` cover it.
+8. **Catch-up = a `results` kind** (`kind:'catch_up'`, `mode:'queue'`, `since`), not a separate card or queue type. "Since" defaults to the start of the last voice session (store `users/{uid}.lastVoiceSessionAt`) or 9 AM today, whichever is later; when the catch-up queue runs out: "That's everything since 9." and focus returns to the triage queue.
+
+**Unsubscribe**
+9. Commit is silent (only a failure is spoken and shown). The "also archive the other 6" offer is made at command time: Full says it; the pending row carries "Also archive 6". Storage: a separate `pendingUnsubscribe` field with its own index and cron job sharing the commit code; the existing `send_*` events stay unchanged.
+
+**Follow-up**
+10. A reminder on a brand-new email rides on the pending send and is written by the committer after the send succeeds; "a reply" = a message later than the sent message's `internalDate`, not from the user, not auto-generated.
+
+**Tool runs**
+11. Only an admitted, addressed user turn cancels running tools. Read-only tools stop their fetches on `ctx.signal`; `tool_started.readOnly` lets the client not wait for them; after an abort the server sends no `tool_finished` and the client ignores late ones.
+12. `tool_status` (label refinement from partial arguments) is optional — the early `tool_started` needs only the tool name. `draft_partial` is cut (v2).
+13. T5 web scope: once a web page or web results entered the conversation, strict gating stays on until the segment rolls over (flag stored on the segment).
+14. Sources row = the top 2–3 results by rank (no claim that the answer "used" them).
+15. Web refs (`w1`…) and `lastList` are stored in the session (not only the per-instance cache).
+16. The server protects the new queue types from client overwrites; the client's focus patches can no longer set `stack` / `subject`.
+
+**Final contract (C0 for this build)**
+- types.ts: `tool_started` + `callId`, `action?`, `spokenLabel?`, `readOnly?`; `tool_finished` + `callId`, `action?`, `what?`, `trace?`, `skipped?: true`; `tool_status {callId, label}` (optional); `results {results: MailResults}` with `MailResults {id, kind: 'search'|'catch_up', since?, filterLine, query: MailQuery, rows: ResultRow[], total, hasMore, confident, relaxed?: string, mode: 'card'|'queue', at}`, `MailQuery` = the `search_mail` input, `ResultRow {ref, threadId, messageId, from: {name?, email}, date, subject, label: string, snippet, messageCount, unread, hasAttachments, badges: ResultBadge[]}`, `ResultBadge = 'inbox'|'archived'|'sent'|'spam'|'trash'|'this'`; `results_closed {id}`; `web_results {id, query, aboutThreadId: string|null, results: WebSource[]}`, `WebSource {ref, title, host, url, date?}`; `assistant_text.webId?`; `page {page: PageView}` with `PageView {ref, url, host, title, date?, minutes, plan: ReadPlan, extractFailed?}`; `offer {offer: {id, label, cardAction: CardAction} | null}`; `pending_action {pending: {id, kind: 'unsubscribe', threadId, label, commitAt, alsoArchive?: number}}`, `pending_committed {id, kind}`, `pending_cancelled {id, kind}`; `SessionFocus.subject?: 'inbox'|'email'|'results'|'page'`, `resultsId?`, `stack?: Array<Omit<SessionFocus,'stack'>>` (≤ 4), `queueSource` + `'results'`; `ReadBlock.kind` + `heading`, `list_item`; `ReadPlan.source?: 'email'|'page'`; `UndoableActionKind` + `label`, `unlabel`, `follow_up`, `mark_read`, `mark_unread`, `unsubscribe`; `CardActionKind` + `open_result`, `results_more`, `close_results`, `unsubscribe`, `follow_up`, `accept_offer`, `back`; `LastOffer.kind` + `'action'` with `action: CardAction`.
+- contract.ts: `CardAction.threadId` optional, + `ref?`, `resultsId?`; `ReadingReport` + `source?: 'email'|'page'`, `pageRef?`.
+
+**Milestones (riskiest first)**
+- Server: S1 two tool sets (`TOOLSET` v1|v2, alias table, stored-segment rewrite, `strict` pass-through) + bake-off corpus/harness (day 1: check whether the API accepts old tool names in history); S2 tool-loop mechanics (callId, early start, skipped, readOnly parallel, abort via signal, what/trace, spokenLabel); S3 scoped T5 gate + code-recorded offers + injection corpus; S4 MailBackend + search_mail (people index, dates, one relaxation, refs, lastList, focus stack, queue types, catch-up kind); S5 pending unsubscribe (separate field/job/index, guarded POST) — slips to v1.5 if not green; S6 labels (existing), VIP, follow-up (incl. on a pending send); S7 web (Tavily fast, cache, web_results, sources) + pages from Tavily extract.
+- Client: C1 tool events by callId, failures from `what`, don't wait on read-only tools, client-side spoken status (3 s / 7 s, Full only, replacing the caption), Done-list trace entries; C2 offer primary + pending unsubscribe row; C3 results card (card/queue modes, stack-based back, stepper, catch-up kind, Full labels); C4 answer sheet + sources + reading-mode asides; C5 page card (heading/list rendering, page reading reports); C6 receipts/rows (follow-up, label, VIP).
+- Both: new contract fixtures for every new flow; tsc, test-brain, test-voice, test-intelligence, e2e-focus and the legacy e2e green after each milestone; screenshots of T1–T9-equivalents at 390×844 and 1280×800 in docs/voice-ux/build-shots/.
