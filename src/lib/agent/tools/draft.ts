@@ -9,7 +9,7 @@
  * a notice says "Restored your unsent draft".
  */
 import type { DraftAttachment, EmailDraft } from '@/types';
-import { createGmailDraft, deleteGmailDraft, getAttachment, getDraftAttachmentRefs, getDraftForThread, updateGmailDraft, type FullGmailDraft } from '@/lib/gmail';
+import { mailOf, type FullGmailDraft } from '../mail-backend';
 import { isDraftMessage } from '../prompt';
 import { applyDraftPatch, buildDraft, type DraftArgs, type DraftPatch } from '../draft-builder';
 import { attachRefsFromGmailDraft, draftForStorage, needsAttachmentFetch } from '../draft-storage';
@@ -29,7 +29,7 @@ async function withAttachmentData(ctx: AgentContext, draft: EmailDraft): Promise
     draft.attachments.map(async (a): Promise<DraftAttachment> => {
       if (!needsAttachmentFetch(a) || !a.messageId || !a.attachmentId) return a;
       try {
-        return { ...a, data: await getAttachment(ctx.accessToken, a.messageId, a.attachmentId) };
+        return { ...a, data: await mailOf(ctx).drafts.attachment(a.messageId, a.attachmentId) };
       } catch (e) {
         throw new Error(`the attachment "${a.filename}" could not be carried over (${errorText(e)})`);
       }
@@ -45,12 +45,12 @@ async function withAttachmentData(ctx: AgentContext, draft: EmailDraft): Promise
 export async function syncGmailDraft(ctx: AgentContext, draft: EmailDraft): Promise<EmailDraft> {
   const complete = await withAttachmentData(ctx, draft);
   const id = complete.gmailDraftId
-    ? await updateGmailDraft(ctx.accessToken, complete.gmailDraftId, complete)
-    : await createGmailDraft(ctx.accessToken, complete);
+    ? await mailOf(ctx).drafts.update(complete.gmailDraftId, complete)
+    : await mailOf(ctx).drafts.create(complete);
   let attachments = complete.attachments;
   if (attachments?.length) {
     // Re-point attachments at the parts of the saved draft so the bytes can be dropped here.
-    const refs = await getDraftAttachmentRefs(ctx.accessToken, id).catch((e) => {
+    const refs = await mailOf(ctx).drafts.attachmentRefs(id).catch((e) => {
       console.warn('[draft] could not read draft attachment refs', errorText(e));
       return [];
     });
@@ -100,9 +100,9 @@ export async function currentDraft(ctx: AgentContext): Promise<CurrentDraft | nu
   const thread = await currentThread(ctx);
   if (!thread?.messages.some(isDraftMessage)) return null;
   try {
-    const found = await getDraftForThread(ctx.accessToken, threadId);
+    const found = await mailOf(ctx).drafts.forThread(threadId);
     if (!found) return null;
-    const refs = await getDraftAttachmentRefs(ctx.accessToken, found.id).catch(() => []);
+    const refs = await mailOf(ctx).drafts.attachmentRefs(found.id).catch(() => []);
     const draft = draftFromGmail(found, refs);
     setDraft(ctx, draft);
     ctx.emit({ type: 'notice', text: 'Restored your unsent draft' });
@@ -198,7 +198,7 @@ async function discardDraft(ctx: AgentContext): Promise<ToolResult> {
   if (!current) return fail('There is no draft to discard.');
   if (current.gmailDraftId) {
     try {
-      await deleteGmailDraft(ctx.accessToken, current.gmailDraftId);
+      await mailOf(ctx).drafts.remove(current.gmailDraftId);
     } catch (e) {
       console.warn('[discard_draft] Gmail delete failed', errorText(e));
     }

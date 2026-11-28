@@ -15,6 +15,7 @@ import { browseUrlTool, searchEmailsTool, webSearchTool } from './search';
 import { sendEmailTool, undoSendTool } from './send';
 import { snoozeEmailTool, unsnoozeEmailTool } from './snooze';
 import { V2_TOOLS, type ToolsetId } from './v2';
+import { catchUpTool, closeResultsTool, goBackTool, openRefTool, resultsMoreTool, searchMailRunTool } from './results';
 
 /** Core brain tools (mail actions, drafts, navigation, search). */
 const BRAIN_TOOLS: AgentTool[] = [
@@ -62,7 +63,7 @@ function dedupeByName(...lists: AgentTool[][]): AgentTool[] {
 }
 
 /** Code-only tools of the tools layer (reflexes, card actions, offers, v2 routes); never offered as themselves. */
-const INTERNAL_TOOLS: AgentTool[] = [];
+const INTERNAL_TOOLS: AgentTool[] = [searchMailRunTool, catchUpTool, openRefTool, goBackTool, resultsMoreTool, closeResultsTool];
 
 /** The v1 set, exactly as before the consolidation (the bake-off baseline). */
 export const ALL_TOOLS: AgentTool[] = dedupeByName(BRAIN_TOOLS, INTELLIGENCE_TOOLS);
@@ -88,11 +89,11 @@ export interface ResolvedCall {
 }
 
 /** A call as the model (or a reflex) made it → the internal call that implements it (a v2 facade's route; else itself). */
-export function resolveCall(name: string, args: Record<string, unknown>, session?: AgentSession): ResolvedCall | null {
+export function resolveCall(name: string, args: Record<string, unknown>, session?: AgentSession, tz?: string): ResolvedCall | null {
   let tool = getTool(name);
   let current = { name, args };
   for (let hops = 0; tool?.route && hops < 3; hops++) {
-    current = tool.route(current.args, { session });
+    current = tool.route(current.args, { session, tz });
     tool = getTool(current.name);
   }
   return tool && !tool.route ? { tool, name: current.name, args: current.args } : null;

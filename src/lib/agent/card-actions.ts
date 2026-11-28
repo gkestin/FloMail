@@ -47,6 +47,14 @@ export function cardCall(action: CardAction): CardCall | { error: string } {
       return { tool: 'send_email', args: { confirm: 'confirmed' } };
     case 'discard_draft':
       return { tool: 'discard_draft', args: {} };
+    case 'open_result':
+      return action.ref ? { tool: 'open_ref', args: { ref: action.ref, ...(action.resultsId ? { results_id: action.resultsId } : {}) } } : { error: 'Which one?' };
+    case 'results_more':
+      return { tool: 'results_more', args: action.resultsId ? { results_id: action.resultsId } : {} };
+    case 'close_results':
+      return { tool: 'close_results', args: action.resultsId ? { results_id: action.resultsId } : {} };
+    case 'back':
+      return { tool: 'go_back', args: {} };
     default:
       return { error: 'That button does nothing here.' };
   }

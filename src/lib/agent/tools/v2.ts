@@ -11,6 +11,7 @@
  */
 import { SNOOZE_OPTION_IDS } from '@/lib/snooze-options';
 import { sendIsPending, type AgentSession, type AgentTool, type JSONSchema } from '../types';
+import { catchUpArgs } from './results';
 import { sendEmailTool } from './send';
 import { setVoicePreferenceTool } from './preference';
 
@@ -23,7 +24,8 @@ export function toolsetFromEnv(value: string | undefined = process.env.TOOLSET):
 
 /** What a route may look at: the session (refs, the pending send) — never the network. */
 export interface RouteContext {
-  session?: Pick<AgentSession, 'pendingSend' | 'focus'> & { results?: { refs: Array<{ ref: string; threadId: string }> } };
+  session?: AgentSession;
+  tz?: string;
 }
 
 export interface InternalCall {
@@ -117,7 +119,7 @@ export const navigateTool: AgentTool = {
     'Move on screen. next / previous (the queue or the results being walked) · inbox · back (up one level: an opened result → the results → the email the user left) · start_triage (line up the inbox, most important first) · open (target: a mail result "r2", a web source "w2", a thread id, or a URL the user said).',
   input_schema: schema({
     action: { type: 'string', enum: ['next', 'previous', 'inbox', 'back', 'start_triage', 'open'] },
-    target: { type: 'string', description: 'open: r1… / w1… / thread id / URL.' },
+    target: { type: 'string', description: 'open: r1… / w1… / "more" (the next results) / thread id / URL.' },
     more: { type: 'boolean', description: 'true ONLY when the user asked for another step after this one.' },
   }, ['action']),
   statusLabel: 'Moving…',
@@ -132,6 +134,7 @@ export const navigateTool: AgentTool = {
     if (action === 'start_triage') return { name: 'start_triage', args: pick(args, ['include_fyi']) };
     if (action === 'open') {
       const target = str(args, 'target') || '';
+      if (target === 'more') return { name: 'results_more', args: {} };
       if (/^https?:\/\//i.test(target)) return { name: 'browse_url', args: { url: target } };
       if (/^[rw]\d+$/i.test(target)) return { name: 'open_ref', args: { ref: target.toLowerCase() } };
       return { name: 'open_thread', args: { thread_id: target } };
@@ -237,8 +240,7 @@ export const searchMailFacade: AgentTool = {
   statusLabel: 'Searching mail…',
   spokenLabel: 'One sec — searching your mail.',
   readOnly: true,
-  // Until the structured pipeline lands (S4): the v1 search with a query compiled naively from the fields.
-  route: (args) => ({ name: 'search_emails', args: { query: str(args, 'raw_query') || [str(args, 'person') ? `from:(${str(args, 'person')})` : '', str(args, 'about') || ''].filter(Boolean).join(' ') } }),
+  route: (args) => ({ name: 'search_mail_run', args }),
   execute: routedOnly,
 };
 
@@ -254,10 +256,10 @@ export const inboxOverviewTool: AgentTool = {
   statusLabel: 'Checking what’s new…',
   spokenLabel: 'One sec — checking what’s new.',
   readOnly: true,
-  route(args) {
+  route(args, ctx) {
     const action = str(args, 'action') || 'brief';
     if (action === 'waiting_on') return { name: 'list_waiting_on', args: pick(args, ['days']) };
-    if (action === 'catch_up') return { name: 'catch_up', args: pick(args, ['since']) };
+    if (action === 'catch_up') return { name: 'catch_up', args: catchUpArgs(ctx?.session, ctx?.tz, str(args, 'since')) };
     if (action === 'vip') return { name: 'list_vips', args: {} };
     return { name: 'get_inbox_brief', args: pick(args, ['refresh']) };
   },
@@ -427,6 +429,7 @@ export const V1_TO_V2: Readonly<Record<string, Alias>> = {
   get_inbox_brief: (a) => ({ name: 'inbox_overview', args: { action: 'brief', ...pick(a, ['refresh']) } }),
   list_waiting_on: (a) => ({ name: 'inbox_overview', args: { action: 'waiting_on', ...pick(a, ['days']) } }),
   catch_up: (a) => ({ name: 'inbox_overview', args: { action: 'catch_up', ...pick(a, ['since']) } }),
+  results_more: () => ({ name: 'navigate', args: { action: 'open', target: 'more' } }),
   list_vips: () => ({ name: 'inbox_overview', args: { action: 'vip' } }),
   batch_action: (a) => ({ name: 'batch', args: { action: 'preview', kind: str(a, 'action') || 'archive', ...pick(a, ['category', 'from', 'older_than_days', 'query', 'snooze_option', 'custom_date']) } }),
   confirm_batch: (a) => ({ name: 'batch', args: { action: 'confirm', ...pick(a, ['batch_id', 'thread_ids']) } }),

@@ -305,6 +305,12 @@ export interface AgentSession {
   incognito?: boolean;
   /** Short notes the client or background jobs inject before the next turn ("new mail from X"). */
   pendingContext?: string[];
+  /** The most recent mail results (docs/VOICE-TOOLS.md §3.3): refs for "the second one", "more", "back". */
+  results?: import('./tools/results').StoredResults;
+  /** The most recently shown list (§14.4): ordinals and "open" mean it. */
+  lastList?: { kind: 'mail' | 'web'; id: string; at: number };
+  /** When the previous voice session started (users/{uid}.lastVoiceSessionAt as found on `open`): where "what's new" starts. */
+  previousVoiceSessionAt?: number;
   /** One-off notices already shown in this session (e.g. "v2 uses Claude"). */
   noticesShown?: string[];
 }
@@ -763,6 +769,8 @@ export interface AgentContext {
   session: AgentSession;
   /** Gmail access token minted server-side for this user. */
   accessToken: string;
+  /** The mail backend tools use (mail-backend.ts mailOf): REST by default; tests inject a fake. */
+  mail?: import('./mail-backend').MailBackend;
   now: Date;
   /** IANA timezone of the user (from the client); used for snooze times and dates. */
   tz?: string;
@@ -858,7 +866,7 @@ export interface AgentTool<Args = Record<string, unknown>> {
    * A v2 facade (tools/v2.ts): the internal call this call stands for. The loop runs
    * that call; code keyed by tool names uses the internal name.
    */
-  route?: (args: Args, ctx?: { session?: AgentSession }) => { name: string; args: Record<string, unknown> };
+  route?: (args: Args, ctx?: { session?: AgentSession; tz?: string }) => { name: string; args: Record<string, unknown> };
   /** Code-only: run by reflexes, card actions and offers, never offered to the model. */
   internal?: boolean;
 }

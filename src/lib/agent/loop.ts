@@ -20,7 +20,10 @@
  */
 import 'server-only';
 import type { EmailDraft, EmailThread } from '@/types';
-import { fetchThread } from '@/lib/gmail';
+import { mailOf, restMailBackend, type MailBackend } from './mail-backend';
+import { adminDb } from '@/lib/server/firebase-admin';
+import { topUpPeople } from './people';
+import { lastListOf, listLines } from './tools/results';
 import { getCachedBrief } from '@/lib/intelligence/brief';
 import { briefToSpoken } from '@/lib/intelligence/brief-text';
 import { getAccessTokenForUser } from '@/lib/server/google-tokens';
@@ -138,6 +141,8 @@ export interface ContextParams {
   draftPatch?: EmailDraft | null;
   /** The client's list becomes the session's queue (the voice `open` event only). */
   acceptQueue?: boolean;
+  /** Replaces the Gmail REST backend (tests: a fake with realistic latencies). */
+  mail?: (accessToken: string) => MailBackend;
 }
 
 export interface RunTurnParams extends ContextParams {
@@ -185,6 +190,8 @@ interface LiveContext {
   /** The turn id this request claimed; the save marks it done with what was said. */
   turnId?: string;
   turnSpoken?: string;
+  /** The client's focus patch left this results set (an email opened by hand). */
+  leftResults?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -200,6 +207,23 @@ interface LiveContext {
  * handled. threadId/folder still apply and index is recomputed against the kept queue.
  */
 export function mergeFocus(current: SessionFocus, patch: Partial<SessionFocus>, options: { acceptQueue?: boolean } = {}): SessionFocus {
+  // The focus stack, the subject and the results set are the server's (docs/VOICE-TOOLS.md §14.16).
+  const { stack: _stack, subject: _subject, resultsId: _resultsId, ...clientPatch } = patch;
+  void _stack;
+  void _subject;
+  void _resultsId;
+  patch = clientPatch;
+  if (current.queueSource === 'results' || current.subject === 'results' || current.subject === 'page') {
+    // Opening an email by hand that is not in the results leaves them for the queue under them.
+    const leaving = !!patch.threadId && patch.threadId !== current.threadId && !current.queue.includes(patch.threadId);
+    if (!leaving) {
+      const keep: SessionFocus = { ...current, ...(patch.folder ? { folder: patch.folder } : {}) };
+      if (patch.threadId && current.queue.includes(patch.threadId)) Object.assign(keep, { threadId: patch.threadId, index: current.queue.indexOf(patch.threadId), subject: 'email' as const });
+      return keep;
+    }
+    const base = (current.stack || []).find((l) => l.queueSource !== 'results' && l.subject !== 'results' && l.subject !== 'page');
+    current = base ? { ...base } : { folder: current.folder, queue: [], index: -1, queueSource: 'folder' };
+  }
   const keepQueue = options.acceptQueue
     ? false
     : (current.queueSource === 'priority' && patch.queueSource !== 'priority') || current.queueSource === 'voice';
@@ -220,10 +244,13 @@ export function mergeFocus(current: SessionFocus, patch: Partial<SessionFocus>, 
   return next;
 }
 
-function applyFocusPatch(session: AgentSession, patch: Partial<SessionFocus> | undefined, dirty: Set<keyof AgentSession>, acceptQueue?: boolean): void {
-  if (!patch) return;
+function applyFocusPatch(session: AgentSession, patch: Partial<SessionFocus> | undefined, dirty: Set<keyof AgentSession>, acceptQueue?: boolean): string | undefined {
+  if (!patch) return undefined;
   dirty.add('focus');
+  const before = session.focus.resultsId;
   session.focus = mergeFocus(session.focus, patch, { acceptQueue });
+  // The client left a results set (an email opened by hand): the turn says so (results_closed).
+  return before && session.focus.resultsId !== before ? before : undefined;
 }
 
 function applyDraftPatch(session: AgentSession, patch: EmailDraft | null | undefined, dirty: Set<keyof AgentSession>): void {
@@ -238,13 +265,14 @@ function applyDraftPatch(session: AgentSession, patch: EmailDraft | null | undef
 function buildContext(params: ContextParams, session: AgentSession, accessToken: string): LiveContext {
   const cache = new Map<string, Promise<EmailThread | null>>();
   const dirty = new Set<keyof AgentSession>();
+  const mail = params.mail ? params.mail(accessToken) : restMailBackend(accessToken);
   const getThread = (threadId: string): Promise<EmailThread | null> => {
     const hit = cache.get(threadId);
     if (hit) return hit;
     const warm = takeWarmThread(params.uid, threadId); // prefetched while the user was on the previous email
     const p = warm
       ? Promise.resolve(warm)
-      : fetchThread(accessToken, threadId).catch((e: unknown) => {
+      : mail.getThread(threadId).catch((e: unknown) => {
           console.warn('[agent/loop] fetchThread failed', threadId, e instanceof Error ? e.message : e);
           return null;
         });
@@ -258,6 +286,7 @@ function buildContext(params: ContextParams, session: AgentSession, accessToken:
     mode: params.mode,
     session,
     accessToken,
+    mail,
     now: new Date(Date.now()), // (Date.now, not new Date(): a test clock can move both)
     tz: params.tz,
     emit: (event: UIEvent) => params.sink.emit(event),
@@ -278,7 +307,7 @@ function buildContext(params: ContextParams, session: AgentSession, accessToken:
 }
 
 /** Fields another request may have changed meanwhile: the document wins unless this request set them. */
-const DOC_WINS_UNLESS_DIRTY = ['draft', 'focus', 'segment', 'receipts', 'lastOffer', 'readCursor', 'pendingBatch'] as const;
+const DOC_WINS_UNLESS_DIRTY = ['draft', 'focus', 'segment', 'receipts', 'lastOffer', 'readCursor', 'pendingBatch', 'results', 'lastList', 'previousVoiceSessionAt'] as const;
 
 /**
  * What to store, given this request's session (`mine`) and the document as it
@@ -355,7 +384,7 @@ export async function withAgentContext<T>(params: ContextParams, fn: (ctx: Agent
     getAccessTokenForUser(params.uid),
   ]);
   const live = buildContext(params, session, accessToken);
-  applyFocusPatch(session, params.focusPatch, live.dirty, params.acceptQueue);
+  live.leftResults = applyFocusPatch(session, params.focusPatch, live.dirty, params.acceptQueue);
   applyDraftPatch(session, params.draftPatch, live.dirty);
   // Kick off the focus-thread fetch now so nothing later waits for Gmail first.
   if (session.focus.threadId) void live.ctx.getFocusThread();
@@ -582,7 +611,7 @@ function bufferedContext(ctx: AgentContext): { child: AgentContext; flush: () =>
  * (a reflex or card action already knows the exact internal call, e.g. with the card's thread).
  */
 async function executeToolCall(ctx: AgentContext, call: HistoryToolCall, run?: InternalCall, early?: EarlyStart): Promise<ToolRun> {
-  const resolved = run ? resolveCall(run.name, run.args, ctx.session) : resolveCall(call.name, call.args, ctx.session);
+  const resolved = run ? resolveCall(run.name, run.args, ctx.session, ctx.tz) : resolveCall(call.name, call.args, ctx.session, ctx.tz);
   const internal: InternalCall = resolved ? { name: resolved.name, args: resolved.args } : { name: call.name, args: call.args };
   const callId = call.id;
   const action = actionOf(call.args);
@@ -809,7 +838,8 @@ function buildStateBlock(state: TurnState, thread: EmailThread | null, displayed
   session.segment.draftSig = sig;
   const shown = ctx.pronounThreadId ? { threadId: ctx.pronounThreadId, label: displayed ? describeThread(displayed) : 'another email' } : undefined;
   const reading = ctx.mode === 'voice' && thread && thread.id === session.focus.threadId ? readingStateOf(ctx, thread) : undefined;
-  return textBlock(textForToolset(stateBlock({ now: ctx.now, tz: ctx.tz, session, thread, notes, draftUnchanged, interruption: state.interruption, displayed: shown, reading }), state.toolset));
+  const list = listLines(session, ctx.now.getTime(), ctx.tz);
+  return textBlock(textForToolset(stateBlock({ now: ctx.now, tz: ctx.tz, session, thread, notes, draftUnchanged, interruption: state.interruption, displayed: shown, reading, list }), state.toolset));
 }
 
 /**
@@ -1118,6 +1148,7 @@ function reflexFor(state: TurnState, text: string): ReflexAction | null {
     lastOffer: state.offer?.kind,
     canResume: !!session.focus.threadId && !!knownPlace(ctx, session.focus.threadId),
     offerCall: offerRun(state.offer) ?? undefined,
+    list: lastListOf(session, Date.now()) ? { kind: lastListOf(session, Date.now())!.kind, size: session.results?.refs.length ?? 0 } : undefined,
   });
 }
 
@@ -1145,7 +1176,7 @@ async function runReflexTool(state: TurnState, call: HistoryToolCall, run: Inter
   const focusNow = ctx.session.focus.threadId;
   if (!result.intro && !result.endTurn && focusNow && focusNow !== focusBefore) {
     // No model here to introduce the email that came on screen: its intro is written now (fast model, or code).
-    const intro = await introNow(ctx, focusNow, internal.name === 'go_to_previous_email' ? 'back' : true);
+    const intro = await introNow(ctx, focusNow, internal.name === 'go_to_previous_email' || internal.name === 'go_back' ? 'back' : true);
     if (intro) say(state, intro, 'intro', { threadId: focusNow });
   }
   return result;
@@ -1214,6 +1245,25 @@ const EVENT_NOTES: Record<VoiceTurnEvent, string> = {
   card_action: '[The user used a button on the card.]',
 };
 
+/**
+ * A voice session opened: remember when the previous one started ("what's new since…",
+ * §14.8) and top up the person index from the latest sent mail when it is old (§13.13).
+ * Both in the background; neither may delay the greeting.
+ */
+function noteVoiceSessionStart(ctx: AgentContext): Promise<void> {
+  const now = ctx.now.getTime();
+  const user = adminDb().doc(`users/${ctx.uid}`);
+  void topUpPeople(ctx.uid, mailOf(ctx), ctx.userEmail, now);
+  return user
+    .get()
+    .then((snap) => {
+      const previous = snap.exists ? (snap.data()?.lastVoiceSessionAt as number | undefined) : undefined;
+      if (typeof previous === 'number') ctx.patchSession({ previousVoiceSessionAt: previous });
+      void user.set({ lastVoiceSessionAt: now }, { merge: true }).catch(() => undefined);
+    })
+    .catch((e) => console.warn('[agent/loop] lastVoiceSessionAt', e instanceof Error ? e.message : e));
+}
+
 async function briefLine(uid: string, now: number): Promise<string> {
   const brief = await getCachedBrief(uid).catch(() => null);
   if (!brief || now - brief.generatedAt > BRIEF_FRESH_MS) return READY_LINE;
@@ -1232,7 +1282,9 @@ async function runEventTurn(state: TurnState, event: VoiceTurnEvent): Promise<vo
   const seg = ctx.session.segment;
   const threadId = ctx.session.focus.threadId;
   const alreadyCovered = seg.messages.length > 0;
+  if (state.live.leftResults) ctx.emit({ type: 'results_closed', id: state.live.leftResults });
   // `open`: the client's list is now the server's voice queue — say so first (queueSource 'voice', nothing handled).
+  const started = event === 'open' && ctx.mode === 'voice' ? noteVoiceSessionStart(ctx) : undefined;
   if (event === 'open' && ctx.mode === 'voice') ctx.emit({ type: 'focus', focus: ctx.session.focus });
   if (event === 'focus_changed' && !threadId) return;
   // The card of the email on screen comes first; its intro follows (VOICE-UX §7.10) — also for an email opened
@@ -1244,6 +1296,7 @@ async function runEventTurn(state: TurnState, event: VoiceTurnEvent): Promise<vo
   const lead = await ensureOpened(state);
   appendUserBlocks(seg, [...lead, textBlock(EVENT_NOTES[event])]);
   appendAssistant(seg, state.spoken.join(' '));
+  await started; // where the previous session started is known before this one is saved (it was read alongside the greeting)
 }
 
 // ---------------------------------------------------------------------------

@@ -2,7 +2,7 @@
   "$schema": "FloMail voice contract fixture v2 — tools layer (docs/VOICE-TOOLS.md §14). match \"partial\": types and order exact; given fields must match; others unchecked.",
   "name": "tools-cancelled-read-only",
   "milestone": "S4",
-  "match": "partial",
+  "match": "exact",
   "description": "Brief: a search is running when the turn is aborted (an admitted, addressed new turn — here the request's signal, raised while Gmail is listing messages). tool_started carried readOnly: the client did not wait for it; after the abort the server sends NO tool_finished, says nothing, and leaves the session unchanged (no results, no lastList). The turn still ends turn_metrics → turn_done.",
   "volatile": [
     "undoUntil",
@@ -11,7 +11,10 @@
     "undoId",
     "summary",
     "metrics",
-    "callId"
+    "callId",
+    "results.at",
+    "pending.commitAt",
+    "pending.createdAt"
   ],
   "setup": {
     "now": "2026-11-27T15:38:00.000Z",
@@ -146,18 +149,44 @@
         {
           "type": "item",
           "header": {
-            "threadId": "fx-parth"
+            "threadId": "fx-parth",
+            "from": {
+              "name": "Parth Nikumbh",
+              "email": "parth@example.edu"
+            },
+            "subject": "Thanks for the class",
+            "date": 1795730400000,
+            "snippet": "Hi Greg,\n\nThanks for a great class today. Could we talk abou",
+            "messageCount": 1,
+            "unread": true,
+            "starred": false,
+            "hasAttachments": false,
+            "latestMessageId": "fx-parth-m1",
+            "inInbox": true,
+            "wordCount": 22,
+            "hasUnsubscribe": false,
+            "hasDraft": false,
+            "imageCount": 0,
+            "position": {
+              "index": 1,
+              "total": 2
+            }
           }
         },
         {
           "type": "speak",
+          "text": "From Parth Nikumbh — Hi Greg, Thanks for a great class today. Could we talk about my final project during office hours on Thursday? Best, Parth",
           "kind": "intro",
           "ref": {
             "threadId": "fx-parth"
           }
         },
         {
-          "type": "turn_metrics"
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
         },
         {
           "type": "turn_done"
@@ -194,8 +223,11 @@
         {
           "type": "tool_started",
           "name": "search_mail",
+          "label": "Searching mail…",
+          "threadId": "fx-parth",
           "callId": "toolu_fx_cancel",
-          "readOnly": true
+          "readOnly": true,
+          "spokenLabel": "One sec — searching your mail."
         },
         {
           "type": "tool_status",
@@ -203,7 +235,11 @@
           "label": "Searching all mail for Maya · lab…"
         },
         {
-          "type": "turn_metrics"
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
         },
         {
           "type": "turn_done"

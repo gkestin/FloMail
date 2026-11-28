@@ -3,7 +3,7 @@
  * scripts/test-brain.mjs so the real agent loop, session persistence, intro
  * cache and diagnostics can run without Firestore. Only what those modules
  * use is implemented: doc get/set/update/delete, sub-collections, simple
- * queries (where / orderBy / limit), batches, transactions and getAll.
+ * queries (where / orderBy / limit), collection groups, batches, transactions and getAll.
  */
 const store = new Map(); // document path → data
 let autoId = 0;
@@ -74,15 +74,22 @@ function docRef(path) {
 
 const OPS = { '==': (a, b) => a === b, '<': (a, b) => a < b, '<=': (a, b) => a <= b, '>': (a, b) => a > b, '>=': (a, b) => a >= b };
 
-function collectionRef(path) {
-  const children = () => [...store.keys()].filter((k) => k.startsWith(`${path}/`) && !k.slice(path.length + 1).includes('/'));
+function collectionRef(path, group = false) {
+  // A collection group: every document whose parent collection is named `path`, at any depth.
+  const children = () =>
+    group
+      ? [...store.keys()].filter((k) => {
+          const parts = k.split('/');
+          return parts.length >= 2 && parts.length % 2 === 0 && parts[parts.length - 2] === path;
+        })
+      : [...store.keys()].filter((k) => k.startsWith(`${path}/`) && !k.slice(path.length + 1).includes('/'));
   const query = (filters, order, max, skip = 0) => ({
     where: (field, op, value) => query([...filters, [field, op, value]], order, max, skip),
     orderBy: (field, direction) => query(filters, [field, direction === 'desc' ? -1 : 1], max, skip),
     limit: (n) => query(filters, order, n, skip),
     offset: (n) => query(filters, order, max, n),
     get: async () => {
-      let docs = children().map(snapshot).filter((s) => filters.every(([f, op, v]) => OPS[op](s.get(f), v)));
+      let docs = children().map(snapshot).filter((s) => filters.every(([f, op, v]) => s.get(f) !== undefined && OPS[op](s.get(f), v)));
       if (order) docs.sort((a, b) => (a.get(order[0]) > b.get(order[0]) ? 1 : a.get(order[0]) < b.get(order[0]) ? -1 : 0) * order[1]);
       if (skip) docs = docs.slice(skip);
       if (max) docs = docs.slice(0, max);
@@ -103,7 +110,8 @@ function collectionRef(path) {
 
 const db = {
   doc: docRef,
-  collection: collectionRef,
+  collection: (path) => collectionRef(path),
+  collectionGroup: (name) => collectionRef(name, true),
   getAll: async (...refs) => Promise.all(refs.map((r) => r.get())),
   batch: () => {
     const ops = [];

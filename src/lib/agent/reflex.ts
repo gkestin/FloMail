@@ -42,6 +42,8 @@ export interface ReflexState {
   canResume?: boolean;
   /** lastOffer 'action': what "yes" runs (the app recorded it when it made the offer). */
   offerCall?: { tool: string; args: Record<string, unknown> };
+  /** The most recently shown list, while fresh (docs/VOICE-TOOLS.md §14.4): ordinals mean it. */
+  list?: { kind: 'mail' | 'web'; size: number };
 }
 
 export const MAX_REFLEX_WORDS = 6;
@@ -60,7 +62,11 @@ export function normalizeUtterance(text: string): string {
 
 const ARCHIVE = /^archive( (it|this|that)( (one|email|message))?| (the|this|that) (email|message))?$/;
 const NEXT = /^(skip|skip (it|this|that)( one)?|move on|(go to |move to |on to )?(the )?next( (one|email|message))?)$/;
-const PREVIOUS = /^(back|go back|(go )?back one|(go to |go back to )?(the )?previous( (one|email|message))?)$/;
+const PREVIOUS = /^((go )?back one|(go to |go back to )?(the )?previous( (one|email|message))?)$/;
+/** "Back" = up one level (the focus stack: a result → the results → the email left); with nothing above it, the previous email. */
+const BACK = /^(back|go back|take me back)$/;
+const ORDINALS: Record<string, number> = { first: 1, '1st': 1, second: 2, '2nd': 2, third: 3, '3rd': 3, fourth: 4, '4th': 4, fifth: 5, '5th': 5, sixth: 6, seventh: 7, eighth: 8, one: 1, two: 2, three: 3, four: 4, five: 5 };
+const ORDINAL = /^(open |show me |show |go to |pull up )?(the )?(first|second|third|fourth|fifth|sixth|seventh|eighth|last|1st|2nd|3rd|4th|5th|number (one|two|three|four|five))( one| result| email| message| link| page| source)?$/;
 const UNDO = /^(undo|undo (it|that|this)|take (it|that) back)$/;
 const UNDO_SEND = /^(undo (the |that )?send|unsend( it| that)?|dont send( it| that)?|do not send( it| that)?)$/;
 const UNDO_ACTION = /^undo (the |that )?(archive|archiving|snooze|star|move|last one|last action)$/;
@@ -131,6 +137,16 @@ function undoAction(state: ReflexState): ReflexAction {
   return tool(state.sendPending || state.sendCommitting ? 'undo_send' : 'undo_last_action');
 }
 
+/** "Open the second one" (§14.4): the most recently shown list; null when there is none or no such row. */
+function ordinalAction(utterance: string, state: ReflexState): ReflexAction | null {
+  const m = ORDINAL.exec(utterance);
+  if (!m || !state.list) return null;
+  const word = m[4] ?? m[3];
+  const n = word === 'last' ? state.list.size : ORDINALS[word];
+  if (!n || (state.list.kind === 'mail' && n > state.list.size)) return null;
+  return tool('open_ref', { ref: `${state.list.kind === 'web' ? 'w' : 'r'}${n}` });
+}
+
 function threadAction(utterance: string, state: ReflexState): ReflexAction | null {
   // At the inbox with emails still to do in the voice queue, "next" starts on the first of them.
   if (!state.hasThread) return state.queueAhead && NEXT.test(utterance) ? tool('go_to_next_email') : null;
@@ -181,6 +197,9 @@ export function matchReflex(text: string, state: ReflexState): ReflexAction | nu
   if (state.lastOffer && (YES.test(utterance) || NO.test(utterance))) return answerToOffer(YES.test(utterance), state);
   if (SEND.test(utterance)) return state.hasDraft && !state.sendPending ? tool('send_email', { confirm: 'confirmed' }) : null;
   if (READ_DRAFT.test(utterance)) return state.hasDraft ? tool('read_draft_aloud', { read: true }) : null;
+  const ordinal = ordinalAction(utterance, state);
+  if (ordinal) return ordinal;
+  if (BACK.test(utterance)) return tool('go_back');
   return threadAction(utterance, state);
 }
 

@@ -3,7 +3,7 @@
  * star, unstar, and undo_last_action (which also reverses snooze/unsnooze —
  * see snooze.ts for their undo handlers).
  */
-import { archiveThread, moveToInbox, starThread, unstarThread } from '@/lib/gmail';
+import { mailOf, type MailBackend } from '../mail-backend';
 import { undoBatch } from '@/lib/intelligence/batch';
 import type { EmailThread } from '@/types';
 import { ACTION_UNDO_WINDOW_MS, UNDO_STACK_MAX, UNDO_STACK_MAX_AGE_MS, sendIsPending, type SessionFocus, type UndoEntry, type AgentContext, type AgentTool, type JSONSchema, type LastAction, type ToolResult, type UndoableActionKind } from '../types';
@@ -22,15 +22,15 @@ interface SimpleAction {
   already: string;
   requiresLabel?: string;
   forbidsLabel?: string;
-  run: (token: string, threadId: string) => Promise<void>;
+  run: (mail: MailBackend, threadId: string) => Promise<void>;
   stateIfFailed: string;
 }
 
 const SIMPLE_ACTIONS: Record<'archive' | 'move_to_inbox' | 'star' | 'unstar', SimpleAction> = {
-  archive: { kind: 'archive', verb: 'Archived', already: 'Already archived', requiresLabel: 'INBOX', run: archiveThread, stateIfFailed: 'still in your inbox' },
-  move_to_inbox: { kind: 'move_to_inbox', verb: 'Moved to inbox', already: 'Already in the inbox', forbidsLabel: 'INBOX', run: moveToInbox, stateIfFailed: 'still archived' },
-  star: { kind: 'star', verb: 'Starred', already: 'Already starred', forbidsLabel: 'STARRED', run: starThread, stateIfFailed: 'still not starred' },
-  unstar: { kind: 'unstar', verb: 'Unstarred', already: 'Not starred', requiresLabel: 'STARRED', run: unstarThread, stateIfFailed: 'still starred' },
+  archive: { kind: 'archive', verb: 'Archived', already: 'Already archived', requiresLabel: 'INBOX', run: (m, id) => m.archive(id), stateIfFailed: 'still in your inbox' },
+  move_to_inbox: { kind: 'move_to_inbox', verb: 'Moved to inbox', already: 'Already in the inbox', forbidsLabel: 'INBOX', run: (m, id) => m.moveToInbox(id), stateIfFailed: 'still archived' },
+  star: { kind: 'star', verb: 'Starred', already: 'Already starred', forbidsLabel: 'STARRED', run: (m, id) => m.star(id), stateIfFailed: 'still not starred' },
+  unstar: { kind: 'unstar', verb: 'Unstarred', already: 'Not starred', requiresLabel: 'STARRED', run: (m, id) => m.unstar(id), stateIfFailed: 'still starred' },
 };
 
 /** True when the thread is already where the action would put it. */
@@ -54,7 +54,7 @@ async function runSimple(ctx: AgentContext, key: keyof typeof SIMPLE_ACTIONS, ar
   if (isToolResult(thread)) return thread;
   if (isAlreadyDone(action, thread)) return alreadyDone(ctx, action.already, action.kind, thread.id);
   try {
-    await action.run(ctx.accessToken, thread.id);
+    await action.run(mailOf(ctx), thread.id);
   } catch (e) {
     return { ...fail(`Could not ${key.replace(/_/g, ' ')}: ${errorText(e)}. The email is ${action.stateIfFailed}.`), retryable: true };
   }
@@ -78,11 +78,11 @@ function leavesCurrentList(ctx: AgentContext, key: keyof typeof SIMPLE_ACTIONS):
   return false;
 }
 
-const INVERSE: Partial<Record<UndoableActionKind, (token: string, threadId: string) => Promise<void>>> = {
-  archive: moveToInbox,
-  move_to_inbox: archiveThread,
-  star: unstarThread,
-  unstar: starThread,
+const INVERSE: Partial<Record<UndoableActionKind, (mail: MailBackend, threadId: string) => Promise<void>>> = {
+  archive: (m, id) => m.moveToInbox(id),
+  move_to_inbox: (m, id) => m.archive(id),
+  star: (m, id) => m.unstar(id),
+  unstar: (m, id) => m.star(id),
 };
 
 /**
@@ -110,7 +110,7 @@ async function reverse(ctx: AgentContext, last: Reversible): Promise<void> {
   if (last.kind === 'batch') return reverseBatch(ctx, last);
   const fn = INVERSE[last.kind];
   if (!fn) throw new Error('Nothing to reverse.');
-  for (const id of last.threadIds) await fn(ctx.accessToken, id);
+  for (const id of last.threadIds) await fn(mailOf(ctx), id);
 }
 
 /** A batch undo refreshes at most this many cards (the rest refresh when they are opened). */

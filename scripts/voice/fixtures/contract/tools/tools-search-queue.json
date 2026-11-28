@@ -2,7 +2,7 @@
   "$schema": "FloMail voice contract fixture v2 — tools layer (docs/VOICE-TOOLS.md §14). match \"partial\": types and order exact; given fields must match; others unchecked.",
   "name": "tools-search-queue",
   "milestone": "S4",
-  "match": "partial",
+  "match": "exact",
   "description": "Full (listening): \"Find emails from the registrar.\" Five hits → queue mode (§13.11, §14.6): the best-ranked opens as \"1 of 5\" (item.position), the results are the queue (queueSource \"results\"), the stack holds the email the user left and the results. \"Next.\" walks the results; \"Back.\" returns to the results card: \"Back to the five results — say next or narrow it.\"",
   "volatile": [
     "undoUntil",
@@ -11,7 +11,10 @@
     "undoId",
     "summary",
     "metrics",
-    "callId"
+    "callId",
+    "results.at",
+    "pending.commitAt",
+    "pending.createdAt"
   ],
   "setup": {
     "now": "2026-11-27T15:38:00.000Z",
@@ -165,18 +168,44 @@
         {
           "type": "item",
           "header": {
-            "threadId": "fx-parth"
+            "threadId": "fx-parth",
+            "from": {
+              "name": "Parth Nikumbh",
+              "email": "parth@example.edu"
+            },
+            "subject": "Thanks for the class",
+            "date": 1795730400000,
+            "snippet": "Hi Greg,\n\nThanks for a great class today. Could we talk abou",
+            "messageCount": 1,
+            "unread": true,
+            "starred": false,
+            "hasAttachments": false,
+            "latestMessageId": "fx-parth-m1",
+            "inInbox": true,
+            "wordCount": 22,
+            "hasUnsubscribe": false,
+            "hasDraft": false,
+            "imageCount": 0,
+            "position": {
+              "index": 1,
+              "total": 2
+            }
           }
         },
         {
           "type": "speak",
+          "text": "From Parth Nikumbh — Hi Greg, Thanks for a great class today. Could we talk about my final project during office hours on Thursday? Best, Parth",
           "kind": "intro",
           "ref": {
             "threadId": "fx-parth"
           }
         },
         {
-          "type": "turn_metrics"
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
         },
         {
           "type": "turn_done"
@@ -214,8 +243,10 @@
           "type": "tool_started",
           "name": "search_mail",
           "label": "Searching mail…",
+          "threadId": "fx-parth",
           "callId": "toolu_fx_search_queue",
-          "readOnly": true
+          "readOnly": true,
+          "spokenLabel": "One sec — searching your mail."
         },
         {
           "type": "tool_status",
@@ -225,44 +256,121 @@
         {
           "type": "results",
           "results": {
+            "id": "res-t9nhm2",
             "kind": "search",
             "filterLine": "Registrar · all mail · 5",
+            "query": {
+              "person": "the registrar",
+              "intent": "find"
+            },
             "rows": [
               {
                 "ref": "r1",
                 "threadId": "fx-reg-1",
-                "label": "Spring registration opens Monday"
+                "messageId": "fx-reg-1-m1",
+                "from": {
+                  "name": "Registrar",
+                  "email": "registrar@college.edu"
+                },
+                "date": 1795705200000,
+                "subject": "Spring registration opens Monday",
+                "label": "Spring registration opens Monday",
+                "snippet": "Registrar notice 1. Please read the details on the student p",
+                "messageCount": 1,
+                "unread": false,
+                "hasAttachments": false,
+                "badges": [
+                  "inbox"
+                ]
               },
               {
                 "ref": "r2",
                 "threadId": "fx-reg-2",
-                "label": "Your final exam schedule"
+                "messageId": "fx-reg-2-m1",
+                "from": {
+                  "name": "Registrar",
+                  "email": "registrar@college.edu"
+                },
+                "date": 1795186800000,
+                "subject": "Your final exam schedule",
+                "label": "Your final exam schedule",
+                "snippet": "Registrar notice 2. Please read the details on the student p",
+                "messageCount": 1,
+                "unread": false,
+                "hasAttachments": false,
+                "badges": [
+                  "inbox"
+                ]
               },
               {
                 "ref": "r3",
                 "threadId": "fx-reg-3",
-                "label": "Grade submission deadline"
+                "messageId": "fx-reg-3-m1",
+                "from": {
+                  "name": "Registrar",
+                  "email": "registrar@college.edu"
+                },
+                "date": 1794668400000,
+                "subject": "Grade submission deadline",
+                "label": "Grade submission deadline",
+                "snippet": "Registrar notice 3. Please read the details on the student p",
+                "messageCount": 1,
+                "unread": false,
+                "hasAttachments": false,
+                "badges": [
+                  "archived"
+                ]
               },
               {
                 "ref": "r4",
                 "threadId": "fx-reg-4",
-                "label": "Commencement tickets"
+                "messageId": "fx-reg-4-m1",
+                "from": {
+                  "name": "Registrar",
+                  "email": "registrar@college.edu"
+                },
+                "date": 1794150000000,
+                "subject": "Commencement tickets",
+                "label": "Commencement tickets",
+                "snippet": "Registrar notice 4. Please read the details on the student p",
+                "messageCount": 1,
+                "unread": false,
+                "hasAttachments": false,
+                "badges": [
+                  "archived"
+                ]
               },
               {
                 "ref": "r5",
                 "threadId": "fx-reg-5",
-                "label": "Holiday office hours"
+                "messageId": "fx-reg-5-m1",
+                "from": {
+                  "name": "Registrar",
+                  "email": "registrar@college.edu"
+                },
+                "date": 1793631600000,
+                "subject": "Holiday office hours",
+                "label": "Holiday office hours",
+                "snippet": "Registrar notice 5. Please read the details on the student p",
+                "messageCount": 1,
+                "unread": false,
+                "hasAttachments": false,
+                "badges": [
+                  "archived"
+                ]
               }
             ],
             "total": 5,
             "hasMore": false,
             "confident": false,
-            "mode": "queue"
+            "mode": "queue",
+            "at": 1795793880001
           }
         },
         {
           "type": "focus",
           "focus": {
+            "folder": "inbox",
             "subject": "email",
             "threadId": "fx-reg-1",
             "queue": [
@@ -274,6 +382,8 @@
             ],
             "index": 0,
             "queueSource": "results",
+            "resultsId": "res-t9nhm2",
+            "handled": [],
             "stack": [
               {
                 "folder": "inbox",
@@ -287,7 +397,9 @@
                 "handled": []
               },
               {
+                "folder": "inbox",
                 "subject": "results",
+                "resultsId": "res-t9nhm2",
                 "queue": [
                   "fx-reg-1",
                   "fx-reg-2",
@@ -296,7 +408,8 @@
                   "fx-reg-5"
                 ],
                 "index": -1,
-                "queueSource": "results"
+                "queueSource": "results",
+                "handled": []
               }
             ]
           }
@@ -312,6 +425,23 @@
           "type": "item",
           "header": {
             "threadId": "fx-reg-1",
+            "from": {
+              "name": "Registrar",
+              "email": "registrar@college.edu"
+            },
+            "subject": "Spring registration opens Monday",
+            "date": 1795705200000,
+            "snippet": "Registrar notice 1. Please read the details on the student p",
+            "messageCount": 1,
+            "unread": false,
+            "starred": false,
+            "hasAttachments": false,
+            "latestMessageId": "fx-reg-1-m1",
+            "inInbox": true,
+            "wordCount": 11,
+            "hasUnsubscribe": false,
+            "hasDraft": false,
+            "imageCount": 0,
             "position": {
               "index": 1,
               "total": 5
@@ -321,24 +451,32 @@
         {
           "type": "tool_finished",
           "name": "search_mail",
+          "label": "Searching all mail for the registrar…",
           "ok": true,
+          "summary": "volatile",
+          "threadId": "fx-parth",
           "callId": "toolu_fx_search_queue",
           "trace": "Searched all mail: from Registrar → 5 results"
         },
         {
           "type": "speak",
-          "kind": "canned",
-          "text": "Five from the registrar — best match first."
+          "text": "Five from the registrar — best match first.",
+          "kind": "canned"
         },
         {
           "type": "speak",
+          "text": "From Registrar — Registrar notice 1. Please read the details on the student portal.",
           "kind": "intro",
           "ref": {
             "threadId": "fx-reg-1"
           }
         },
         {
-          "type": "turn_metrics"
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
         },
         {
           "type": "turn_done"
@@ -361,13 +499,15 @@
         {
           "type": "tool_started",
           "name": "navigate",
-          "action": "next",
-          "threadId": "fx-reg-1"
+          "label": "Next email…",
+          "threadId": "fx-reg-1",
+          "callId": "toolu_reflex_volatile",
+          "action": "next"
         },
         {
           "type": "focus",
           "focus": {
-            "subject": "email",
+            "folder": "inbox",
             "threadId": "fx-reg-2",
             "queue": [
               "fx-reg-1",
@@ -377,7 +517,38 @@
               "fx-reg-5"
             ],
             "index": 1,
-            "queueSource": "results"
+            "queueSource": "results",
+            "subject": "email",
+            "resultsId": "res-t9nhm2",
+            "handled": [],
+            "stack": [
+              {
+                "folder": "inbox",
+                "threadId": "fx-parth",
+                "queue": [
+                  "fx-parth",
+                  "fx-dana"
+                ],
+                "index": 0,
+                "queueSource": "voice",
+                "handled": []
+              },
+              {
+                "folder": "inbox",
+                "subject": "results",
+                "resultsId": "res-t9nhm2",
+                "queue": [
+                  "fx-reg-1",
+                  "fx-reg-2",
+                  "fx-reg-3",
+                  "fx-reg-4",
+                  "fx-reg-5"
+                ],
+                "index": -1,
+                "queueSource": "results",
+                "handled": []
+              }
+            ]
           }
         },
         {
@@ -391,6 +562,23 @@
           "type": "item",
           "header": {
             "threadId": "fx-reg-2",
+            "from": {
+              "name": "Registrar",
+              "email": "registrar@college.edu"
+            },
+            "subject": "Your final exam schedule",
+            "date": 1795186800000,
+            "snippet": "Registrar notice 2. Please read the details on the student p",
+            "messageCount": 1,
+            "unread": false,
+            "starred": false,
+            "hasAttachments": false,
+            "latestMessageId": "fx-reg-2-m1",
+            "inInbox": true,
+            "wordCount": 11,
+            "hasUnsubscribe": false,
+            "hasDraft": false,
+            "imageCount": 0,
             "position": {
               "index": 2,
               "total": 5
@@ -400,18 +588,28 @@
         {
           "type": "tool_finished",
           "name": "navigate",
+          "label": "Next email…",
+          "ok": true,
+          "summary": "volatile",
+          "threadId": "fx-reg-1",
+          "callId": "toolu_reflex_volatile",
           "action": "next",
-          "ok": true
+          "trace": "Opened 'Your final exam schedule' from Registrar"
         },
         {
           "type": "speak",
+          "text": "Next, from Registrar — Registrar notice 2. Please read the details on the student portal.",
           "kind": "intro",
           "ref": {
             "threadId": "fx-reg-2"
           }
         },
         {
-          "type": "turn_metrics"
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
         },
         {
           "type": "turn_done"
@@ -434,12 +632,17 @@
         {
           "type": "tool_started",
           "name": "navigate",
+          "label": "Going back…",
+          "threadId": "fx-reg-2",
+          "callId": "toolu_reflex_volatile",
           "action": "back"
         },
         {
           "type": "focus",
           "focus": {
+            "folder": "inbox",
             "subject": "results",
+            "resultsId": "res-t9nhm2",
             "queue": [
               "fx-reg-1",
               "fx-reg-2",
@@ -449,6 +652,7 @@
             ],
             "index": -1,
             "queueSource": "results",
+            "handled": [],
             "stack": [
               {
                 "folder": "inbox",
@@ -467,16 +671,25 @@
         {
           "type": "tool_finished",
           "name": "navigate",
+          "label": "Going back…",
+          "ok": true,
+          "summary": "volatile",
+          "threadId": "fx-reg-2",
+          "callId": "toolu_reflex_volatile",
           "action": "back",
-          "ok": true
+          "trace": "Back to the search results"
         },
         {
           "type": "speak",
-          "kind": "canned",
-          "text": "Back to the five results — say next or narrow it."
+          "text": "Back to the five results — say next or narrow it.",
+          "kind": "canned"
         },
         {
-          "type": "turn_metrics"
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
         },
         {
           "type": "turn_done"

@@ -2,7 +2,7 @@
   "$schema": "FloMail voice contract fixture v2 — tools layer (docs/VOICE-TOOLS.md §14). match \"partial\": types and order exact; given fields must match; others unchecked.",
   "name": "tools-catch-up",
   "milestone": "S4",
-  "match": "partial",
+  "match": "exact",
   "description": "Full: \"What's new since this morning?\" → inbox_overview catch_up. \"Since\" = the later of the last voice session (users/{uid}.lastVoiceSessionAt: yesterday) and 9 AM today. A results set of kind \"catch_up\" in queue mode, needs-you first (Dana, a person) before FYI (a store promo). \"Next.\" walks it; past the end: \"That's everything since 9.\" and the focus returns to the triage queue (the bottom of the stack).",
   "volatile": [
     "undoUntil",
@@ -11,7 +11,10 @@
     "undoId",
     "summary",
     "metrics",
-    "callId"
+    "callId",
+    "results.at",
+    "pending.commitAt",
+    "pending.createdAt"
   ],
   "setup": {
     "now": "2026-11-27T15:38:00.000Z",
@@ -133,18 +136,44 @@
         {
           "type": "item",
           "header": {
-            "threadId": "fx-parth"
+            "threadId": "fx-parth",
+            "from": {
+              "name": "Parth Nikumbh",
+              "email": "parth@example.edu"
+            },
+            "subject": "Thanks for the class",
+            "date": 1795730400000,
+            "snippet": "Hi Greg,\n\nThanks for a great class today. Could we talk abou",
+            "messageCount": 1,
+            "unread": true,
+            "starred": false,
+            "hasAttachments": false,
+            "latestMessageId": "fx-parth-m1",
+            "inInbox": true,
+            "wordCount": 22,
+            "hasUnsubscribe": false,
+            "hasDraft": false,
+            "imageCount": 0,
+            "position": {
+              "index": 1,
+              "total": 1
+            }
           }
         },
         {
           "type": "speak",
+          "text": "From Parth Nikumbh — Hi Greg, Thanks for a great class today. Could we talk about my final project during office hours on Thursday? Best, Parth",
           "kind": "intro",
           "ref": {
             "threadId": "fx-parth"
           }
         },
         {
-          "type": "turn_metrics"
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
         },
         {
           "type": "turn_done"
@@ -181,8 +210,10 @@
           "type": "tool_started",
           "name": "inbox_overview",
           "label": "Checking what’s new…",
+          "threadId": "fx-parth",
           "callId": "toolu_fx_catch_up",
-          "readOnly": true
+          "readOnly": true,
+          "spokenLabel": "One sec — checking what’s new."
         },
         {
           "type": "tool_status",
@@ -192,26 +223,67 @@
         {
           "type": "results",
           "results": {
+            "id": "res-1no0bvv",
             "kind": "catch_up",
             "since": 1795788000000,
             "filterLine": "Since 9:00 · 2 new · 1 needs you",
+            "query": {
+              "where": "inbox",
+              "when": {
+                "phrase": "since 9"
+              }
+            },
             "rows": [
               {
                 "ref": "r1",
-                "threadId": "fx-dana"
+                "threadId": "fx-dana",
+                "messageId": "fx-dana-m1",
+                "from": {
+                  "name": "Dana Wu",
+                  "email": "dana@corp.com"
+                },
+                "date": 1795789800000,
+                "subject": "Quarterly numbers",
+                "label": "Quarterly numbers",
+                "snippet": "Hello Greg, The quarterly numbers are in and revenue is up",
+                "messageCount": 1,
+                "unread": true,
+                "hasAttachments": false,
+                "badges": [
+                  "inbox"
+                ]
               },
               {
                 "ref": "r2",
-                "threadId": "fx-promo"
+                "threadId": "fx-promo",
+                "messageId": "fx-promo-m1",
+                "from": {
+                  "name": "Campus Store",
+                  "email": "deals@store.example"
+                },
+                "date": 1795791600000,
+                "subject": "Black Friday: 30% off hoodies",
+                "label": "Black Friday 30 off hoodies",
+                "snippet": "Thirty percent off every hoodie today only.",
+                "messageCount": 1,
+                "unread": true,
+                "hasAttachments": false,
+                "badges": [
+                  "inbox"
+                ]
               }
             ],
             "total": 2,
-            "mode": "queue"
+            "hasMore": false,
+            "confident": false,
+            "mode": "queue",
+            "at": 1795793880001
           }
         },
         {
           "type": "focus",
           "focus": {
+            "folder": "inbox",
             "subject": "email",
             "threadId": "fx-dana",
             "queue": [
@@ -220,6 +292,8 @@
             ],
             "index": 0,
             "queueSource": "results",
+            "resultsId": "res-1no0bvv",
+            "handled": [],
             "stack": [
               {
                 "folder": "inbox",
@@ -232,13 +306,16 @@
                 "handled": []
               },
               {
+                "folder": "inbox",
                 "subject": "results",
+                "resultsId": "res-1no0bvv",
                 "queue": [
                   "fx-dana",
                   "fx-promo"
                 ],
                 "index": -1,
-                "queueSource": "results"
+                "queueSource": "results",
+                "handled": []
               }
             ]
           }
@@ -254,6 +331,23 @@
           "type": "item",
           "header": {
             "threadId": "fx-dana",
+            "from": {
+              "name": "Dana Wu",
+              "email": "dana@corp.com"
+            },
+            "subject": "Quarterly numbers",
+            "date": 1795789800000,
+            "snippet": "Hello Greg,\n\nThe quarterly numbers are in and revenue is up ",
+            "messageCount": 1,
+            "unread": true,
+            "starred": false,
+            "hasAttachments": false,
+            "latestMessageId": "fx-dana-m1",
+            "inInbox": true,
+            "wordCount": 22,
+            "hasUnsubscribe": false,
+            "hasDraft": false,
+            "imageCount": 0,
             "position": {
               "index": 1,
               "total": 2
@@ -263,24 +357,33 @@
         {
           "type": "tool_finished",
           "name": "inbox_overview",
-          "action": "catch_up",
+          "label": "Checking what’s new since 9:00…",
           "ok": true,
+          "summary": "volatile",
+          "threadId": "fx-parth",
+          "callId": "toolu_fx_catch_up",
+          "action": "catch_up",
           "trace": "Caught up since 9:00 → 2 new, 1 needs you"
         },
         {
           "type": "speak",
-          "kind": "canned",
-          "text": "Since 9: two new, one needs you — Dana."
+          "text": "Since 9: two new, one needs you — Dana.",
+          "kind": "canned"
         },
         {
           "type": "speak",
+          "text": "From Dana Wu — Hello Greg, The quarterly numbers are in and revenue is up three percent. Can you look at the summary before Monday? Dana",
           "kind": "intro",
           "ref": {
             "threadId": "fx-dana"
           }
         },
         {
-          "type": "turn_metrics"
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
         },
         {
           "type": "turn_done"
@@ -303,14 +406,49 @@
         {
           "type": "tool_started",
           "name": "navigate",
+          "label": "Next email…",
+          "threadId": "fx-dana",
+          "callId": "toolu_reflex_volatile",
           "action": "next"
         },
         {
           "type": "focus",
           "focus": {
+            "folder": "inbox",
             "threadId": "fx-promo",
+            "queue": [
+              "fx-dana",
+              "fx-promo"
+            ],
             "index": 1,
-            "queueSource": "results"
+            "queueSource": "results",
+            "subject": "email",
+            "resultsId": "res-1no0bvv",
+            "handled": [],
+            "stack": [
+              {
+                "folder": "inbox",
+                "threadId": "fx-parth",
+                "queue": [
+                  "fx-parth"
+                ],
+                "index": 0,
+                "queueSource": "voice",
+                "handled": []
+              },
+              {
+                "folder": "inbox",
+                "subject": "results",
+                "resultsId": "res-1no0bvv",
+                "queue": [
+                  "fx-dana",
+                  "fx-promo"
+                ],
+                "index": -1,
+                "queueSource": "results",
+                "handled": []
+              }
+            ]
           }
         },
         {
@@ -324,6 +462,23 @@
           "type": "item",
           "header": {
             "threadId": "fx-promo",
+            "from": {
+              "name": "Campus Store",
+              "email": "deals@store.example"
+            },
+            "subject": "Black Friday: 30% off hoodies",
+            "date": 1795791600000,
+            "snippet": "Thirty percent off every hoodie today only.",
+            "messageCount": 1,
+            "unread": true,
+            "starred": false,
+            "hasAttachments": false,
+            "latestMessageId": "fx-promo-m1",
+            "inInbox": true,
+            "wordCount": 7,
+            "hasUnsubscribe": true,
+            "hasDraft": false,
+            "imageCount": 0,
             "position": {
               "index": 2,
               "total": 2
@@ -333,17 +488,28 @@
         {
           "type": "tool_finished",
           "name": "navigate",
-          "ok": true
+          "label": "Next email…",
+          "ok": true,
+          "summary": "volatile",
+          "threadId": "fx-dana",
+          "callId": "toolu_reflex_volatile",
+          "action": "next",
+          "trace": "Opened 'Black Friday: 30% off hoodies' from Campus Store"
         },
         {
           "type": "speak",
+          "text": "Next, from Campus Store — Thirty percent off every hoodie today only.",
           "kind": "intro",
           "ref": {
             "threadId": "fx-promo"
           }
         },
         {
-          "type": "turn_metrics"
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
         },
         {
           "type": "turn_done"
@@ -366,10 +532,14 @@
         {
           "type": "tool_started",
           "name": "navigate",
+          "label": "Next email…",
+          "threadId": "fx-promo",
+          "callId": "toolu_reflex_volatile",
           "action": "next"
         },
         {
-          "type": "results_closed"
+          "type": "results_closed",
+          "id": "res-1no0bvv"
         },
         {
           "type": "focus",
@@ -394,21 +564,52 @@
         {
           "type": "item",
           "header": {
-            "threadId": "fx-parth"
+            "threadId": "fx-parth",
+            "from": {
+              "name": "Parth Nikumbh",
+              "email": "parth@example.edu"
+            },
+            "subject": "Thanks for the class",
+            "date": 1795730400000,
+            "snippet": "Hi Greg,\n\nThanks for a great class today. Could we talk abou",
+            "messageCount": 1,
+            "unread": true,
+            "starred": false,
+            "hasAttachments": false,
+            "latestMessageId": "fx-parth-m1",
+            "inInbox": true,
+            "wordCount": 22,
+            "hasUnsubscribe": false,
+            "hasDraft": false,
+            "imageCount": 0,
+            "position": {
+              "index": 1,
+              "total": 1
+            }
           }
         },
         {
           "type": "tool_finished",
           "name": "navigate",
-          "ok": true
+          "label": "Next email…",
+          "ok": true,
+          "summary": "volatile",
+          "threadId": "fx-promo",
+          "callId": "toolu_reflex_volatile",
+          "action": "next",
+          "trace": "Back to the email from before the search"
         },
         {
           "type": "speak",
-          "kind": "canned",
-          "text": "That's everything since 9."
+          "text": "That's everything since 9.",
+          "kind": "canned"
         },
         {
-          "type": "turn_metrics"
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
         },
         {
           "type": "turn_done"

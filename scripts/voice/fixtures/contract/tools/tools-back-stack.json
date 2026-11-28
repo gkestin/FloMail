@@ -2,7 +2,7 @@
   "$schema": "FloMail voice contract fixture v2 — tools layer (docs/VOICE-TOOLS.md §14). match \"partial\": types and order exact; given fields must match; others unchecked.",
   "name": "tools-back-stack",
   "milestone": "S4",
-  "match": "partial",
+  "match": "exact",
   "description": "Brief: results card → tap row r2 (card_action open_result, no resultsId: the most recent list) → \"Back.\" returns to the results card (one level up) → \"Back.\" returns to the email the user left: results_closed, then the email's focus/navigate/item and its intro (afterMove \"back\"). The stack is server-owned; the client's focus patches never set it.",
   "volatile": [
     "undoUntil",
@@ -11,7 +11,10 @@
     "undoId",
     "summary",
     "metrics",
-    "callId"
+    "callId",
+    "results.at",
+    "pending.commitAt",
+    "pending.createdAt"
   ],
   "setup": {
     "now": "2026-11-27T15:38:00.000Z",
@@ -145,18 +148,44 @@
         {
           "type": "item",
           "header": {
-            "threadId": "fx-parth"
+            "threadId": "fx-parth",
+            "from": {
+              "name": "Parth Nikumbh",
+              "email": "parth@example.edu"
+            },
+            "subject": "Thanks for the class",
+            "date": 1795730400000,
+            "snippet": "Hi Greg,\n\nThanks for a great class today. Could we talk abou",
+            "messageCount": 1,
+            "unread": true,
+            "starred": false,
+            "hasAttachments": false,
+            "latestMessageId": "fx-parth-m1",
+            "inInbox": true,
+            "wordCount": 22,
+            "hasUnsubscribe": false,
+            "hasDraft": false,
+            "imageCount": 0,
+            "position": {
+              "index": 1,
+              "total": 2
+            }
           }
         },
         {
           "type": "speak",
+          "text": "From Parth Nikumbh — Hi Greg, Thanks for a great class today. Could we talk about my final project during office hours on Thursday? Best, Parth",
           "kind": "intro",
           "ref": {
             "threadId": "fx-parth"
           }
         },
         {
-          "type": "turn_metrics"
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
         },
         {
           "type": "turn_done"
@@ -208,6 +237,7 @@
         {
           "type": "results",
           "results": {
+            "id": "res-1uh6wlt",
             "kind": "search",
             "filterLine": "Maya Chen · “lab” · all mail · 3",
             "query": {
@@ -224,8 +254,13 @@
                   "name": "Maya Chen",
                   "email": "maya@example.edu"
                 },
+                "date": 1795528800000,
                 "subject": "December lab schedule + room change",
                 "label": "December lab schedule room change",
+                "snippet": "Hi all, The Thursday section moves to SC 304 starting next",
+                "messageCount": 1,
+                "unread": false,
+                "hasAttachments": false,
                 "badges": [
                   "inbox"
                 ]
@@ -238,8 +273,13 @@
                   "name": "Maya Chen",
                   "email": "maya@example.edu"
                 },
+                "date": 1793718000000,
                 "subject": "Re: Lab report rubric",
                 "label": "Lab report rubric",
+                "snippet": "Here is the rubric for the lab reports. Ten points for the a",
+                "messageCount": 1,
+                "unread": false,
+                "hasAttachments": false,
                 "badges": [
                   "archived"
                 ]
@@ -252,8 +292,13 @@
                   "name": "Maya Chen",
                   "email": "maya@example.edu"
                 },
+                "date": 1789484400000,
                 "subject": "[Physics 101] Lab safety training",
                 "label": "Lab safety training",
+                "snippet": "Everyone must finish the lab safety training before the firs",
+                "messageCount": 1,
+                "unread": false,
+                "hasAttachments": false,
                 "badges": [
                   "archived"
                 ]
@@ -262,7 +307,8 @@
             "total": 3,
             "hasMore": false,
             "confident": false,
-            "mode": "card"
+            "mode": "card",
+            "at": 1795793880001
           }
         },
         {
@@ -270,6 +316,7 @@
           "focus": {
             "folder": "inbox",
             "subject": "results",
+            "resultsId": "res-1uh6wlt",
             "queue": [
               "fx-maya-lab",
               "fx-maya-rubric",
@@ -277,6 +324,7 @@
             ],
             "index": -1,
             "queueSource": "results",
+            "handled": [],
             "stack": [
               {
                 "folder": "inbox",
@@ -295,18 +343,24 @@
         {
           "type": "tool_finished",
           "name": "search_mail",
+          "label": "Searching all mail for Maya · lab…",
           "ok": true,
+          "summary": "volatile",
           "threadId": "fx-parth",
           "callId": "toolu_fx_back_search",
           "trace": "Searched all mail: from Maya Chen, about “lab” → 3 results"
         },
         {
           "type": "speak",
-          "kind": "canned",
-          "text": "Three from Maya about the lab."
+          "text": "Three from Maya about the lab.",
+          "kind": "canned"
         },
         {
-          "type": "turn_metrics"
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
         },
         {
           "type": "turn_done"
@@ -332,8 +386,10 @@
         {
           "type": "tool_started",
           "name": "navigate",
-          "action": "open",
-          "threadId": null
+          "label": "Opening it…",
+          "threadId": null,
+          "callId": "toolu_reflex_volatile",
+          "action": "open"
         },
         {
           "type": "focus",
@@ -348,6 +404,8 @@
             ],
             "index": 1,
             "queueSource": "results",
+            "resultsId": "res-1uh6wlt",
+            "handled": [],
             "stack": [
               {
                 "folder": "inbox",
@@ -362,14 +420,16 @@
               },
               {
                 "folder": "inbox",
-                "subject": "results",
                 "queue": [
                   "fx-maya-lab",
                   "fx-maya-rubric",
                   "fx-maya-safety"
                 ],
                 "index": -1,
-                "queueSource": "results"
+                "queueSource": "results",
+                "subject": "results",
+                "resultsId": "res-1uh6wlt",
+                "handled": []
               }
             ]
           }
@@ -385,7 +445,23 @@
           "type": "item",
           "header": {
             "threadId": "fx-maya-rubric",
+            "from": {
+              "name": "Maya Chen",
+              "email": "maya@example.edu"
+            },
+            "subject": "Re: Lab report rubric",
+            "date": 1793718000000,
+            "snippet": "Here is the rubric for the lab reports. Ten points for the a",
+            "messageCount": 1,
+            "unread": false,
+            "starred": false,
+            "hasAttachments": false,
+            "latestMessageId": "fx-maya-rubric-m1",
             "inInbox": false,
+            "wordCount": 15,
+            "hasUnsubscribe": false,
+            "hasDraft": false,
+            "imageCount": 0,
             "position": {
               "index": 2,
               "total": 3
@@ -395,18 +471,28 @@
         {
           "type": "tool_finished",
           "name": "navigate",
+          "label": "Opening it…",
+          "ok": true,
+          "summary": "volatile",
+          "threadId": null,
+          "callId": "toolu_reflex_volatile",
           "action": "open",
-          "ok": true
+          "trace": "Opened result r2 — “Re: Lab report rubric”"
         },
         {
           "type": "speak",
+          "text": "From Maya Chen — Here is the rubric for the lab reports. Ten points for the analysis section. Maya",
           "kind": "intro",
           "ref": {
             "threadId": "fx-maya-rubric"
           }
         },
         {
-          "type": "turn_metrics"
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
         },
         {
           "type": "turn_done"
@@ -429,14 +515,15 @@
         {
           "type": "tool_started",
           "name": "navigate",
-          "action": "back",
-          "threadId": "fx-maya-rubric"
+          "label": "Going back…",
+          "threadId": "fx-maya-rubric",
+          "callId": "toolu_reflex_volatile",
+          "action": "back"
         },
         {
           "type": "focus",
           "focus": {
             "folder": "inbox",
-            "subject": "results",
             "queue": [
               "fx-maya-lab",
               "fx-maya-rubric",
@@ -444,6 +531,9 @@
             ],
             "index": -1,
             "queueSource": "results",
+            "subject": "results",
+            "resultsId": "res-1uh6wlt",
+            "handled": [],
             "stack": [
               {
                 "folder": "inbox",
@@ -462,16 +552,25 @@
         {
           "type": "tool_finished",
           "name": "navigate",
+          "label": "Going back…",
+          "ok": true,
+          "summary": "volatile",
+          "threadId": "fx-maya-rubric",
+          "callId": "toolu_reflex_volatile",
           "action": "back",
-          "ok": true
+          "trace": "Back to the search results"
         },
         {
           "type": "speak",
-          "kind": "canned",
-          "text": "Back to the three results."
+          "text": "Back to the three results.",
+          "kind": "canned"
         },
         {
-          "type": "turn_metrics"
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
         },
         {
           "type": "turn_done"
@@ -493,11 +592,14 @@
         {
           "type": "tool_started",
           "name": "navigate",
-          "action": "back",
-          "threadId": null
+          "label": "Going back…",
+          "threadId": null,
+          "callId": "toolu_reflex_volatile",
+          "action": "back"
         },
         {
-          "type": "results_closed"
+          "type": "results_closed",
+          "id": "res-1uh6wlt"
         },
         {
           "type": "focus",
@@ -523,24 +625,55 @@
         {
           "type": "item",
           "header": {
-            "threadId": "fx-parth"
+            "threadId": "fx-parth",
+            "from": {
+              "name": "Parth Nikumbh",
+              "email": "parth@example.edu"
+            },
+            "subject": "Thanks for the class",
+            "date": 1795730400000,
+            "snippet": "Hi Greg,\n\nThanks for a great class today. Could we talk abou",
+            "messageCount": 1,
+            "unread": true,
+            "starred": false,
+            "hasAttachments": false,
+            "latestMessageId": "fx-parth-m1",
+            "inInbox": true,
+            "wordCount": 22,
+            "hasUnsubscribe": false,
+            "hasDraft": false,
+            "imageCount": 0,
+            "position": {
+              "index": 1,
+              "total": 2
+            }
           }
         },
         {
           "type": "tool_finished",
           "name": "navigate",
+          "label": "Going back…",
+          "ok": true,
+          "summary": "volatile",
+          "threadId": null,
+          "callId": "toolu_reflex_volatile",
           "action": "back",
-          "ok": true
+          "trace": "Back to the email from before the search"
         },
         {
           "type": "speak",
+          "text": "From Parth Nikumbh — Hi Greg, Thanks for a great class today. Could we talk about my final project during office hours on Thursday? Best, Parth",
           "kind": "intro",
           "ref": {
             "threadId": "fx-parth"
           }
         },
         {
-          "type": "turn_metrics"
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
         },
         {
           "type": "turn_done"

@@ -387,7 +387,8 @@ test('reflex matcher: exact short commands run tools; near-misses go to the mode
   const tool = (name, args = {}) => ({ kind: 'tool', tool: name, args });
   for (const s of ['Archive it.', 'archive', 'Um, please archive this one', 'Okay, archive that email', 'archive the message']) assert.deepEqual(m(s), tool('archive_email'), s);
   for (const s of ['Skip.', 'next', 'Next one', 'skip this one', 'go to the next email', 'move on']) assert.deepEqual(m(s), tool('go_to_next_email'), s);
-  for (const s of ['previous', 'Go back.', 'back one', 'go to the previous one']) assert.deepEqual(m(s), tool('go_to_previous_email'), s);
+  for (const s of ['previous', 'back one', 'go to the previous one']) assert.deepEqual(m(s), tool('go_to_previous_email'), s);
+  for (const s of ['Go back.', 'back']) assert.deepEqual(m(s), tool('go_back'), `${s}: up one level (the previous email when nothing is above)`);
   for (const s of ['read it', 'Read it to me.', 'read this out loud', 'read the email']) assert.deepEqual(m(s), tool('read_email_aloud', { which: 'latest' }), s);
   assert.deepEqual(m('undo'), tool('undo_last_action'));
   assert.deepEqual(m('Undo that!', { ...on, sendPending: true }), tool('undo_send'));
@@ -744,7 +745,7 @@ test('tools contract fixtures (C0): one per new flow, well-formed partial contra
   const seen = new Set();
   for (const f of toolsFixtures) {
     assert.match(f.milestone, /^S[1-7]$/, f.name);
-    assert.equal(f.match, 'partial');
+    assert.ok(f.match === 'partial' || f.match === 'exact', 'partial until its milestone fills it with the exact events (FX_UPDATE=1)');
     assert.equal(f.setup.toolset, 'v2');
     assert.ok(f.volatile.includes('callId') && f.volatile.includes('metrics'));
     assert.ok(f.turns[0].request.event === 'open' && f.turns.length >= 2, `${f.name} opens the session first`);
@@ -767,7 +768,7 @@ test('tools contract fixtures (C0): one per new flow, well-formed partial contra
       for (const e of t.events) {
         if (e.type === 'tool_started') {
           assert.ok(V2_TOOL_NAMES.includes(e.name) || CODE_ONLY_TOOLS.includes(e.name), `${where}: ${e.name}`);
-          if (e.callId) assert.ok(scriptIds.includes(e.callId), `${where}: a model call's callId is its tool_use id`);
+          if (e.callId && !/^toolu_(reflex|action)_volatile$/.test(e.callId)) assert.ok(scriptIds.includes(e.callId), `${where}: a model call's callId is its tool_use id`);
         }
         if (e.type === 'tool_status') assert.ok(e.callId && e.label && !/[:()]/.test(e.label.replace(/…$/, '').replace(/^Searching all mail for |^Searching the web for |^Checking what’s new since \d+:\d+/, '')), `${where}: human words, never syntax`);
         if (e.type === 'results') {
