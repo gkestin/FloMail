@@ -76,12 +76,17 @@ export interface LastAction {
 
 export interface LedgerEntry {
   at: number;
-  kind: string; // 'archive' | 'send' | 'snooze' | 'draft' | 'batch' | 'navigate' | ...
+  kind: string; // 'archive' | 'send' | 'snooze' | 'draft' | 'batch' | 'navigate' | 'read' | ...
   label: string; // human sentence: "Archived 'Re: budget' from Sarah"
   threadId?: string;
+  /** Verbatim payload a receipt must keep (the exact body of a queued send, clipped). */
+  detail?: string;
 }
 
-/** Model-agnostic history item (converted to Anthropic/OpenAI shapes by the loop). */
+/**
+ * v2 history item. Kept only so sessions written before voice v3 can be migrated
+ * on load (memory.ts migrateHistory); new turns live in `segment`.
+ */
 export type HistoryMessage =
   | { role: 'user'; content: string; at: number }
   | { role: 'assistant'; content: string; at: number; toolCalls?: HistoryToolCall[] }
@@ -91,6 +96,58 @@ export interface HistoryToolCall {
   id: string;
   name: string;
   args: Record<string, unknown>;
+}
+
+// ---------------------------------------------------------------------------
+// Conversation memory (docs/VOICE-V3.md §6.6): receipts + the open segment.
+// ---------------------------------------------------------------------------
+
+/** Code-written record of one closed thread segment (never model-written). */
+export interface SessionReceipt {
+  threadId?: string;
+  /** When the segment was closed. */
+  at: number;
+  text: string;
+}
+
+/** A content block exactly as it is sent to the model (and stored). */
+export type SegmentBlock =
+  | { type: 'text'; text: string }
+  | { type: 'tool_use'; id: string; name: string; input: Record<string, unknown> }
+  | { type: 'tool_result'; tool_use_id: string; content: string; is_error?: boolean };
+
+export interface SegmentMessage {
+  role: 'user' | 'assistant';
+  content: SegmentBlock[];
+}
+
+/** The focus moved mid-turn: messages after `index` belong to `threadId` (split at the next turn start). */
+export interface SegmentHandover {
+  threadId?: string;
+  index: number;
+  at: number;
+  from?: string;
+  subject?: string;
+}
+
+/** The turns of the thread currently in focus, append-only, stored exactly as sent. */
+export interface SessionSegment {
+  threadId?: string;
+  openedAt: number;
+  /** Sender and subject for the receipt header (captured when the thread block was added). */
+  from?: string;
+  subject?: string;
+  messages: SegmentMessage[];
+  next?: SegmentHandover;
+  /** Signature of the draft as last shown to the model (state block repeats the body only when it changed). */
+  draftSig?: string;
+}
+
+/** A yes/no question the agent just asked that the reflex layer may answer without the model. */
+export interface LastOffer {
+  kind: 'send' | 'read';
+  threadId?: string;
+  at: number;
 }
 
 export interface AgentSession {
@@ -104,7 +161,14 @@ export interface AgentSession {
   pendingSend?: PendingSend;
   lastAction?: LastAction;
   ledger: LedgerEntry[];
+  /** Closed threads of this session, oldest first. */
+  receipts: SessionReceipt[];
+  segment: SessionSegment;
+  /** @deprecated v2 window; migrated into `segment` on load and then always empty. */
   history: HistoryMessage[];
+  lastOffer?: LastOffer;
+  /** A batch preview awaiting confirmation (reflex commands stay off while it is open). */
+  pendingBatch?: { id: string; at: number };
   incognito?: boolean;
   /** Short notes the client or background jobs inject before the next turn ("new mail from X"). */
   pendingContext?: string[];
@@ -223,7 +287,7 @@ export interface AgentContext {
   now: Date;
   /** IANA timezone of the user (from the client); used for snooze times and dates. */
   tz?: string;
-  /** Emit a UI event to the screen (SSE and/or Firestore). */
+  /** Emit a UI event to the screen (the SSE stream of the turn). */
   emit: (event: UIEvent) => void;
   /** Fetch the thread currently in focus (cached per turn). */
   getFocusThread: () => Promise<EmailThread | null>;
@@ -244,8 +308,9 @@ export interface ToolResult {
   endTurn?: boolean;
   /**
    * Canned line that finishes the turn without another model call (docs/VOICE-V3.md §6.2),
-   * e.g. "Archived — Klarna promo. Next: …". Only honoured together with `endTurn`; the loop
-   * emits it as `speak {kind:'canned'}` and records it in history as the assistant's words.
+   * e.g. "Archived — Klarna promo. Next: …". The model loop honours it only together with
+   * `endTurn`: it emits `speak {kind:'canned'}` and records it as the assistant's words.
+   * The reflex layer (no model) always speaks it.
    */
   spoken?: string;
 }

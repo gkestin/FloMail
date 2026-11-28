@@ -1,14 +1,17 @@
 /**
- * Anthropic provider: converts our model-agnostic history to the Messages API
- * shape, streams text deltas, and returns tool_use blocks as tool calls.
+ * Anthropic provider: sends the request laid out by request.ts (tools → one
+ * stable system block → receipts + open segment), streams text deltas, and
+ * returns tool_use blocks as tool calls together with token usage and the
+ * time to the first spoken/tool token.
  */
 import 'server-only';
 import Anthropic from '@anthropic-ai/sdk';
-import type { CacheControlEphemeral, ContentBlockParam, MessageParam, TextBlockParam, Tool, ToolResultBlockParam } from '@anthropic-ai/sdk/resources/messages/messages';
-import { FALLBACK_MODEL_ID } from '../models';
-import { toAnthropicTools, type ProviderToolSpec } from '../tools';
-import type { HistoryMessage, HistoryToolCall } from '../types';
-import type { ModelCallParams, ModelProvider, ModelStep, SystemPrompt } from './types';
+import type { MessageCreateParamsStreaming, Usage } from '@anthropic-ai/sdk/resources/messages/messages';
+import { FALLBACK_MODEL_ID, modelRequestOptions } from '../models';
+import { buildModelRequest, type CarriedBlock } from '../request';
+import { toAnthropicTools } from '../tools';
+import type { HistoryToolCall } from '../types';
+import type { ModelCallParams, ModelProvider, ModelStep, ModelUsage } from './types';
 
 let client: Anthropic | undefined;
 
@@ -20,101 +23,46 @@ function getClient(): Anthropic {
   return client;
 }
 
-function assistantBlocks(msg: Extract<HistoryMessage, { role: 'assistant' }>): ContentBlockParam[] {
-  const blocks: ContentBlockParam[] = [];
-  if (msg.content.trim()) blocks.push({ type: 'text', text: msg.content });
-  for (const call of msg.toolCalls || []) blocks.push({ type: 'tool_use', id: call.id, name: call.name, input: call.args });
-  return blocks;
-}
-
-/**
- * Collapses consecutive tool results into one user message (API requirement)
- * and synthesises results for tool calls that never got one (interrupted turn),
- * since every tool_use must be answered by a tool_result.
- */
-export function toAnthropicMessages(history: HistoryMessage[]): MessageParam[] {
-  const out: MessageParam[] = [];
-  let pendingResults: ToolResultBlockParam[] = [];
-  let awaiting = new Set<string>();
-  const flushResults = (): void => {
-    for (const id of awaiting) {
-      pendingResults.push({ type: 'tool_result', tool_use_id: id, content: '(interrupted — no result)', is_error: true });
-    }
-    awaiting = new Set();
-    if (pendingResults.length) out.push({ role: 'user', content: pendingResults });
-    pendingResults = [];
-  };
-  for (const msg of history) {
-    if (msg.role === 'tool') {
-      awaiting.delete(msg.toolCallId);
-      pendingResults.push({ type: 'tool_result', tool_use_id: msg.toolCallId, content: msg.content || '(no output)' });
-      continue;
-    }
-    flushResults();
-    if (msg.role === 'user') {
-      if (msg.content.trim()) out.push({ role: 'user', content: msg.content });
-      continue;
-    }
-    const blocks = assistantBlocks(msg);
-    if (!blocks.length) continue;
-    out.push({ role: 'assistant', content: blocks });
-    awaiting = new Set((msg.toolCalls || []).map((c) => c.id));
-  }
-  flushResults();
-  return mergeAdjacentUsers(out);
-}
-
-function mergeAdjacentUsers(msgs: MessageParam[]): MessageParam[] {
-  const out: MessageParam[] = [];
-  for (const m of msgs) {
-    const prev = out[out.length - 1];
-    if (prev && prev.role === m.role && prev.role === 'user' && typeof prev.content === 'string' && typeof m.content === 'string') {
-      out[out.length - 1] = { role: 'user', content: `${prev.content}\n\n${m.content}` };
-      continue;
-    }
-    out.push(m);
-  }
-  return out;
-}
-
-const EPHEMERAL = { type: 'ephemeral' as const };
-
-/**
- * Prompt caching: the cache prefix is tools → system → messages, so the last
- * tool definition and the stable system block carry cache_control. Everything
- * after (the dynamic block, the history) is billed as fresh input each turn.
- */
-export function toSystemBlocks(system: SystemPrompt): TextBlockParam[] {
-  const blocks: TextBlockParam[] = [{ type: 'text', text: system.stable, cache_control: EPHEMERAL }];
-  if (system.dynamic.trim()) blocks.push({ type: 'text', text: system.dynamic });
-  return blocks;
-}
-
-export function withToolCache(tools: ProviderToolSpec[]): Tool[] {
-  return tools.map((t, i) => ({
-    name: t.name,
-    description: t.description,
-    input_schema: t.input_schema,
-    ...(i === tools.length - 1 ? { cache_control: EPHEMERAL as CacheControlEphemeral } : {}),
-  }));
-}
-
 function isModelNotFound(e: unknown): boolean {
   const err = e as { status?: number; message?: string };
-  return err?.status === 404 || /model/i.test(err?.message || '') && /not.?found|does not exist/i.test(err?.message || '');
+  return err?.status === 404 || (/model/i.test(err?.message || '') && /not.?found|does not exist/i.test(err?.message || ''));
+}
+
+export function toUsage(usage: Pick<Usage, 'input_tokens' | 'output_tokens' | 'cache_read_input_tokens' | 'cache_creation_input_tokens'>): ModelUsage {
+  return {
+    inputTokens: usage.input_tokens || 0,
+    cacheReadTokens: usage.cache_read_input_tokens || 0,
+    cacheWriteTokens: usage.cache_creation_input_tokens || 0,
+    outputTokens: usage.output_tokens || 0,
+  };
+}
+
+/** The exact request body for one model call (exported so the bake-off script sends what production sends). */
+export function buildRequestBody(params: ModelCallParams, modelId: string): MessageCreateParamsStreaming {
+  const request = buildModelRequest({
+    system: params.system,
+    tools: toAnthropicTools(params.tools),
+    receipts: params.receipts,
+    messages: params.messages,
+    carry: params.carry,
+  });
+  return {
+    model: modelId,
+    max_tokens: params.maxTokens,
+    stream: true,
+    ...request,
+    ...modelRequestOptions(modelId, params.mode),
+  };
 }
 
 async function runStream(params: ModelCallParams, modelId: string): Promise<ModelStep> {
-  const stream = getClient().messages.stream(
-    {
-      model: modelId,
-      max_tokens: params.maxTokens,
-      system: toSystemBlocks(params.system),
-      tools: withToolCache(toAnthropicTools(params.tools)),
-      messages: toAnthropicMessages(params.history),
-    },
-    { signal: params.signal },
-  );
+  const startedAt = Date.now();
+  let firstTokenMs: number | undefined;
+  const stream = getClient().messages.stream(buildRequestBody(params, modelId), { signal: params.signal });
+  stream.on('streamEvent', (event) => {
+    if (firstTokenMs !== undefined || event.type !== 'content_block_start') return;
+    if (event.content_block.type === 'text' || event.content_block.type === 'tool_use') firstTokenMs = Date.now() - startedAt;
+  });
   stream.on('text', (delta) => params.onText(delta));
   const final = await stream.finalMessage();
   const text = final.content
@@ -125,7 +73,12 @@ async function runStream(params: ModelCallParams, modelId: string): Promise<Mode
   const toolCalls: HistoryToolCall[] = final.content
     .filter((b): b is Extract<typeof b, { type: 'tool_use' }> => b.type === 'tool_use')
     .map((b) => ({ id: b.id, name: b.name, args: (b.input ?? {}) as Record<string, unknown> }));
-  return { text, toolCalls, stopReason: final.stop_reason || 'end_turn' };
+  const carried: CarriedBlock[] = final.content.flatMap((b): CarriedBlock[] => {
+    if (b.type === 'thinking') return [{ type: 'thinking', thinking: b.thinking, signature: b.signature }];
+    if (b.type === 'redacted_thinking') return [{ type: 'redacted_thinking', data: b.data }];
+    return [];
+  });
+  return { text, toolCalls, stopReason: final.stop_reason || 'end_turn', usage: toUsage(final.usage), firstTokenMs, carried };
 }
 
 export const anthropicProvider: ModelProvider = {

@@ -20,7 +20,7 @@ import { FieldValue } from 'firebase-admin/firestore';
 import { sendGmailDraft, verifySentSince } from '@/lib/gmail';
 import { adminAuth } from '@/lib/server/firebase-admin';
 import { getAccessTokenForUser } from '@/lib/server/google-tokens';
-import { appendEvent, deleteSessionFields, patchSessionDoc, replaceSessionFields, sessionRef } from './session';
+import { deleteSessionFields, patchSessionDoc, replaceSessionFields, sessionRef } from './session';
 import type { EmailDraft } from '@/types';
 import type { LedgerEntry, PendingSend, UIEvent } from './types';
 
@@ -45,7 +45,7 @@ export type CancelOutcome = 'cancelled' | 'gone' | 'committing';
 export interface CommitOptions {
   /** Commit even if commitAt is in the future (client "send now" after the countdown). */
   force?: boolean;
-  /** Where to also deliver the UI events (events subcollection is always written). */
+  /** Where to deliver the UI events of the commit (none are written anywhere else). */
   emit?: (event: UIEvent) => void;
   now?: number;
   /** The user's address (for sent-verification); looked up from Firebase Auth when omitted. */
@@ -86,9 +86,15 @@ function ledgerEntry(pending: PendingSend, now: number): LedgerEntry {
   };
 }
 
-async function publish(uid: string, sessionId: string, event: UIEvent, opts: CommitOptions): Promise<void> {
+/**
+ * Hands a UI event to the caller, if it is listening. There is no out-of-band
+ * relay any more (voice v3 removed the Firestore `events` stream): the client
+ * that commits gets the outcome as the HTTP response of /api/agent/commit-send,
+ * and a commit by the cron sweeper is visible in the session document
+ * (pendingSend gone, ledger line added) the next time the client reads it.
+ */
+async function publish(_uid: string, _sessionId: string, event: UIEvent, opts: CommitOptions): Promise<void> {
   opts.emit?.(event);
-  await appendEvent(uid, sessionId, event);
 }
 
 /** Transaction: take the pendingSend for sending unless it is gone, not due, or already claimed. */

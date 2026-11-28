@@ -7,8 +7,8 @@ import { archiveThread, moveToInbox, starThread, unstarThread } from '@/lib/gmai
 import { undoBatch } from '@/lib/intelligence/batch';
 import type { EmailThread } from '@/types';
 import type { AgentContext, AgentTool, JSONSchema, LastAction, ToolResult, UndoableActionKind } from '../types';
-import { describeThread, errorText, fail, isToolResult, ok, requireFocusThread } from './helpers';
-import { advanceAfterRemoval } from './focus';
+import { MORE_PROPERTY, alreadyDone, boolArg, clockOf, describeThread, errorText, fail, isToolResult, lowerFirst, ok, requireFocusThread, voiceResult } from './helpers';
+import { NO_ADVANCE, advanceAfterRemoval, continueInVoice } from './focus';
 import { persistLastAction, recordAction } from './record';
 import { getSession } from '../session';
 import { undoSnooze, undoUnsnooze } from './snooze';
@@ -16,6 +16,8 @@ import { undoSnooze, undoUnsnooze } from './snooze';
 interface SimpleAction {
   kind: UndoableActionKind;
   verb: string;
+  /** Said when the email is already in the target state (no error, nothing changed). */
+  already: string;
   requiresLabel?: string;
   forbidsLabel?: string;
   run: (token: string, threadId: string) => Promise<void>;
@@ -23,37 +25,44 @@ interface SimpleAction {
 }
 
 const SIMPLE_ACTIONS: Record<'archive' | 'move_to_inbox' | 'star' | 'unstar', SimpleAction> = {
-  archive: { kind: 'archive', verb: 'Archived', requiresLabel: 'INBOX', run: archiveThread, stateIfFailed: 'still in your inbox' },
-  move_to_inbox: { kind: 'move_to_inbox', verb: 'Moved to inbox', forbidsLabel: 'INBOX', run: moveToInbox, stateIfFailed: 'still archived' },
-  star: { kind: 'star', verb: 'Starred', forbidsLabel: 'STARRED', run: starThread, stateIfFailed: 'still not starred' },
-  unstar: { kind: 'unstar', verb: 'Unstarred', requiresLabel: 'STARRED', run: unstarThread, stateIfFailed: 'still starred' },
+  archive: { kind: 'archive', verb: 'Archived', already: 'Already archived', requiresLabel: 'INBOX', run: archiveThread, stateIfFailed: 'still in your inbox' },
+  move_to_inbox: { kind: 'move_to_inbox', verb: 'Moved to inbox', already: 'Already in the inbox', forbidsLabel: 'INBOX', run: moveToInbox, stateIfFailed: 'still archived' },
+  star: { kind: 'star', verb: 'Starred', already: 'Already starred', forbidsLabel: 'STARRED', run: starThread, stateIfFailed: 'still not starred' },
+  unstar: { kind: 'unstar', verb: 'Unstarred', already: 'Not starred', requiresLabel: 'STARRED', run: unstarThread, stateIfFailed: 'still starred' },
 };
 
-function labelPrecondition(action: SimpleAction, thread: EmailThread): string | null {
+/** True when the thread is already where the action would put it. */
+function isAlreadyDone(action: SimpleAction, thread: EmailThread): boolean {
   const labels = thread.labels || [];
-  if (action.requiresLabel && !labels.includes(action.requiresLabel)) {
-    return `This email is not in ${action.requiresLabel === 'INBOX' ? 'the inbox' : 'that state'} — nothing to do.`;
-  }
-  if (action.forbidsLabel && labels.includes(action.forbidsLabel)) {
-    return action.forbidsLabel === 'INBOX' ? 'This email is already in the inbox.' : 'This email is already starred.';
-  }
-  return null;
+  if (action.requiresLabel && !labels.includes(action.requiresLabel)) return true;
+  return !!action.forbidsLabel && labels.includes(action.forbidsLabel);
 }
 
-async function runSimple(ctx: AgentContext, key: keyof typeof SIMPLE_ACTIONS): Promise<ToolResult> {
+/** Keeps the thread fetched for this turn truthful, so a repeated call in the same turn is a no-op too. */
+function applyLabelChange(action: SimpleAction, thread: EmailThread): void {
+  const labels = new Set(thread.labels || []);
+  if (action.requiresLabel) labels.delete(action.requiresLabel);
+  if (action.forbidsLabel) labels.add(action.forbidsLabel);
+  thread.labels = [...labels];
+}
+
+async function runSimple(ctx: AgentContext, key: keyof typeof SIMPLE_ACTIONS, args: Record<string, unknown> = {}): Promise<ToolResult> {
   const action = SIMPLE_ACTIONS[key];
   const thread = await requireFocusThread(ctx);
   if (isToolResult(thread)) return thread;
-  const precondition = labelPrecondition(action, thread);
-  if (precondition) return fail(precondition);
+  if (isAlreadyDone(action, thread)) return alreadyDone(ctx, action.already, action.kind, thread.id);
   try {
     await action.run(ctx.accessToken, thread.id);
   } catch (e) {
     return fail(`Could not ${key.replace(/_/g, ' ')}: ${errorText(e)}. The email is ${action.stateIfFailed}.`);
   }
+  applyLabelChange(action, thread);
   await recordAction(ctx, { kind: action.kind, threadIds: [thread.id], label: `${action.verb} ${describeThread(thread)}` });
-  const { hint, moved } = leavesCurrentList(ctx, key) ? await advanceAfterRemoval(ctx, [thread.id]) : { hint: '', moved: false };
-  return ok(`${action.verb} ${describeThread(thread)}. Undoable for five seconds.${hint}`, moved && ctx.mode === 'text');
+  const advance = leavesCurrentList(ctx, key) ? await advanceAfterRemoval(ctx, [thread.id]) : NO_ADVANCE;
+  const content = `${action.verb} ${describeThread(thread)}. Undoable for five seconds.${advance.hint}`;
+  if (ctx.mode !== 'voice') return ok(content, advance.moved);
+  const voice = await continueInVoice(ctx, `${action.verb} — ${describeThread(thread)}.`, advance, boolArg(args, 'more'));
+  return { content, spoken: voice.spoken, endTurn: voice.endTurn && key === 'archive' };
 }
 
 /** Archive/snooze take the thread out of the inbox list; move_to_inbox takes it out of an archive/all list. */
@@ -102,8 +111,11 @@ export async function undoLastAction(ctx: AgentContext): Promise<ToolResult> {
   // (an action recorded by a still-running voice turn is visible here).
   const live = await getSession(ctx.uid, ctx.session.id).catch(() => null);
   const last = live?.lastAction ?? ctx.session.lastAction;
-  if (!last) return fail('There is no recent action to undo.');
-  if (last.undoUntil < ctx.now.getTime()) return fail(`The undo window for "${last.label}" has closed.`);
+  // Nothing to undo is an answer, not an error.
+  if (!last) return voiceResult(ctx, 'Nothing to undo: there is no recent action.', 'Nothing to undo.', false);
+  if (last.undoUntil < ctx.now.getTime()) {
+    return voiceResult(ctx, `Nothing to undo: the undo window for "${last.label}" closed at ${clockOf(ctx, last.undoUntil)}. It stays as it is.`, 'Too late to undo that one.', false);
+  }
   try {
     await reverse(ctx, last);
   } catch (e) {
@@ -112,22 +124,22 @@ export async function undoLastAction(ctx: AgentContext): Promise<ToolResult> {
   await persistLastAction(ctx, null).catch((e) => console.error('[agent/undo] lastAction clear failed', e));
   ctx.emit({ type: 'undone', label: last.label });
   ctx.log({ kind: 'undo', label: `Undid: ${last.label}`, threadId: last.threadIds[0] });
-  return ok(`Undone: ${last.label}.`);
+  return voiceResult(ctx, `Undone: ${last.label}.`, `Undone: ${lowerFirst(last.label)}.`, false);
 }
 
 const EMPTY_SCHEMA: JSONSchema = { type: 'object', properties: {}, required: [] };
 
 export const archiveEmailTool: AgentTool = {
   name: 'archive_email',
-  description: 'Archive the open email (remove from inbox). Only works when it is in the inbox; if it is already archived, say so instead.',
-  input_schema: { type: 'object', properties: { reason: { type: 'string', description: 'Optional short reason (for the ledger).' } }, required: [] },
+  description: 'Archive the open email (remove from inbox). Safe to repeat: if it is already archived the result says so and nothing changes.',
+  input_schema: { type: 'object', properties: { ...MORE_PROPERTY }, required: [] },
   statusLabel: 'Archiving…',
-  execute: async (ctx) => runSimple(ctx, 'archive'),
+  execute: async (ctx, args) => runSimple(ctx, 'archive', args),
 };
 
 export const moveToInboxTool: AgentTool = {
   name: 'move_to_inbox',
-  description: 'Move an archived email back to the inbox (unarchive). Only when it is not in the inbox.',
+  description: 'Move an archived email back to the inbox (unarchive). Safe to repeat.',
   input_schema: EMPTY_SCHEMA,
   statusLabel: 'Moving to inbox…',
   execute: async (ctx) => runSimple(ctx, 'move_to_inbox'),
@@ -151,7 +163,7 @@ export const unstarEmailTool: AgentTool = {
 
 export const undoLastActionTool: AgentTool = {
   name: 'undo_last_action',
-  description: 'Reverse the most recent archive / star / snooze / move / batch while its five-second undo window is open. Use when the user says undo (and there is no pending send).',
+  description: 'Reverse the most recent archive / star / snooze / move / batch while its five-second undo window is open. Use when the user says undo (and there is no pending send). If there is nothing to undo the result says so.',
   input_schema: EMPTY_SCHEMA,
   statusLabel: 'Undoing…',
   execute: async (ctx) => undoLastAction(ctx),

@@ -1,13 +1,13 @@
 /**
- * Model ids used by the v2 brain. Bump here only. These mirror the constants in
- * src/lib/anthropic.ts (CLAUDE_MODELS) — do not invent ids.
+ * Model ids used by the brain. Bump here only. Ids are the ones verified live
+ * with GET /v1/models (docs/VOICE-V3.md §6.7) — do not invent ids.
  */
 
-export const DEFAULT_MODEL_ID = 'claude-sonnet-5';
-export const FAST_MODEL_ID = 'claude-haiku-4-5';
-export const FALLBACK_MODEL_ID = 'claude-sonnet-4-6';
-
 export const CLAUDE_MODEL_IDS = [
+  'claude-haiku-5-5',
+  'claude-sonnet-5-5',
+  'claude-opus-5-5',
+  'claude-fable-5-2',
   'claude-sonnet-5',
   'claude-opus-5',
   'claude-sonnet-4-6',
@@ -15,6 +15,31 @@ export const CLAUDE_MODEL_IDS = [
 ] as const;
 
 export type ClaudeModelId = (typeof CLAUDE_MODEL_IDS)[number];
+
+/** Text-mode default. */
+export const DEFAULT_MODEL_ID: ClaudeModelId = 'claude-sonnet-5-5';
+/** Small, fast model for one-shot helpers (thread intros, inbox classification). */
+export const FAST_MODEL_ID: ClaudeModelId = 'claude-haiku-4-5';
+export const FALLBACK_MODEL_ID: ClaudeModelId = 'claude-sonnet-4-6';
+/**
+ * Forced-tool ("structured") calls in lib/intelligence stay on the model they
+ * were verified with: a forced tool_choice cannot be combined with thinking,
+ * which the 5.5 family runs by default.
+ */
+export const STRUCTURED_MODEL_ID: ClaudeModelId = 'claude-sonnet-5';
+
+/**
+ * Voice default — THE one-line switch. Decided by scripts/voice/model-bakeoff.mjs:
+ * the fastest model that never speaks its reasoning with the real prompt and tools.
+ */
+export const VOICE_DEFAULT_MODEL_ID: ClaudeModelId = 'claude-haiku-4-5';
+
+/** Choices offered by the "Voice agent model" setting (id → label). */
+export const VOICE_MODEL_CHOICES: ReadonlyArray<{ id: ClaudeModelId; label: string }> = [
+  { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5' },
+  { id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5' },
+  { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5 (slower)' },
+];
 
 export type ProviderName = 'anthropic';
 
@@ -25,21 +50,11 @@ export interface ResolvedModel {
   notice?: string;
 }
 
-const GPT_NOTICE = 'Agent v2 uses Claude for now; GPT support is coming.';
+const GPT_NOTICE = 'The agent uses Claude for now; GPT support is coming.';
 
 function isClaudeModelId(id: string): id is ClaudeModelId {
   return (CLAUDE_MODEL_IDS as readonly string[]).includes(id);
 }
-
-/** Voice turns default to the fast model: time-to-first-token is what the caller hears. */
-export const VOICE_DEFAULT_MODEL_ID: ClaudeModelId = FAST_MODEL_ID;
-
-/** Choices offered by the "Voice agent model" setting (id → label). */
-export const VOICE_MODEL_CHOICES: ReadonlyArray<{ id: ClaudeModelId; label: string }> = [
-  { id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5 (fastest — default)' },
-  { id: 'claude-sonnet-5', label: 'Claude Sonnet 5' },
-  { id: 'claude-opus-5', label: 'Claude Opus 5 (slowest)' },
-];
 
 /** Maps a client-requested model id to something the brain can run (per-mode default). */
 export function resolveModel(requested?: string, mode: 'text' | 'voice' = 'text'): ResolvedModel {
@@ -50,4 +65,22 @@ export function resolveModel(requested?: string, mode: 'text' | 'voice' = 'text'
     return { provider: 'anthropic', modelId: fallback, notice: GPT_NOTICE };
   }
   return { provider: 'anthropic', modelId: fallback };
+}
+
+export interface ModelRequestOptions {
+  /** Sent verbatim as the `thinking` request parameter when set. */
+  thinking?: { type: 'disabled' };
+}
+
+/** Models that think by default AND accept `thinking: {type:'disabled'}` (verified live). */
+const THINKING_OFF_IN_VOICE: ReadonlySet<string> = new Set<ClaudeModelId>(['claude-haiku-5-5']);
+
+/**
+ * Per-model request options. Voice turns switch Haiku 5.5's default thinking
+ * off (350–850 ms to first text instead of 1.0–2.2 s). No thinking parameter is
+ * ever sent to any other model: some reject it.
+ */
+export function modelRequestOptions(modelId: string, mode: 'text' | 'voice'): ModelRequestOptions {
+  if (mode === 'voice' && THINKING_OFF_IN_VOICE.has(modelId)) return { thinking: { type: 'disabled' } };
+  return {};
 }

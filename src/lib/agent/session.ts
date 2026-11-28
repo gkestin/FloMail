@@ -2,18 +2,23 @@
  * AgentSession persistence at users/{uid}/agentSessions/{sessionId} (admin SDK).
  *
  * Session ids: `thread:{threadId}` | `compose:{uuid}` | `voice:{uuid}`.
- * History is capped to the last 40 messages (oldest dropped first, never
- * splitting a tool-call pair). Events go to the `events` subcollection with an
- * `at` timestamp and a monotonically increasing `seq`; events older than 2 h
- * are cleaned up lazily.
+ *
+ * Conversation memory (docs/VOICE-V3.md §6.6) is `receipts` + the open
+ * `segment`. The segment's messages are stored as ONE JSON string
+ * (`segment.messagesJson`): what is stored must be byte-identical to what was
+ * sent to the model (prompt-cache prefix), and a Firestore map neither keeps
+ * key order nor accepts nested arrays or `undefined`. Sessions written before
+ * voice v3 carry a `history` array; it is migrated into the segment on load.
  */
 import 'server-only';
 import { FieldValue, type DocumentReference, type Firestore } from 'firebase-admin/firestore';
 import { adminDb } from '@/lib/server/firebase-admin';
 import { draftForStorage } from './draft-storage';
-import type { AgentMode, AgentSession, HistoryMessage, SessionFocus, UIEvent } from './types';
+import { emptySegment, migrateHistory } from './memory';
+import type { AgentMode, AgentSession, HistoryMessage, SegmentMessage, SessionFocus, SessionReceipt, SessionSegment, UIEvent } from './types';
 
-export const HISTORY_CAP = 40;
+/** Receipts kept in the document (the prompt shows at most 80; the session log has everything). */
+export const STORED_RECEIPTS_CAP = 300;
 export const EVENT_TTL_MS = 2 * 60 * 60 * 1000;
 const CLEANUP_INTERVAL_MS = 10 * 60 * 1000;
 
@@ -54,8 +59,41 @@ export function newSession(uid: string, sessionId: string, mode: AgentMode): Age
     updatedAt: now,
     focus: defaultFocus(sessionId),
     ledger: [],
+    receipts: [],
+    segment: emptySegment(defaultFocus(sessionId).threadId, now),
     history: [],
   };
+}
+
+interface StoredSegment extends Omit<SessionSegment, 'messages'> {
+  messagesJson?: string;
+}
+
+function parseMessages(json: unknown): SegmentMessage[] {
+  if (typeof json !== 'string' || !json) return [];
+  try {
+    const parsed: unknown = JSON.parse(json);
+    return Array.isArray(parsed) ? (parsed as SegmentMessage[]) : [];
+  } catch {
+    console.error('[agent/session] segment.messagesJson is not valid JSON; starting a fresh segment');
+    return [];
+  }
+}
+
+/** Document → memory. A v2 `history` (no segment yet) becomes the open segment of the stored focus thread. */
+export function loadSegment(stored: unknown, history: HistoryMessage[], focusThreadId: string | undefined, now: number): SessionSegment {
+  if (stored && typeof stored === 'object') {
+    const { messagesJson, ...rest } = stored as StoredSegment;
+    return { ...rest, openedAt: typeof rest.openedAt === 'number' ? rest.openedAt : now, messages: parseMessages(messagesJson) };
+  }
+  if (!history.length) return emptySegment(focusThreadId, now);
+  return { threadId: focusThreadId, openedAt: history[0].at || now, messages: migrateHistory(history) };
+}
+
+/** Memory → document. */
+export function storeSegment(segment: SessionSegment): StoredSegment {
+  const { messages, ...rest } = segment;
+  return { ...rest, messagesJson: JSON.stringify(messages) };
 }
 
 function coerceSession(uid: string, sessionId: string, data: Record<string, unknown>): AgentSession {
@@ -64,9 +102,12 @@ function coerceSession(uid: string, sessionId: string, data: Record<string, unkn
   merged.id = sessionId;
   merged.uid = uid;
   merged.ledger = Array.isArray(merged.ledger) ? merged.ledger : [];
-  merged.history = Array.isArray(merged.history) ? merged.history : [];
+  merged.receipts = Array.isArray(data.receipts) ? (data.receipts as SessionReceipt[]) : [];
   merged.focus = { ...base.focus, ...(merged.focus || {}) };
   if (!Array.isArray(merged.focus.queue)) merged.focus.queue = [];
+  const history = Array.isArray(data.history) ? (data.history as HistoryMessage[]) : [];
+  merged.segment = loadSegment(data.segment, history, merged.focus.threadId, base.createdAt);
+  merged.history = [];
   return merged;
 }
 
@@ -88,15 +129,6 @@ export async function loadOrCreateSession(uid: string, sessionId: string, mode: 
   return fresh;
 }
 
-/** Drops the oldest messages beyond the cap without orphaning tool results. */
-export function capHistory(history: HistoryMessage[], cap: number = HISTORY_CAP): HistoryMessage[] {
-  if (history.length <= cap) return history;
-  let trimmed = history.slice(history.length - cap);
-  // Never start with a tool result or an assistant turn — the model needs the user turn first.
-  while (trimmed.length && trimmed[0].role !== 'user') trimmed = trimmed.slice(1);
-  return trimmed;
-}
-
 /** Firestore rejects `undefined`; a JSON round-trip strips it. */
 export function stripUndefined<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
@@ -111,12 +143,17 @@ function forStorage<T extends Partial<AgentSession>>(value: T): T {
 /** Fields that are written through the moment they change; an end-of-turn save never touches them. */
 const WRITE_THROUGH_FIELDS: ReadonlySet<keyof AgentSession> = new Set(['pendingSend', 'lastAction']);
 
-function storable(session: AgentSession): AgentSession {
-  return forStorage({
-    ...session,
-    history: session.incognito ? [] : capHistory(session.history),
-    updatedAt: Date.now(),
-  });
+/** The document form: memory fields serialised; an incognito session keeps no conversation at all. */
+function storable(session: AgentSession): Record<string, unknown> {
+  const { history: _legacy, segment, receipts, ...rest } = forStorage(session);
+  void _legacy;
+  const now = Date.now();
+  return {
+    ...rest,
+    receipts: session.incognito ? [] : receipts.slice(-STORED_RECEIPTS_CAP),
+    segment: storeSegment(session.incognito ? emptySegment(session.focus.threadId, now) : segment),
+    updatedAt: now,
+  };
 }
 
 /** First write of a brand-new session document. */
@@ -129,13 +166,14 @@ export async function createSessionDoc(session: AgentSession): Promise<void> {
  * they are written through at the moment they change (armSend / recordAction
  * / cancelSend / commit) so an Undo or a commit that lands mid-turn can never
  * be overwritten by this turn's stale memory. Other optional fields that are
- * unset in memory (draft, incognito, …) are deleted from the document; map
- * fields (focus) are replaced whole, not deep-merged.
+ * unset in memory (draft, incognito, lastOffer, …) and the migrated v2 `history`
+ * are deleted from the document; map fields (focus, segment) are replaced
+ * whole, not deep-merged.
  */
 export async function saveSession(session: AgentSession): Promise<void> {
   const doc: Record<string, unknown> = { ...stripUndefined(storable(session)) };
   const update: Record<string, unknown> = {};
-  const keys = new Set<string>([...Object.keys(doc), 'draft', 'incognito', 'pendingContext', 'noticesShown']);
+  const keys = new Set<string>([...Object.keys(doc), 'draft', 'incognito', 'pendingContext', 'noticesShown', 'lastOffer', 'pendingBatch', 'history']);
   for (const key of keys) {
     if (WRITE_THROUGH_FIELDS.has(key as keyof AgentSession)) continue;
     update[key] = key in doc ? doc[key] : FieldValue.delete();
@@ -178,7 +216,9 @@ export async function deleteSessionFields(uid: string, sessionId: string, fields
 }
 
 // ---------------------------------------------------------------------------
-// Events subcollection
+// Events subcollection — LEGACY. Voice v3 delivers every event on the SSE
+// stream of the turn; only the v2 ElevenLabs route (lib/agent/llm-route.ts,
+// removed at integration) still writes here through FirestoreSink.
 // ---------------------------------------------------------------------------
 
 const lastSeqBySession = new Map<string, number>();
@@ -196,14 +236,6 @@ export interface StoredEvent {
   event: UIEvent;
   at: number;
   seq: number;
-}
-
-export async function appendEvent(uid: string, sessionId: string, event: UIEvent): Promise<void> {
-  const key = `${uid}/${sessionId}`;
-  const at = Date.now();
-  const stored: StoredEvent = { event: stripUndefined(event), at, seq: nextSeq(key, at) };
-  await sessionRef(uid, sessionId).collection('events').add(stored);
-  void maybeCleanupEvents(uid, sessionId, key, at);
 }
 
 export async function appendEvents(uid: string, sessionId: string, events: UIEvent[]): Promise<void> {

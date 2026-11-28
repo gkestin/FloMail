@@ -1,12 +1,12 @@
 /**
  * Event fan-out from the brain to the screen.
  *
- * - SseSink: text turns (`POST /api/agent/turn`) stream `data: <json>\n\n`.
- * - FirestoreSink: voice turns (ElevenLabs calls us, not the browser) write to
- *   users/{uid}/agentSessions/{id}/events; the client subscribes with onSnapshot.
- *   Partial `assistant_text` chunks are skipped there (ElevenLabs delivers the
- *   spoken text to the client itself); the final text is written.
- * - MultiSink: both at once.
+ * - SseSink: every turn, text and voice (`POST /api/agent/turn`), streams
+ *   `data: <json>\n\n` in emission order.
+ * - CollectSink: button actions (`POST /api/agent/action`) return their events as JSON.
+ * - FirestoreSink: LEGACY (v2 ElevenLabs transport, lib/agent/llm-route.ts —
+ *   removed at integration). Voice v3 does not relay turn events through Firestore.
+ * - MultiSink: several at once.
  */
 import 'server-only';
 import { appendEvents } from './session';

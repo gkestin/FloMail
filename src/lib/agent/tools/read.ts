@@ -1,10 +1,11 @@
 /**
- * Reading tools: get_email_content (verbatim, quotes + signatures stripped),
- * show_summary (summary card with sources) and get_session_ledger.
+ * Reading tools for the model's own reasoning: get_email_content (verbatim,
+ * quotes + signatures stripped), show_summary (summary card with sources) and
+ * get_session_ledger. Reading OUT LOUD is tools/read-aloud.ts.
  */
-import { stripQuotedAndSignature } from '@/lib/voice-agent';
 import type { EmailMessage, EmailThread } from '@/types';
 import { messageBodyText } from '../prompt';
+import { stripQuotedAndSignature } from '../text';
 import type { AgentContext, AgentTool, ToolResult } from '../types';
 import { fail, isToolResult, ok, requireFocusThread, stringArg, stringArrayArg } from './helpers';
 
@@ -37,8 +38,7 @@ async function getEmailContent(ctx: AgentContext, args: Record<string, unknown>)
     const date = new Date(m.date).toDateString();
     return `From ${from}, ${date}:\n${readableMessage(m)}`;
   });
-  const long = parts.join('\n\n').length > 1200 ? ' (This is long: in voice, offer a summary or read in paragraphs.)' : '';
-  return ok(`${parts.join('\n\n---\n\n')}${long}`);
+  return ok(parts.join('\n\n---\n\n'));
 }
 
 async function showSummary(ctx: AgentContext, args: Record<string, unknown>): Promise<ToolResult> {
@@ -63,7 +63,7 @@ function getSessionLedger(ctx: AgentContext): ToolResult {
 export const getEmailContentTool: AgentTool = {
   name: 'get_email_content',
   description:
-    'Get the verbatim text of a message in the open thread with quoted replies and signatures removed and attachments listed as "[attachment: name]". Default: the latest message. In voice mode read the result word for word.',
+    'Get the full text of a message in the open thread for your own reasoning (summaries, answering questions about it), with quoted replies and signatures removed and attachments listed as "[attachment: name]". Default: the latest message. To read an email out loud in voice mode use read_email_aloud instead.',
   input_schema: {
     type: 'object',
     properties: {

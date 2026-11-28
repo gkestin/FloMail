@@ -103,7 +103,7 @@ const startTriage: AgentTool<TriageArgs> = {
       ctx.log({ kind: 'navigate', label: `Started triage (${queue.length} in queue), opened "${first.subject}" from ${spokenSender(first.from)}`, threadId: first.threadId });
       const intro = `${queue.length} in the queue. First up: ${spokenSender(first.from)} about ${first.subject} — ${first.reason}`;
       return {
-        content: `Triage queue set (${queue.length} threads, priority order). Now showing thread ${first.threadId}: from ${first.from}, subject "${first.subject}", reason: ${first.reason}. Spoken intro: "${intro}". Use get_email_content / read tools for the body; "next" moves through the queue.`,
+        content: `Triage queue set (${queue.length} threads, priority order). Now showing thread ${first.threadId}: from ${first.from}, subject "${first.subject}", reason: ${first.reason}. Suggested intro: "${intro}". Its content follows this result; "next" moves through the queue.`,
       };
     } catch (e) {
       return fail(ctx, `Couldn't start triage: ${errMessage(e)}`);
@@ -198,6 +198,8 @@ const batchAction: AgentTool<BatchArgs> = {
       });
       // The concrete verb (archive / star / snooze / unsubscribe) so the preview card can say "Archive 14 threads?".
       ctx.emit({ type: 'batch_preview', batchId: preview.batchId, action: args.action, items: preview.items });
+      // While a preview is open "yes" / "archive" must reach the model, never the reflex layer.
+      ctx.patchSession({ pendingBatch: preview.items.length ? { id: preview.batchId, at: ctx.now.getTime() } : undefined });
       const selected = preview.items.filter((i) => i.selected);
       if (selected.length === 0) {
         const why = preview.skipped.length ? ` (${preview.skipped.length} found but none has a one-click unsubscribe)` : '';
@@ -251,6 +253,7 @@ const confirmBatch: AgentTool<ConfirmArgs> = {
       const result = await executeBatch({ uid: ctx.uid, accessToken: ctx.accessToken, batchId, selectedThreadIds: args.thread_ids });
       const at = ctx.now.getTime();
       const undoUntil = result.undoData ? at + ACTION_UNDO_WINDOW_MS : undefined;
+      ctx.patchSession({ pendingBatch: undefined });
       ctx.emit({ type: 'batch_done', batchId, count: result.count, undoUntil });
       ctx.emit({ type: 'action', action: result.action === 'unsubscribe' ? 'unsubscribe' : 'batch', threadIds: result.threadIds, label: result.label, undoUntil });
       if (result.undoData) {
@@ -288,6 +291,7 @@ const cancelBatchTool: AgentTool<{ batch_id?: string }> = {
     try {
       const batchId = args.batch_id || (await getLatestPendingBatch(ctx.uid))?.id;
       if (batchId) await cancelBatch(ctx.uid, batchId);
+      ctx.patchSession({ pendingBatch: undefined });
       ctx.emit({ type: 'batch_cancelled', batchId });
       ctx.emit({ type: 'notice', text: 'Batch cancelled — nothing was changed.' });
       return { content: 'Cancelled. Nothing was changed.' };

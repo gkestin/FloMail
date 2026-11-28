@@ -8,6 +8,8 @@ import { archiveEmailTool, moveToInboxTool, starEmailTool, undoLastActionTool, u
 import { discardDraftTool, getDraftContentTool, prepareDraftTool, updateDraftTool } from './draft';
 import { goToInboxTool, goToNextEmailTool, goToPreviousEmailTool, openThreadTool } from './navigate';
 import { getEmailContentTool, getSessionLedgerTool, showSummaryTool } from './read';
+import { readDraftAloudTool, readEmailAloudTool } from './read-aloud';
+import { recallSessionTool } from './recall';
 import { browseUrlTool, searchEmailsTool, webSearchTool } from './search';
 import { sendEmailTool, undoSendTool } from './send';
 import { snoozeEmailTool, unsnoozeEmailTool } from './snooze';
@@ -30,6 +32,8 @@ const BRAIN_TOOLS: AgentTool[] = [
   goToPreviousEmailTool,
   goToInboxTool,
   openThreadTool,
+  readEmailAloudTool,
+  readDraftAloudTool,
   getEmailContentTool,
   getDraftContentTool,
   showSummaryTool,
@@ -37,6 +41,7 @@ const BRAIN_TOOLS: AgentTool[] = [
   webSearchTool,
   browseUrlTool,
   getSessionLedgerTool,
+  recallSessionTool,
 ];
 
 /** Inbox-level intelligence (brief, triage, waiting-on, batch, contacts, style). */

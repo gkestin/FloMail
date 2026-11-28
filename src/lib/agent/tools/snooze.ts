@@ -15,8 +15,8 @@ import { deleteSnoozeRecord, getSnoozeRecord, snoozeThreadForUser, unsnoozeThrea
 import { SNOOZE_OPTION_IDS, formatSnoozeTime, isSnoozeOptionId, resolveAgentSnoozeDate } from '@/lib/snooze-options';
 import type { EmailThread } from '@/types';
 import type { AgentContext, AgentTool, LastAction, ToolResult } from '../types';
-import { describeThread, errorText, fail, isToolResult, ok, requireFocusThread, stringArg } from './helpers';
-import { advanceAfterRemoval } from './focus';
+import { MORE_PROPERTY, boolArg, describeThread, errorText, fail, isToolResult, ok, requireFocusThread, stringArg } from './helpers';
+import { NO_ADVANCE, advanceAfterRemoval, continueInVoice } from './focus';
 import { recordAction } from './record';
 
 function safeTz(tz?: string): string | undefined {
@@ -87,20 +87,35 @@ async function snoozeEmail(ctx: AgentContext, args: Record<string, unknown>): Pr
   const tz = safeTz(ctx.tz);
   const until = resolveAgentSnoozeDate(option, customDate, ctx.now, tz);
   if (until.getTime() <= ctx.now.getTime() + 60_000) return fail('That time is in the past. Pick a future time.');
+  const when = formatSnoozeTime(until, ctx.now, tz);
+  if (await isSnoozedUntil(ctx, thread, until)) {
+    const text = `Already snoozed until ${when}.`;
+    return ctx.mode === 'voice' ? { content: `${text} Nothing was changed.`, spoken: text } : { content: `${text} Nothing was changed.` };
+  }
   try {
     await applySnooze(ctx, thread, until);
   } catch (e) {
     return fail(`Could not snooze: ${errorText(e)}. The email is still in your inbox.`);
   }
-  const when = formatSnoozeTime(until, ctx.now, tz);
+  thread.labels = (thread.labels || []).filter((l) => l !== 'INBOX');
   await recordAction(ctx, {
     kind: 'snooze',
     threadIds: [thread.id],
     label: `Snoozed ${describeThread(thread)} until ${when}`,
     undoData: { snoozeUntil: until.getTime() },
   });
-  const { hint, moved } = ctx.session.focus.folder === 'inbox' ? await advanceAfterRemoval(ctx, [thread.id]) : { hint: '', moved: false };
-  return ok(`Snoozed until ${when}. It will return to the inbox then. Undoable for five seconds.${hint}`, moved && ctx.mode === 'text');
+  const advance = ctx.session.focus.folder === 'inbox' ? await advanceAfterRemoval(ctx, [thread.id]) : NO_ADVANCE;
+  const content = `Snoozed until ${when}. It will return to the inbox then. Undoable for five seconds.${advance.hint}`;
+  if (ctx.mode !== 'voice') return ok(content, advance.moved);
+  const voice = await continueInVoice(ctx, `Snoozed until ${when} — ${describeThread(thread)}.`, advance, boolArg(args, 'more'));
+  return { content, ...voice };
+}
+
+/** Idempotency: the thread is out of the inbox and its snooze record already points at (about) this time. */
+async function isSnoozedUntil(ctx: AgentContext, thread: EmailThread, until: Date): Promise<boolean> {
+  if ((thread.labels || []).includes('INBOX')) return false;
+  const record = await getSnoozeRecord(ctx.uid, thread.id).catch(() => null);
+  return !!record && Math.abs(record.snoozeUntil.toMillis() - until.getTime()) < 60_000;
 }
 
 async function unsnoozeEmail(ctx: AgentContext): Promise<ToolResult> {
@@ -108,7 +123,11 @@ async function unsnoozeEmail(ctx: AgentContext): Promise<ToolResult> {
   if (isToolResult(thread)) return thread;
   const record = await getSnoozeRecord(ctx.uid, thread.id);
   const isSnoozed = !!record || (thread.labels || []).some((l) => /snoozed/i.test(l) && !/unsnoozed/i.test(l));
-  if (!isSnoozed) return fail('This email is not snoozed.');
+  if (!isSnoozed) {
+    // Not an error: it is already where the user wants it.
+    const text = 'Not snoozed — it is already back.';
+    return ctx.mode === 'voice' ? { content: `${text} Nothing was changed.`, spoken: text } : { content: `${text} Nothing was changed.` };
+  }
   try {
     await applyUnsnooze(ctx, thread.id);
   } catch (e) {
@@ -126,7 +145,7 @@ async function unsnoozeEmail(ctx: AgentContext): Promise<ToolResult> {
 export const snoozeEmailTool: AgentTool = {
   name: 'snooze_email',
   description:
-    'Snooze the open email: it leaves the inbox and returns at the chosen time. Executes immediately (undoable for five seconds) — no confirmation step. ' +
+    'Snooze the open email: it leaves the inbox and returns at the chosen time. Executes immediately (undoable for five seconds) — no confirmation step. Safe to repeat. ' +
     'Presets (user local time): later_today = 6 PM today if before 3 PM, else ~4 hours from now; tomorrow = tomorrow 8 AM; this_weekend = Saturday 8 AM; next_week = Monday 8 AM; in_30_minutes; in_1_hour; in_3_hours. ' +
     'For any other specific time ("tomorrow at noon", "Friday 3pm") use custom with custom_date computed from the current date/time.',
   input_schema: {
@@ -134,6 +153,7 @@ export const snoozeEmailTool: AgentTool = {
     properties: {
       snooze_until: { type: 'string', enum: [...SNOOZE_OPTION_IDS], description: 'Preset, or "custom" with custom_date.' },
       custom_date: { type: 'string', description: 'ISO 8601 datetime with timezone offset, e.g. "2026-11-10T12:00:00-05:00". Required when snooze_until is "custom".' },
+      ...MORE_PROPERTY,
     },
     required: ['snooze_until'],
   },

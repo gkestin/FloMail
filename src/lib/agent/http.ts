@@ -4,6 +4,7 @@
 import 'server-only';
 import type { EmailDraft } from '@/types';
 import { HttpError } from '@/lib/server/auth';
+import type { ClientTurnMetrics, SttProviderId, TtsProviderId, VoiceTurnEvent, VoiceTurnExtras } from '@/lib/voice/contract';
 import { isValidSessionId } from './session';
 import type { AgentMode, MailFolderId, SessionFocus } from './types';
 
@@ -39,6 +40,56 @@ export const DIDNT_CATCH_THAT = "Sorry, I didn't catch that — say it again?";
 export function requireText(value: unknown): string {
   if (typeof value !== 'string' || !value.trim()) throw new HttpError(400, 'text is required');
   return value.trim().slice(0, MAX_TEXT_CHARS);
+}
+
+/** `event` of a voice turn that carries no words. */
+export function parseTurnEvent(value: unknown): VoiceTurnEvent | undefined {
+  return value === 'open' || value === 'focus_changed' ? value : undefined;
+}
+
+const STT_IDS: readonly SttProviderId[] = ['deepgram-flux', 'elevenlabs-scribe', 'webspeech'];
+const TTS_IDS: readonly TtsProviderId[] = ['deepgram-aura', 'elevenlabs', 'webspeech'];
+const MAX_METRIC_MS = 10 * 60_000;
+const MAX_SPOKEN_CHARS = 8000;
+
+function metricMs(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= MAX_METRIC_MS ? Math.round(value) : undefined;
+}
+
+function shortId(value: unknown): string | undefined {
+  return typeof value === 'string' && /^[A-Za-z0-9_.:-]{1,64}$/.test(value) ? value : undefined;
+}
+
+/** The client's timings of its previous voice turn; anything malformed is dropped (it is diagnostics, never trusted). */
+export function parseClientMetrics(value: unknown): ClientTurnMetrics | undefined {
+  const m = asRecord(value);
+  const turnId = shortId(m.turnId);
+  const stt = STT_IDS.find((id) => id === m.sttProvider);
+  const tts = TTS_IDS.find((id) => id === m.ttsProvider);
+  if (!turnId || !stt || !tts) return undefined;
+  const out: ClientTurnMetrics = { turnId, sttProvider: stt, ttsProvider: tts };
+  for (const key of ['utteranceMs', 'endpointMs', 'requestMs', 'firstEventMs', 'firstTextMs', 'firstAudioMs'] as const) {
+    const ms = metricMs(m[key]);
+    if (ms !== undefined) out[key] = ms;
+  }
+  if (typeof m.interrupted === 'boolean') out.interrupted = m.interrupted;
+  if (typeof m.reflex === 'boolean') out.reflex = m.reflex;
+  return out;
+}
+
+/** `voice` of POST /api/agent/turn (docs/VOICE-V3.md §5). */
+export function parseVoiceExtras(value: unknown): VoiceTurnExtras | undefined {
+  if (value === undefined || value === null) return undefined;
+  const v = asRecord(value);
+  const extras: VoiceTurnExtras = {};
+  const interrupted = asRecord(v.interrupted);
+  if (typeof interrupted.spokenText === 'string') extras.interrupted = { spokenText: interrupted.spokenText.slice(0, MAX_SPOKEN_CHARS) };
+  const client = parseClientMetrics(v.client);
+  if (client) extras.client = client;
+  if (typeof v.reflex === 'boolean') extras.reflex = v.reflex;
+  const turnId = shortId(v.turnId);
+  if (turnId) extras.turnId = turnId;
+  return extras;
 }
 
 export function parseTz(value: unknown): string | undefined {

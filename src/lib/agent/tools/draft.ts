@@ -2,9 +2,15 @@
  * Draft tools: prepare_draft, update_draft, discard_draft, get_draft_content.
  * The session owns the draft; the Gmail draft is created/updated so nothing is
  * lost, and the screen renders from `draft` events.
+ *
+ * An unsent Gmail draft that already sits in the focus thread is ADOPTED when
+ * the session has none (docs/VOICE-V3.md §6.5): update_draft, send_email,
+ * get_draft_content and read_draft_aloud all work on it, the card appears and
+ * a notice says "Restored your unsent draft".
  */
 import type { DraftAttachment, EmailDraft } from '@/types';
-import { createGmailDraft, deleteGmailDraft, getAttachment, getDraftAttachmentRefs, updateGmailDraft } from '@/lib/gmail';
+import { createGmailDraft, deleteGmailDraft, getAttachment, getDraftAttachmentRefs, getDraftForThread, updateGmailDraft, type FullGmailDraft } from '@/lib/gmail';
+import { isDraftMessage } from '../prompt';
 import { applyDraftPatch, buildDraft, type DraftArgs, type DraftPatch } from '../draft-builder';
 import { attachRefsFromGmailDraft, draftForStorage, needsAttachmentFetch } from '../draft-storage';
 import type { AgentContext, AgentTool, ToolResult } from '../types';
@@ -54,6 +60,55 @@ function setDraft(ctx: AgentContext, draft: EmailDraft): void {
   ctx.emit({ type: 'draft', draft });
 }
 
+/** Pure: a Gmail draft as the session's draft. Attachments point at the parts inside the saved draft. */
+export function draftFromGmail(found: FullGmailDraft, refs: Array<{ messageId: string; attachmentId: string; filename: string; mimeType: string; size: number }>): EmailDraft {
+  return {
+    threadId: found.threadId,
+    to: found.to,
+    cc: found.cc?.length ? found.cc : undefined,
+    bcc: found.bcc?.length ? found.bcc : undefined,
+    subject: found.subject,
+    body: found.body,
+    type: found.type,
+    inReplyTo: found.inReplyTo,
+    references: found.references,
+    attachments: refs.length ? refs.map((r) => ({ ...r })) : undefined,
+    gmailDraftId: found.id,
+  };
+}
+
+export interface CurrentDraft {
+  draft: EmailDraft;
+  /** True when it was just picked up from Gmail (it is exactly what Gmail holds: no re-sync needed before sending). */
+  adopted: boolean;
+}
+
+/**
+ * The session's draft, or — when there is none — the unsent Gmail draft of the
+ * focus thread, adopted on the spot. Gmail is only asked when the thread shows
+ * a [DRAFT] message, so the common "no draft anywhere" case costs nothing.
+ */
+export async function currentDraft(ctx: AgentContext): Promise<CurrentDraft | null> {
+  if (ctx.session.draft) return { draft: ctx.session.draft, adopted: false };
+  const threadId = ctx.session.focus.threadId;
+  if (!threadId) return null;
+  const thread = await ctx.getFocusThread();
+  if (!thread?.messages.some(isDraftMessage)) return null;
+  try {
+    const found = await getDraftForThread(ctx.accessToken, threadId);
+    if (!found) return null;
+    const refs = await getDraftAttachmentRefs(ctx.accessToken, found.id).catch(() => []);
+    const draft = draftFromGmail(found, refs);
+    setDraft(ctx, draft);
+    ctx.emit({ type: 'notice', text: 'Restored your unsent draft' });
+    ctx.log({ kind: 'draft', label: `Picked up the unsent Gmail draft to ${draft.to.join(', ') || '(no recipient yet)'}`, threadId });
+    return { draft, adopted: true };
+  } catch (e) {
+    console.warn('[draft] could not adopt the Gmail draft', errorText(e));
+    return null;
+  }
+}
+
 export function clearDraft(ctx: AgentContext, reason: 'discarded' | 'sent' | 'replaced' | 'deleted'): void {
   ctx.session.draft = undefined;
   ctx.patchSession({ draft: undefined });
@@ -99,7 +154,7 @@ async function prepareDraft(ctx: AgentContext, args: Record<string, unknown>): P
 }
 
 async function updateDraft(ctx: AgentContext, args: Record<string, unknown>): Promise<ToolResult> {
-  const current = ctx.session.draft;
+  const current = (await currentDraft(ctx))?.draft;
   if (!current) return fail('There is no draft to update. Call prepare_draft first.');
   const patch: DraftPatch = {
     to: stringArg(args, 'to'),
@@ -137,8 +192,8 @@ async function discardDraft(ctx: AgentContext): Promise<ToolResult> {
   return ok('Draft discarded. Nothing was sent.');
 }
 
-function getDraftContent(ctx: AgentContext): ToolResult {
-  const d = ctx.session.draft;
+async function getDraftContent(ctx: AgentContext): Promise<ToolResult> {
+  const d = (await currentDraft(ctx))?.draft;
   if (!d) return fail('There is no draft right now.');
   const cc = d.cc?.length ? `\nCC: ${d.cc.join(', ')}` : '';
   return ok(`To: ${d.to.join(', ')}${cc}\nSubject: ${d.subject}\n\n${d.body}`);
@@ -173,7 +228,7 @@ export const prepareDraftTool: AgentTool = {
 
 export const updateDraftTool: AgentTool = {
   name: 'update_draft',
-  description: 'Edit the current draft in place. Pass only the fields that change (e.g. body for "make it shorter", to/cc for recipients). Use prepare_draft for a full rewrite.',
+  description: 'Edit the current draft in place (an unsent Gmail draft in the open thread counts). Pass only the fields that change (e.g. body for "make it shorter", to/cc for recipients). Use prepare_draft for a full rewrite.',
   input_schema: { type: 'object', properties: { ...DRAFT_FIELDS }, required: [] },
   statusLabel: 'Updating draft…',
   execute: updateDraft,
@@ -189,7 +244,7 @@ export const discardDraftTool: AgentTool = {
 
 export const getDraftContentTool: AgentTool = {
   name: 'get_draft_content',
-  description: 'Return the exact text of the current draft (as edited on screen). In voice mode ALWAYS call this after prepare_draft/update_draft and read it back verbatim.',
+  description: 'Return the exact text of the current draft (as edited on screen) for your own reasoning. To read a draft out loud in voice mode use read_draft_aloud instead.',
   input_schema: { type: 'object', properties: {}, required: [] },
   statusLabel: 'Reading draft…',
   execute: async (ctx) => getDraftContent(ctx),

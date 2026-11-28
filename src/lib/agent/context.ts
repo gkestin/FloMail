@@ -1,9 +1,10 @@
 /**
  * Loads the per-user context the prompt needs: drafting preferences
- * (users/{uid}/settings/preferences), the learned style profile
- * (lib/intelligence/style-profile) and contact notes for the focus thread's
- * participants (lib/intelligence/contacts). Every loader is isolated: a
- * failure logs a warning and the prompt simply omits that section.
+ * (users/{uid}/settings/preferences) and the learned style profile
+ * (lib/intelligence/style-profile) for the stable system prompt, and contact
+ * notes for a thread's participants (lib/intelligence/contacts) for its
+ * THREAD OPENED block. Every loader is isolated: a failure logs a warning and
+ * the prompt simply omits that section.
  */
 import 'server-only';
 import type { AIDraftingPreferences, EmailThread } from '@/types';
@@ -11,11 +12,10 @@ import { adminDb } from '@/lib/server/firebase-admin';
 import { contactNotesToPrompt, touchContactFromThread } from '@/lib/intelligence/contacts';
 import { getStylePromptText } from '@/lib/intelligence/style-profile';
 
-export interface UserContext {
+/** What the stable system prompt needs: the same for every turn of this user. */
+export interface StableUserContext {
   draftingPreferences?: AIDraftingPreferences;
   styleProfileText?: string;
-  /** "Known contacts:\n- …" block from contactNotesToPrompt, or undefined when nothing is known. */
-  contactNotesText?: string;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -62,17 +62,18 @@ async function safe<T>(label: string, p: Promise<T>): Promise<T | undefined> {
   }
 }
 
-export async function loadUserContext(uid: string, userEmail: string, thread: EmailThread | null | Promise<EmailThread | null>): Promise<UserContext> {
-  // Preferences and style profile do not depend on the thread: fetch them while Gmail answers.
-  const prefsP = safe('preferences', loadPreferences(uid));
-  const styleP = safe('styleProfile', loadStyleProfile(uid));
-  const resolved = await thread;
-  const [draftingPreferences, styleProfileText, contactNotesText] = await Promise.all([
-    prefsP,
-    styleP,
-    safe('contacts', loadContactNotes(uid, participantEmails(resolved, userEmail))),
+/** Drafting preferences and style profile (both go in the cached system prompt). */
+export async function loadStableUserContext(uid: string): Promise<StableUserContext> {
+  const [draftingPreferences, styleProfileText] = await Promise.all([
+    safe('preferences', loadPreferences(uid)),
+    safe('styleProfile', loadStyleProfile(uid)),
   ]);
-  return { draftingPreferences, styleProfileText, contactNotesText };
+  return { draftingPreferences, styleProfileText };
+}
+
+/** "Known contacts:" block for a thread's participants — part of its THREAD OPENED block, loaded once per thread. */
+export async function loadThreadContactNotes(uid: string, thread: EmailThread | null, userEmail: string): Promise<string | undefined> {
+  return safe('contacts', loadContactNotes(uid, participantEmails(thread, userEmail)));
 }
 
 /**

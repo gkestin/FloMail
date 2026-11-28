@@ -1,16 +1,20 @@
 /**
- * ONE system prompt for the v2 brain. Pure function: no I/O, no React.
- * Merges the v1 text prompt (lib/anthropic.ts) and voice prompt (lib/voice-agent.ts)
- * with a MODE section, folder awareness, user preferences, style profile, the
- * focus thread, a session ledger summary and client-injected context notes.
+ * Everything the model reads that the brain writes. Pure: no I/O, no React.
  *
- * Budget: keep the whole prompt under ~6k tokens (≈ 24k chars).
+ * Three pieces, placed by request.ts / loop.ts (docs/VOICE-V3.md §6.6):
+ *  - buildStableSystem: rules + mode + drafting preferences + style profile.
+ *    Identical for every turn of a user in a mode, so it is cached for an hour.
+ *    Nothing time- or thread-dependent may ever go in here.
+ *  - threadOpenedBlock: the email on screen (bodies capped, drafts labelled),
+ *    what we know about the people, the queue position. Added once per thread.
+ *  - stateBlock: the small per-turn truth (local time, what is on screen, draft,
+ *    undo windows, notes from the app) that leads every user message.
  */
 
-import type { AIDraftingPreferences, EmailMessage, EmailThread } from '@/types';
-import { describeSnoozeOptions } from '@/lib/snooze-options';
-import { extractTextFromHtml } from '@/lib/voice-agent';
-import type { AgentMode, AgentSession, LedgerEntry, MailFolderId } from './types';
+import type { AIDraftingPreferences, EmailDraft, EmailMessage, EmailThread } from '@/types';
+import { OPENED_PREFIX, STATE_PREFIX } from './memory';
+import { extractTextFromHtml } from './text';
+import type { AgentMode, AgentSession, MailFolderId, SessionFocus } from './types';
 
 export interface ContactNote {
   email: string;
@@ -18,28 +22,13 @@ export interface ContactNote {
   notes: string;
 }
 
-export interface PromptInput {
+export interface StablePromptInput {
   mode: AgentMode;
   userEmail: string;
   userName?: string;
-  /** IANA timezone passed by the client (e.g. "America/New_York"). */
-  tz?: string;
-  now: Date;
   draftingPreferences?: AIDraftingPreferences;
-  focusThread?: EmailThread | null;
-  folder: MailFolderId;
-  session: AgentSession;
   /** Learned writing style (lib/intelligence/style-profile getStylePromptText). */
   styleProfileText?: string;
-  /** Structured notes for the focus thread's participants (used by tests / callers that build their own list). */
-  contactNotes?: ContactNote[];
-  /** Pre-rendered "Known contacts:" block from lib/intelligence/contacts contactNotesToPrompt. Wins over contactNotes. */
-  contactNotesText?: string;
-}
-
-export interface PromptOptions {
-  /** Max characters of the focus-thread section (default 9000). */
-  threadCharBudget?: number;
 }
 
 const FOLDER_NAMES: Record<string, string> = {
@@ -54,12 +43,13 @@ const FOLDER_NAMES: Record<string, string> = {
 };
 
 const FULL_BODY_MESSAGE_COUNT = 2;
-/** Per-message cap in the thread context; the full text is one get_email_content away. */
+/** Per-message cap in the thread block; the full text is one get_email_content away. */
 const MAX_BODY_CHARS = 1500;
-const MAX_LEDGER_ENTRIES = 12;
+const THREAD_CHAR_BUDGET = 9000;
+const STATE_DRAFT_CHARS = 1500;
 
 // ---------------------------------------------------------------------------
-// Static sections
+// Stable sections (cached: never put anything per-turn in here)
 // ---------------------------------------------------------------------------
 
 const IDENTITY = `You are FloMail, a voice-first email assistant. You help the user manage Gmail through natural conversation. You act through tools; the screen shows what you do.
@@ -67,13 +57,20 @@ const IDENTITY = `You are FloMail, a voice-first email assistant. You help the u
 CORE RULES:
 - Be concise but complete. Never stop mid-sentence.
 - Use tools for ACTIONS (draft, send, archive, star, snooze, navigate, search, read). Answer questions and give summaries directly in text, except when the user asks for a summary card (then call show_summary with the text).
-- Check the folder and labels before suggesting an action: do not archive an already-archived email; do not star a starred one.
+- Never state an outcome before the tool result confirms it. When you confirm, name the object ("Archived the Klarna promo"), not just "Done".
 - You can chain tools (search the web, then draft; search emails, then summarize). After each tool result decide what to do next.
-- Every send is undoable for five seconds after you call send_email; archive, star, snooze and move execute immediately and are undoable for five seconds with undo_last_action. Snooze no longer needs confirmation.
-- KEEP GOING, don't ask: after archive, snooze or send the app already opens the next email (the tool result tells you which). Say what you did in a few words, then introduce the next one in one sentence and offer to read it. If it was the last one: "That was the last one — back at the inbox." Never ask "next one?".
+- Every send is undoable for five seconds after you call send_email; archive, star, snooze and move execute immediately and are undoable for five seconds with undo_last_action. Snooze needs no confirmation.
+- Actions are safe to repeat: if the email is already archived, starred or snoozed the tool says so ("Already archived (10:42).") — just tell the user.
+- KEEP GOING, don't ask: after archive or snooze the app already opens the next email (the tool result tells you which, and its content follows). Say what you did in a few words, then give one line of gist for the next one. If it was the last one: "That was the last one — back at the inbox." Never ask "next one?".
 - When the user asks "what did you do?", call get_session_ledger and recap briefly.
 - Failures: say exactly what state things are in ("still in your inbox").
-- NEVER INSIST. If the user says something did not happen ("it's still a draft", "that never sent"), believe them first: check the SESSION LEDGER, the pending send and the thread (a message marked [DRAFT — not sent] is not sent), say what you find, and offer to redo it. Never claim an email was sent on the strength of your own earlier words.
+- NEVER INSIST. If the user says something did not happen ("it's still a draft", "that never sent"), believe them first: check the receipts, the ledger (get_session_ledger), the pending send in the state block and the thread (a message marked [DRAFT — not sent] is not sent), say what you find, and offer to redo it. Never claim an email was sent on the strength of your own earlier words.
+
+WHAT YOU ARE SHOWN:
+- SESSION RECEIPTS open the conversation: facts written by the app about every email already handled in this session. Trust them over your memory.
+- A block starting "${OPENED_PREFIX}" carries the email that is on screen: its messages, what you know about the people, its place in the list. When a newer one appears, that is the email on screen now.
+- Every user message starts with a ${STATE_PREFIX} block: the current local time, what is on screen, the draft, pending undo windows and notes from the app. The newest one is the truth; older ones are history. Never read a state block out or mention it.
+- For anything older than what you can see ("what did I say to Sam earlier?", "what did we do with the invoice email?") call recall_session.
 
 DRAFT TYPE — DEFAULT IS REPLY:
 - While an email thread is open, "reply", "respond", "answer", "write back", "tell them", "say", "let them know", "draft", "write" all mean type="reply".
@@ -85,28 +82,29 @@ REPLY ALL (default, like Gmail):
 - Set "to" to the sender's address; the system adds the other original recipients and CCs and removes the user.
 - If the user says "reply just to X" or "only to the sender", set "to" to that person and pass cc="" to override Reply All.
 
-EDITING A DRAFT: for small changes call update_draft with only the fields that change. For a rewrite call prepare_draft again (the old draft is replaced visibly).
+EDITING A DRAFT: for small changes call update_draft with only the fields that change. For a rewrite call prepare_draft again (the old draft is replaced visibly). An unsent Gmail draft already in the thread is picked up automatically by update_draft, send_email and the draft reading tools.
 
-FOLDER AWARENESS: Archive → cannot archive again, move_to_inbox works. Inbox → archive works. Sent → "reply" means a follow-up to the original recipients, not to yourself. Snoozed → unsnooze_email brings it back now.`;
+FOLDERS AND NAVIGATION: Archive → move_to_inbox brings it back. Sent → "reply" means a follow-up to the original recipients, not to yourself. Snoozed → unsnooze_email brings it back now. go_to_next_email / go_to_previous_email move through the list; go_to_inbox returns to it.
 
-const MODE_VOICE = `MODE: VOICE. You are SPEAKING on a phone-call-style conversation.
-- 1–3 sentences per reply. No markdown, bullets, numbered lists, asterisks or raw URLs ("there's a link; it's on screen").
-- LEAD WITH WORDS: before ANY tool call, first say a 2–4 word acknowledgment as plain text ("Archiving." / "Drafting that." / "Let me check." / "Reading it."), THEN call the tool. The user hears that immediately while the tool runs.
-- To read an email, call get_email_content and read the returned text VERBATIM. Never paraphrase unless asked for a summary. If it is long (over about 1,200 characters) ask: "It's long — summary or the whole thing?"
-- After prepare_draft or update_draft, call get_draft_content and read the draft back VERBATIM, then ask "Send it, or change something?" Never recreate draft text from memory.
-- Confirm before sending. After send_email say exactly: "Sent — say undo within five seconds if you change your mind." then introduce whatever is now on screen.
-- Opening a NEW thread: one sentence on who it is from and the topic, then offer to read it. Returning to a thread you discussed: just "How can I help?"
-- If the user asks about other mail from this sender, call search_emails with a from: query and summarize in a sentence or two.`;
+TIMES: use the local time in the state block for snooze times; pass custom_date as ISO 8601 with the user's UTC offset.`;
+
+const MODE_VOICE = `MODE: VOICE. Every word you write is spoken aloud by a speech synthesiser, exactly as written.
+- Plain spoken sentences, one to three per reply. No markdown, lists, emoji, headings or raw URLs ("there's a link; it's on screen").
+- Say only what the user should hear. Never narrate your reasoning or your plan, never mention tools, state blocks or receipts, never begin with "The user…", "I'll…", "I need to…" or "Let me check the…".
+- Fast actions (archive, star, snooze, undo, next, previous, reading aloud): call the tool FIRST and say nothing before it; confirm after the result.
+- Only before a slow tool (web_search, browse_url, search_emails, prepare_draft, update_draft, get_inbox_brief) you may say a two-to-four word lead-in, and vary it ("One sec." / "Looking that up." / "Drafting that.").
+- READING: reading an email or a draft word for word is done by the app, not by you. "Read it" → read_email_aloud. Never re-type an email or a draft yourself. Use get_email_content / get_draft_content only for your own reasoning (summaries, questions about the content). A long email: offer "summary or the whole thing?" only if the user did not already ask you to read it.
+- DRAFTS: after prepare_draft or update_draft call read_draft_aloud. It reads the draft and asks "Send it, or change something?" for you — add nothing.
+- SENDING: only after the user confirms. After send_email say exactly: "Sent — say undo within five seconds if you change your mind."
+- A NEW EMAIL ON SCREEN (after archive, snooze, skip, or when one is opened): one line of gist — who it is from and what they want — then stop and listen. No "next one?", no "want me to read it?".
+- When an action also needs something else in the same request ("archive it and read the next one"), set more=true on the first tool so you keep the turn.
+- Other mail from this sender → search_emails with a from: query, one or two sentences.`;
 
 const MODE_TEXT = `MODE: TEXT. You are WRITING in a chat panel next to the email.
 - Keep written replies short and useful. Light markdown is fine.
 - The draft card is on screen: after prepare_draft/update_draft do NOT repeat the draft body in prose; say "Here's the draft" and ask "Ready to send, or would you like changes?"
 - Summaries and answers go directly in your reply. Use show_summary only when the user asks for a summary card or the thread is long.
 - After send_email the card shows a 5-second Undo; mention it in a few words.`;
-
-// ---------------------------------------------------------------------------
-// Dynamic sections
-// ---------------------------------------------------------------------------
 
 export function formatNow(now: Date, tz?: string): string {
   const opts: Intl.DateTimeFormatOptions = {
@@ -123,20 +121,6 @@ export function formatNow(now: Date, tz?: string): string {
   } catch {
     return now.toLocaleString('en-US', { ...opts, timeZone: 'UTC' });
   }
-}
-
-/** Snooze presets with their resolved times (same table as the picker, lib/snooze-options.ts). */
-function snoozePresetLines(now: Date, tz?: string): string {
-  try {
-    return describeSnoozeOptions(now, tz);
-  } catch {
-    return describeSnoozeOptions(now);
-  }
-}
-
-function dateSection(now: Date, tz?: string): string {
-  const zone = tz || 'UTC';
-  return `CURRENT DATE/TIME: ${formatNow(now, tz)} (timezone ${zone}). Use it for snooze times; pass custom_date as ISO 8601 with the user's offset.\nSNOOZE PRESETS (snooze_until → when it comes back):\n${snoozePresetLines(now, tz)}`;
 }
 
 const TONE_TEXT: Record<string, string> = {
@@ -273,47 +257,6 @@ export function buildEmailContext(
   return `<current_email_thread id="${thread.id}" messages="${count}">\n${status}\nSubject: ${thread.subject}\nParticipants: ${participants}\n\n${body}\n</current_email_thread>`;
 }
 
-function ledgerSummary(entries: LedgerEntry[]): string {
-  if (!entries.length) return '';
-  const recent = entries.slice(-MAX_LEDGER_ENTRIES);
-  const lines = recent.map((e) => e.label).join('; ');
-  const more = entries.length > recent.length ? ` (${entries.length - recent.length} earlier actions omitted)` : '';
-  return `SESSION LEDGER (what you already did this session, oldest first): ${lines}.${more}`;
-}
-
-function draftSummary(session: AgentSession): string {
-  const d = session.draft;
-  if (!d) return '';
-  const body = clip(d.body || '', 600);
-  return `<current_draft type="${d.type}">\nTo: ${d.to.join(', ')}${d.cc?.length ? `\nCC: ${d.cc.join(', ')}` : ''}${d.bcc?.length ? `\nBCC: ${d.bcc.join(', ')}` : ''}\nSubject: ${d.subject}\nBody:\n${body}\n</current_draft>\nThis draft is on screen (the user may have edited it). Small change → update_draft. Rewrite → prepare_draft. Send → send_email. Discard → discard_draft.`;
-}
-
-function pendingStateSection(session: AgentSession, now: Date): string {
-  const lines: string[] = [];
-  if (session.pendingSend && session.pendingSend.commitAt > now.getTime()) {
-    lines.push(`A send to ${session.pendingSend.to.join(', ')} is pending (commits in a few seconds). "undo" → undo_send.`);
-  }
-  if (session.lastAction && session.lastAction.undoUntil > now.getTime()) {
-    lines.push(`Last action "${session.lastAction.label}" can still be undone with undo_last_action.`);
-  }
-  return lines.join('\n');
-}
-
-function pendingContextSection(session: AgentSession): string {
-  const notes = session.pendingContext || [];
-  if (!notes.length) return '';
-  return `CONTEXT NOTES (from the app since your last turn):\n${notes.map((n) => `- ${n}`).join('\n')}`;
-}
-
-function focusSection(session: AgentSession, hasThread: boolean): string {
-  const f = session.focus;
-  if (!hasThread) {
-    return `No email thread is open; the user is looking at the ${FOLDER_NAMES[f.folder] || f.folder} list. Offer help, search, or open_thread when they pick one.`;
-  }
-  const pos = f.index >= 0 && f.queue.length ? ` Position ${f.index + 1} of ${f.queue.length} in the ${FOLDER_NAMES[f.folder] || f.folder} list.` : '';
-  return `NAVIGATION: go_to_next_email / go_to_previous_email move through the list; go_to_inbox returns to it.${pos}`;
-}
-
 function contactsSection(notes: ContactNote[] | undefined, text?: string): string {
   if (text?.trim()) return `WHAT YOU KNOW ABOUT THESE PEOPLE:\n${clip(text.trim().replace(/^Known contacts:\s*/i, ''), 900)}`;
   if (!notes?.length) return '';
@@ -329,50 +272,120 @@ function styleSection(text: string | undefined): string {
   return `<user_writing_style>\n${clip(text.trim(), 1500)}\n</user_writing_style>`;
 }
 
-// ---------------------------------------------------------------------------
-// Entry point
-// ---------------------------------------------------------------------------
-
 function joinSections(sections: string[]): string {
   return sections.filter((s) => s && s.trim()).join('\n\n');
 }
 
-export interface SystemPromptParts {
-  /**
-   * Byte-identical from turn to turn for a given user + mode (identity, rules,
-   * mode section, drafting preferences, style profile): the provider marks it
-   * with cache_control so Anthropic serves it from the prompt cache.
-   */
-  stable: string;
-  /** Changes every turn: date/time, ledger, pending state, notes, focus thread, contacts, draft. */
-  dynamic: string;
-}
+// ---------------------------------------------------------------------------
+// Entry points
+// ---------------------------------------------------------------------------
 
-/** The prompt split into a cacheable prefix and a per-turn suffix (see providers/anthropic.ts). */
-export function buildSystemPromptParts(input: PromptInput, opts: PromptOptions = {}): SystemPromptParts {
-  const budget = opts.threadCharBudget ?? 9000;
-  const thread = input.focusThread || null;
-  const stable = joinSections([
+/**
+ * The system prompt. Byte-identical from turn to turn for a given user + mode;
+ * the provider sends it as one block with a one-hour cache breakpoint.
+ */
+export function buildStableSystem(input: StablePromptInput): string {
+  return joinSections([
     IDENTITY,
     input.mode === 'voice' ? MODE_VOICE : MODE_TEXT,
     buildUserPreferencesContext(input.draftingPreferences, input.userEmail, input.userName),
     styleSection(input.styleProfileText),
   ]);
-  const dynamic = joinSections([
-    dateSection(input.now, input.tz),
-    ledgerSummary(input.session.ledger || []),
-    pendingStateSection(input.session, input.now),
-    pendingContextSection(input.session),
-    focusSection(input.session, !!thread),
-    thread ? buildEmailContext(thread, input.folder, input.userEmail, budget) : '',
-    contactsSection(input.contactNotes, input.contactNotesText),
-    draftSummary(input.session),
-  ]);
-  return { stable, dynamic };
 }
 
-/** Whole prompt as one string (tests, logging, non-caching providers). */
-export function buildSystemPrompt(input: PromptInput, opts: PromptOptions = {}): string {
-  const parts = buildSystemPromptParts(input, opts);
-  return joinSections([parts.stable, parts.dynamic]);
+function folderName(folder: MailFolderId): string {
+  return FOLDER_NAMES[folder] || folder;
+}
+
+function queuePosition(focus: SessionFocus): string {
+  if (focus.index < 0 || !focus.queue.length) return '';
+  const kind = focus.queueSource === 'priority' ? 'triage queue' : `${folderName(focus.folder)} list`;
+  return `email ${focus.index + 1} of ${focus.queue.length} in the ${kind}`;
+}
+
+export interface OpenedBlockInput {
+  threadId: string;
+  thread: EmailThread | null;
+  focus: SessionFocus;
+  userEmail: string;
+  now: Date;
+  tz?: string;
+  contactNotes?: ContactNote[];
+  /** Pre-rendered "Known contacts:" block from lib/intelligence/contacts. Wins over contactNotes. */
+  contactNotesText?: string;
+}
+
+/** The email now on screen, added to the conversation once when it comes into focus. */
+export function threadOpenedBlock(input: OpenedBlockInput): string {
+  const position = queuePosition(input.focus);
+  const head = `${OPENED_PREFIX} — this email is now on screen${position ? ` (${position})` : ''}. Content as of ${formatNow(input.now, input.tz)}:`;
+  if (!input.thread) {
+    return `${head}\nThread ${input.threadId} could not be loaded. Use get_email_content, or tell the user it may have been moved or deleted.`;
+  }
+  return joinSections([
+    head,
+    buildEmailContext(input.thread, input.focus.folder, input.userEmail, THREAD_CHAR_BUDGET),
+    contactsSection(input.contactNotes, input.contactNotesText),
+  ]);
+}
+
+export interface StateBlockInput {
+  now: Date;
+  tz?: string;
+  session: Pick<AgentSession, 'focus' | 'draft' | 'pendingSend' | 'lastAction'>;
+  /** The focus thread as fetched this turn (for its current labels); null when none / not loaded. */
+  thread: EmailThread | null;
+  /** Notes injected by the app since the last turn. */
+  notes?: string[];
+  /** The draft is the one the model was last shown: only its header is repeated. */
+  draftUnchanged?: boolean;
+  /** The previous reply was cut off: 'rewritten' = its text now ends with [interrupted]; 'noted' = a read-aloud was cut. */
+  interruption?: 'rewritten' | 'noted';
+}
+
+function screenLine(input: StateBlockInput): string {
+  const { focus } = input.session;
+  if (!focus.threadId) return `On screen: the ${folderName(focus.folder)} list; no email is open.`;
+  const position = queuePosition(focus);
+  const labels = input.thread?.labels;
+  const status = labels
+    ? ` — ${labels.includes('INBOX') ? 'in the inbox' : 'not in the inbox'}, ${labels.includes('STARRED') ? 'starred' : 'not starred'}`
+    : '';
+  return `On screen: thread ${focus.threadId}${position ? `, ${position}` : ` (${folderName(focus.folder)})`}${status}.`;
+}
+
+function draftLines(draft: EmailDraft, unchanged: boolean | undefined): string {
+  const header = `Draft on screen (${draft.type}) — To: ${draft.to.join(', ') || '(nobody yet)'}${draft.cc?.length ? ` | CC: ${draft.cc.join(', ')}` : ''}${draft.bcc?.length ? ` | BCC: ${draft.bcc.join(', ')}` : ''} | Subject: ${draft.subject}`;
+  if (unchanged) return `${header}\n(Body unchanged since you last saw it.)`;
+  return `${header}\nBody (the user may have edited it on screen):\n${clip(draft.body || '', STATE_DRAFT_CHARS)}`;
+}
+
+function undoLines(input: StateBlockInput): string[] {
+  const { pendingSend, lastAction } = input.session;
+  const at = input.now.getTime();
+  const lines: string[] = [];
+  if (pendingSend && pendingSend.commitAt > at) {
+    lines.push(`A send to ${pendingSend.to.join(', ')} is pending and goes out in a few seconds; "undo" → undo_send.`);
+  }
+  if (lastAction && lastAction.undoUntil > at) lines.push(`Last action "${lastAction.label}" can still be undone with undo_last_action.`);
+  return lines;
+}
+
+const INTERRUPTION_TEXT: Record<NonNullable<StateBlockInput['interruption']>, string> = {
+  rewritten: 'The user cut your previous reply off; they heard only the part before "[interrupted]".',
+  noted: 'The user interrupted the read-aloud before it finished.',
+};
+
+/** The per-turn truth that leads every user message. Small on purpose: it is never cached ahead of time. */
+export function stateBlock(input: StateBlockInput): string {
+  const notes = input.notes?.length ? `Notes from the app since your last turn:\n${input.notes.map((n) => `- ${n}`).join('\n')}` : '';
+  const lines = [
+    `Now: ${formatNow(input.now, input.tz)} (timezone ${input.tz || 'UTC'}).`,
+    screenLine(input),
+    input.session.draft ? draftLines(input.session.draft, input.draftUnchanged) : 'No draft on screen.',
+    ...undoLines(input),
+    notes,
+    input.interruption ? INTERRUPTION_TEXT[input.interruption] : '',
+  ].filter(Boolean);
+  return `${STATE_PREFIX}\n${lines.join('\n')}\n</state>`;
 }

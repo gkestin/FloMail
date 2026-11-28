@@ -11,7 +11,7 @@
 import 'server-only';
 import type Anthropic from '@anthropic-ai/sdk';
 import { adminDb } from '@/lib/server/firebase-admin';
-import { extractTextFromHtml, stripQuotedAndSignature } from '@/lib/voice-agent';
+import { extractTextFromHtml, stripQuotedAndSignature } from '@/lib/agent/text';
 import { listMessageIds, pacedMap } from './gmail-lite';
 import { parseFrom, parseAddressList } from '@/lib/email-parsing';
 import { DEFAULT_MODEL, structuredCall } from './llm';

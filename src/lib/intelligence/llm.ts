@@ -5,9 +5,10 @@
  */
 import 'server-only';
 import Anthropic from '@anthropic-ai/sdk';
-import { DEFAULT_MODEL_ID, FAST_MODEL_ID } from '@/lib/agent/models';
+import { FAST_MODEL_ID, STRUCTURED_MODEL_ID } from '@/lib/agent/models';
 
-export const DEFAULT_MODEL: string = DEFAULT_MODEL_ID;
+/** Forced-tool calls stay on the model they were verified with (see models.ts STRUCTURED_MODEL_ID). */
+export const DEFAULT_MODEL: string = STRUCTURED_MODEL_ID;
 export const FAST_MODEL: string = FAST_MODEL_ID;
 
 let client: Anthropic | undefined;

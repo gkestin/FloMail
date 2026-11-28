@@ -2,6 +2,7 @@
  * Small shared helpers for tool implementations.
  */
 import type { EmailThread } from '@/types';
+import { formatClock } from '../memory';
 import type { AgentContext, ToolResult } from '../types';
 
 export function ok(content: string, endTurn?: boolean): ToolResult {
@@ -68,3 +69,50 @@ export function formatWhen(date: Date, tz?: string): string {
     return date.toISOString();
   }
 }
+
+/** "10:42 AM" in the user's timezone. */
+export function clockOf(ctx: AgentContext, at: number): string {
+  return formatClock(at, ctx.tz);
+}
+
+/** When this session last did `kind` to the thread (for "Already archived (10:42 AM)."). */
+export function lastDoneAt(ctx: AgentContext, kind: string, threadId: string): number | undefined {
+  const entries = ctx.session.ledger;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    if (entries[i].kind === kind && entries[i].threadId === threadId) return entries[i].at;
+  }
+  return undefined;
+}
+
+/**
+ * A no-op that is NOT an error: the email is already in the requested state.
+ * Mutating tools are idempotent, so a repeated or retried command is harmless.
+ */
+export function alreadyDone(ctx: AgentContext, statement: string, kind: string, threadId: string): ToolResult {
+  const at = lastDoneAt(ctx, kind, threadId);
+  const text = `${statement}${at ? ` (${clockOf(ctx, at)})` : ''}.`;
+  return ctx.mode === 'voice' ? { content: `${text} Nothing was changed.`, spoken: text } : { content: `${text} Nothing was changed.` };
+}
+
+export function lowerFirst(text: string): string {
+  return text ? `${text.charAt(0).toLowerCase()}${text.slice(1)}` : text;
+}
+
+/** Voice-only fields of a result (text mode never ends a turn with a canned line). */
+export function voiceResult(ctx: AgentContext, content: string, spoken: string, endTurn: boolean): ToolResult {
+  if (ctx.mode !== 'voice') return { content };
+  return endTurn ? { content, spoken, endTurn } : { content, spoken };
+}
+
+export function boolArg(args: Record<string, unknown>, key: string): boolean {
+  return args[key] === true || args[key] === 'true';
+}
+
+/** Schema fragment shared by the voice tools that can finish a turn on their own. */
+export const MORE_PROPERTY = {
+  more: {
+    type: 'boolean',
+    description:
+      'Voice only. Set true ONLY when the user asked for another step after this one in the same request ("archive it and read the next one"); you then keep the turn. Default false: the app confirms and introduces the next email itself.',
+  },
+} as const;
