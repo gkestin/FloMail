@@ -15,7 +15,7 @@ import type { AIDraftingPreferences, EmailDraft, EmailMessage, EmailThread } fro
 import { OPENED_PREFIX, STATE_PREFIX } from './memory';
 import { spokenDuration } from './speech-policy';
 import { asData, isDraftMessage, messageBodyText } from './text';
-import { ACTION_UNDO_WINDOW_MS, SEND_UNDO_WINDOW_MS, sendIsPending, type AgentMode, type AgentSession, type MailFolderId, type SessionFocus, type VoiceStyle } from './types';
+import { ACTION_UNDO_WINDOW_MS, SEND_UNDO_WINDOW_MS, UNDO_STACK_MAX, UNDO_STACK_MAX_AGE_MS, sendIsPending, type AgentMode, type AgentSession, type MailFolderId, type SessionFocus, type VoiceStyle } from './types';
 import { voiceStyleSection } from './voice-style';
 
 export interface ContactNote {
@@ -106,6 +106,7 @@ const MODE_VOICE = `MODE: VOICE. Every word you write is spoken aloud by a speec
 - READING: reading an email or a draft word for word is done by the app, not by you. "Read it" → read_email_aloud. Never re-type an email or a draft yourself. Use get_email_content / get_draft_content only for your own reasoning (summaries, questions about the content). A long email: offer "summary or the whole thing?" only if the user did not already ask you to read it.
 - DRAFTS: after prepare_draft or update_draft call read_draft_aloud. It presents the draft the way the user can take it in (read aloud when they are only listening, just the changed words after an edit) and asks "Send it to …?" for you — add nothing. When the user asks to HEAR the draft ("read it back"), call it with read=true.
 - SENDING: only after the user confirms. send_email ends your turn: the app confirms the send itself, and "undo" stops it for ${spokenDuration(SEND_UNDO_WINDOW_MS)}.
+- UNDO: "undo" reverses the newest of the last ${UNDO_STACK_MAX} actions of the past ${spokenDuration(UNDO_STACK_MAX_AGE_MS)}, one at a time (undo_last_action); while a send is pending, "undo" / "stop" / "cancel" mean undo_send. The app confirms an undo itself.
 - STANDING PREFERENCES: whenever the user tells you how to talk ("don't say the title", "be briefer", "stop asking if I want it read", "never say next"), call set_voice_preference so it sticks across sessions, and follow it from then on. Add nothing: the app confirms it.
 - A NEW EMAIL ON SCREEN (after archive, snooze, skip, or when one is opened): one line of gist — who it is from and what they want — then stop and listen. No "next one?", no "want me to read it?". If the list is finished, the app says so.
 - A confirmation is ONE short sentence that names the object — for the things the app does not confirm itself (a draft, a search, a preference).
@@ -313,8 +314,9 @@ function folderName(folder: MailFolderId): string {
 
 function queuePosition(focus: SessionFocus): string {
   if (focus.index < 0 || !focus.queue.length) return '';
-  const kind = focus.queueSource === 'priority' ? 'triage queue' : `${folderName(focus.folder)} list`;
-  return `email ${focus.index + 1} of ${focus.queue.length} in the ${kind}`;
+  const kind = focus.queueSource === 'priority' ? 'triage queue' : focus.queueSource === 'voice' ? 'voice queue' : `${folderName(focus.folder)} list`;
+  const done = focus.queueSource === 'voice' && focus.handled?.length ? `, ${focus.handled.length} done` : '';
+  return `email ${focus.index + 1} of ${focus.queue.length} in the ${kind}${done}`;
 }
 
 export interface OpenedBlockInput {
@@ -346,7 +348,7 @@ export function threadOpenedBlock(input: OpenedBlockInput): string {
 export interface StateBlockInput {
   now: Date;
   tz?: string;
-  session: Pick<AgentSession, 'focus' | 'draft' | 'pendingSend' | 'lastAction'>;
+  session: Pick<AgentSession, 'focus' | 'draft' | 'pendingSend' | 'lastAction' | 'undoStack'>;
   /** The focus thread as fetched this turn (for its current labels); null when none / not loaded. */
   thread: EmailThread | null;
   /** Notes injected by the app since the last turn. */
@@ -377,12 +379,18 @@ function draftLines(draft: EmailDraft, unchanged: boolean | undefined): string {
 }
 
 function undoLines(input: StateBlockInput): string[] {
-  const { pendingSend, lastAction } = input.session;
+  const { pendingSend, lastAction, undoStack } = input.session;
   const at = input.now.getTime();
   const lines: string[] = [];
   // Pending = not yet claimed by a committer. The clock is not the authority (the client may hold the commit while you speak).
   if (sendIsPending(pendingSend)) {
     lines.push(`A send to ${asData(pendingSend.to.join(', '))} is pending and goes out in a few seconds; "undo" → undo_send.`);
+  }
+  const stack = (undoStack || []).filter((e) => at - e.at < UNDO_STACK_MAX_AGE_MS);
+  if (stack.length) {
+    // Voice: the undo stack (newest last).
+    lines.push(`undo_last_action reverses the newest of ${stack.length} recent action${stack.length === 1 ? '' : 's'}: "${asData(stack[stack.length - 1].label)}".`);
+    return lines;
   }
   if (lastAction && lastAction.undoUntil > at) lines.push(`Last action "${asData(lastAction.label)}" can still be undone with undo_last_action.`);
   else if (lastAction && at - lastAction.at < RECENT_ACTION_MS) lines.push(`Last action (${formatNowShort(lastAction.at, input.tz)}): "${asData(lastAction.label)}" — it stands (the undo window has closed).`);

@@ -112,12 +112,15 @@ function stopAction(utterance: string, state: ReflexState): ReflexAction | null 
   return { kind: 'silent' };
 }
 
-/** A bare "undo" reverses the NEWER of a pending send and the last action still inside its window. */
+/**
+ * A bare "undo" in voice (docs/VOICE-UX.md §7.7, §11): while a send is pending it
+ * always cancels the SEND (never another action); otherwise it pops the newest
+ * entry of the undo stack. A send already claimed by a committer still goes to
+ * undo_send, which answers truthfully ("too late"). "Undo the archive" (named)
+ * is UNDO_ACTION and reaches undo_last_action.
+ */
 function undoAction(state: ReflexState): ReflexAction {
-  if (state.sendCommitting && state.lastActionAt === undefined) return tool('undo_send');
-  const sendAt = state.sendPending ? state.sendArmedAt ?? 0 : -1;
-  const actionAt = state.lastActionAt ?? -1;
-  return tool(sendAt >= 0 && sendAt >= actionAt ? 'undo_send' : 'undo_last_action');
+  return tool(state.sendPending || state.sendCommitting ? 'undo_send' : 'undo_last_action');
 }
 
 function threadAction(utterance: string, state: ReflexState): ReflexAction | null {

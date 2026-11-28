@@ -131,6 +131,8 @@ export interface ContextParams {
   focusPatch?: Partial<SessionFocus>;
   /** Draft as edited on screen (null clears it). */
   draftPatch?: EmailDraft | null;
+  /** The client's list becomes the session's queue (the voice `open` event only). */
+  acceptQueue?: boolean;
 }
 
 export interface RunTurnParams extends ContextParams {
@@ -184,29 +186,34 @@ interface LiveContext {
 
 /**
  * Merge a client focus patch into the session focus (used here and by PATCH /api/agent/session).
- * A triage (priority) queue is server-owned: the client's folder-ordered list must not
- * replace it. Only an explicit priority patch, or go_to_inbox (which resets queueSource
- * to 'folder' server-side), leaves triage. threadId/folder still apply and index is
- * recomputed against the kept queue.
+ * Server-owned queues keep their list: a triage (priority) queue is left only by an
+ * explicit priority patch or go_to_inbox (which resets queueSource to 'folder'
+ * server-side); the voice queue (docs/VOICE-UX.md §16.6c) takes the client's list
+ * only on the voice `open` event (`acceptQueue`), which starts it with nothing
+ * handled. threadId/folder still apply and index is recomputed against the kept queue.
  */
-export function mergeFocus(current: SessionFocus, patch: Partial<SessionFocus>): SessionFocus {
-  const keepPriorityQueue = current.queueSource === 'priority' && patch.queueSource !== 'priority';
+export function mergeFocus(current: SessionFocus, patch: Partial<SessionFocus>, options: { acceptQueue?: boolean } = {}): SessionFocus {
+  const keepQueue = options.acceptQueue
+    ? false
+    : (current.queueSource === 'priority' && patch.queueSource !== 'priority') || current.queueSource === 'voice';
   const effective: Partial<SessionFocus> = { ...patch };
-  if (keepPriorityQueue) {
+  if (keepQueue) {
     delete effective.queue;
     delete effective.queueSource;
+    delete effective.handled;
   }
   const next: SessionFocus = { ...current, ...effective };
   if (!Array.isArray(next.queue)) next.queue = current.queue;
+  if (options.acceptQueue && next.queueSource === 'voice') next.handled = [];
   if (next.threadId && next.queue.length) next.index = next.queue.indexOf(next.threadId);
   else if (!next.threadId) next.index = -1;
   return next;
 }
 
-function applyFocusPatch(session: AgentSession, patch: Partial<SessionFocus> | undefined, dirty: Set<keyof AgentSession>): void {
+function applyFocusPatch(session: AgentSession, patch: Partial<SessionFocus> | undefined, dirty: Set<keyof AgentSession>, acceptQueue?: boolean): void {
   if (!patch) return;
   dirty.add('focus');
-  session.focus = mergeFocus(session.focus, patch);
+  session.focus = mergeFocus(session.focus, patch, { acceptQueue });
 }
 
 function applyDraftPatch(session: AgentSession, patch: EmailDraft | null | undefined, dirty: Set<keyof AgentSession>): void {
@@ -241,7 +248,7 @@ function buildContext(params: ContextParams, session: AgentSession, accessToken:
     mode: params.mode,
     session,
     accessToken,
-    now: new Date(),
+    now: new Date(Date.now()), // (Date.now, not new Date(): a test clock can move both)
     tz: params.tz,
     emit: (event: UIEvent) => params.sink.emit(event),
     getFocusThread: () => (session.focus.threadId ? getThread(session.focus.threadId) : Promise.resolve(null)),
@@ -267,9 +274,10 @@ const DOC_WINS_UNLESS_DIRTY = ['draft', 'focus', 'segment', 'receipts', 'lastOff
  * What to store, given this request's session (`mine`) and the document as it
  * is right now (`fresh`). Pure — it may run more than once. The live document
  * wins for everything another request may have changed meanwhile:
- * - `pendingSend` / `lastAction` are ALWAYS taken from the document: they are
- *   written through the moment they change (armSend, recordAction, undo,
- *   commit), so memory can only be stale (an Undo may have landed mid-turn).
+ * - `pendingSend` / `lastAction` / `undoStack` are ALWAYS taken from the
+ *   document: they are written through the moment they change (armSend,
+ *   recordAction, undo, commit), so memory can only be stale (an Undo may have
+ *   landed mid-turn).
  * - `draft` / `focus` / `segment` / `receipts` / `lastOffer` / `readCursor` /
  *   `pendingBatch` are taken from the document unless this request set them
  *   (a button action never touches the conversation).
@@ -289,6 +297,7 @@ export function mergeForSave(mine: AgentSession, fresh: AgentSession | null, liv
   next.recentTurns = (fresh.recentTurns || []).map((t) => (t.turnId === live.turnId ? { ...t, status: 'done' as const, spoken: (live.turnSpoken || '').slice(0, MAX_STORED_SPOKEN_CHARS) } : t));
   next.pendingSend = fresh.pendingSend;
   next.lastAction = fresh.lastAction;
+  next.undoStack = fresh.undoStack;
   const target = next as unknown as Record<string, unknown>;
   const source = fresh as unknown as Record<string, unknown>;
   for (const key of DOC_WINS_UNLESS_DIRTY) if (!dirty.has(key)) target[key] = source[key];
@@ -336,7 +345,7 @@ export async function withAgentContext<T>(params: ContextParams, fn: (ctx: Agent
     getAccessTokenForUser(params.uid),
   ]);
   const live = buildContext(params, session, accessToken);
-  applyFocusPatch(session, params.focusPatch, live.dirty);
+  applyFocusPatch(session, params.focusPatch, live.dirty, params.acceptQueue);
   applyDraftPatch(session, params.draftPatch, live.dirty);
   // Kick off the focus-thread fetch now so nothing later waits for Gmail first.
   if (session.focus.threadId) void live.ctx.getFocusThread();
@@ -923,6 +932,8 @@ async function runEventTurn(state: TurnState, event: VoiceTurnEvent): Promise<vo
   const seg = ctx.session.segment;
   const threadId = ctx.session.focus.threadId;
   const alreadyCovered = seg.messages.length > 0;
+  // `open`: the client's list is now the server's voice queue — say so first (queueSource 'voice', nothing handled).
+  if (event === 'open' && ctx.mode === 'voice') ctx.emit({ type: 'focus', focus: ctx.session.focus });
   if (event === 'focus_changed' && !threadId) return;
   // The card of the email on screen comes first (its intro, if any, follows).
   const arrival = threadId ? await arriveAt(ctx, threadId) : undefined;
@@ -1125,7 +1136,17 @@ async function executeTurn(params: RunTurnParams, turnId: string | undefined, ru
  * never saw the turn, the session's `recentTurns` stops a second execution and
  * the client gets a resync instead.
  */
-export async function runTurn(params: RunTurnParams): Promise<TurnResult> {
+/**
+ * Voice `open`: the list the client shows becomes the session's own voice queue
+ * (queueSource 'voice', nothing handled). On every other turn the server keeps it.
+ */
+function withVoiceQueue(params: RunTurnParams): RunTurnParams {
+  if (params.mode !== 'voice' || params.event !== 'open' || !params.focusPatch?.queue) return params;
+  return { ...params, focusPatch: { ...params.focusPatch, queueSource: 'voice' }, acceptQueue: true };
+}
+
+export async function runTurn(input: RunTurnParams): Promise<TurnResult> {
+  const params = withVoiceQueue(input);
   const turnId = params.turnId ?? params.voice?.turnId;
   const sessionKey = `${params.uid}/${params.sessionId}`;
   if (!turnId) {

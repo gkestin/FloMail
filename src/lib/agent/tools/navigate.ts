@@ -10,13 +10,15 @@
  * tool result and the model introduces it in one line.
  */
 import type { AgentContext, AgentTool, JSONSchema, SessionFocus, ToolResult } from '../types';
-import { LAST_ONE, arriveAt, continueHint, introLineFor } from './focus';
+import { LAST_ONE, arriveAt, continueHint, introLineFor, isVoiceQueue, setFocus } from './focus';
 import { MORE_PROPERTY, boolArg, describeThread, fail, ok, stringArg, voiceResult } from './helpers';
 
-function setFocus(ctx: AgentContext, focus: SessionFocus): void {
-  ctx.session.focus = focus;
-  ctx.patchSession({ focus });
-  ctx.emit({ type: 'focus', focus });
+/** Pure: where next / previous goes from queue position `pos`. Voice queue: "next" skips handled emails; "previous" does not (so it finds them). */
+export function stepTarget(focus: Pick<SessionFocus, 'queue' | 'queueSource' | 'handled'>, pos: number, direction: 1 | -1): number {
+  if (direction === -1 || !isVoiceQueue(focus)) return pos + direction;
+  const handled = new Set(focus.handled || []);
+  for (let i = pos + 1; i < focus.queue.length; i++) if (!handled.has(focus.queue[i])) return i;
+  return focus.queue.length;
 }
 
 /** The end of the list is an answer, not an error. */
@@ -37,7 +39,7 @@ async function step(ctx: AgentContext, direction: 1 | -1, args: Record<string, u
     ctx.log({ kind: 'navigate', label: `Moved to the ${word} email` });
     return ok(`Moving to the ${word} email. The screen will show it; do not describe it (you cannot see it yet).`, true);
   }
-  const target = pos + direction;
+  const target = stepTarget(ctx.session.focus, pos, direction);
   if (target < 0 || target >= queue.length) return atEdge(ctx, direction);
   const nextId = queue[target];
   setFocus(ctx, { ...ctx.session.focus, threadId: nextId, index: target });
@@ -55,7 +57,9 @@ async function step(ctx: AgentContext, direction: 1 | -1, args: Record<string, u
 async function goToInbox(ctx: AgentContext): Promise<ToolResult> {
   const folder = ctx.session.focus.folder;
   // Exits triage: drop the priority queue so the client's folder list can take over again.
-  setFocus(ctx, { ...ctx.session.focus, threadId: undefined, index: -1, queue: [], queueSource: 'folder' });
+  // The voice queue stays (with what was handled): "Start" on the inbox card picks it up again.
+  const focus = ctx.session.focus;
+  setFocus(ctx, isVoiceQueue(focus) ? { ...focus, threadId: undefined, index: -1 } : { ...focus, threadId: undefined, index: -1, queue: [], queueSource: 'folder' });
   ctx.emit({ type: 'navigate', target: { kind: 'inbox', folder } });
   ctx.log({ kind: 'navigate', label: 'Went back to the inbox' });
   if (ctx.mode === 'voice') return { content: 'Back at the inbox list.', spoken: 'Back at the inbox.', endTurn: true };

@@ -23,8 +23,52 @@ export interface QueueRemoval {
   moved: boolean;
 }
 
-/** Pure focus math: drop `removed` from the queue and advance past the open thread if it was removed. */
+/** The voice session's own queue (taken from the client once, on `open`): handled emails are flagged, not removed. */
+export function isVoiceQueue(focus: Pick<SessionFocus, 'queueSource'>): boolean {
+  return focus.queueSource === 'voice';
+}
+
+/**
+ * Pure: the queue position to move to when the email at `from` is done — the
+ * first unhandled one after it, else the nearest unhandled one before it; -1
+ * when everything is handled (back to the inbox).
+ */
+export function advanceTarget(queue: readonly string[], handled: ReadonlySet<string>, from: number): number {
+  for (let i = from + 1; i < queue.length; i++) if (!handled.has(queue[i])) return i;
+  for (let i = Math.min(from, queue.length) - 1; i >= 0; i--) if (!handled.has(queue[i])) return i;
+  return -1;
+}
+
+/** Pure, voice queue: flag `removed` as handled (they stay in the queue) and advance past the open thread if it was one. */
+export function flagHandled(focus: SessionFocus, removed: readonly string[]): QueueRemoval {
+  const handled = [...new Set([...(focus.handled || []), ...removed.filter((id) => focus.queue.includes(id))])];
+  const current = focus.threadId;
+  if (!current || !removed.includes(current)) return { focus: { ...focus, handled, index: current ? focus.queue.indexOf(current) : -1 }, moved: false };
+  const target = advanceTarget(focus.queue, new Set(handled), focus.queue.indexOf(current));
+  if (target < 0) return { focus: { ...focus, handled, threadId: undefined, index: -1 }, moved: true };
+  return { focus: { ...focus, handled, threadId: focus.queue[target], index: target }, moved: true };
+}
+
+/** Pure, voice queue: `ids` are not handled any more (undo, move to inbox). */
+export function unflag(focus: SessionFocus, ids: readonly string[]): SessionFocus {
+  if (!focus.handled?.length) return focus;
+  return { ...focus, handled: focus.handled.filter((id) => !ids.includes(id)) };
+}
+
+/**
+ * Pure: `id` goes back into the queue right after the email in focus (the
+ * focus does not move); at the front when nothing is open (VOICE-UX §7.4).
+ */
+export function reinsertAfterCurrent(focus: SessionFocus, id: string): SessionFocus {
+  const rest = focus.queue.filter((q) => q !== id);
+  const at = focus.threadId ? rest.indexOf(focus.threadId) + 1 : 0;
+  const queue = [...rest.slice(0, at), id, ...rest.slice(at)];
+  return { ...focus, queue, index: focus.threadId ? queue.indexOf(focus.threadId) : -1 };
+}
+
+/** Pure focus math: drop `removed` from the queue (voice queue: flag them) and advance past the open thread if it was removed. */
 export function removeFromQueue(focus: SessionFocus, removed: readonly string[]): QueueRemoval {
+  if (isVoiceQueue(focus)) return flagHandled(focus, removed);
   const gone = new Set(removed);
   const queue = focus.queue.filter((id) => !gone.has(id));
   const current = focus.threadId;
@@ -178,8 +222,16 @@ export function continueInVoice(ctx: AgentContext, advance: Advance, more: boole
 
 export { NO_ADVANCE };
 
-/** The threads that follow the open one in the queue (the first ones when nothing is open): what prefetch warms. */
+/** The threads that follow the open one in the queue (the first ones when nothing is open), handled ones skipped: what prefetch warms. */
 export function nextQueued(focus: SessionFocus, count = 3): string[] {
   const start = focus.threadId ? focus.queue.indexOf(focus.threadId) + 1 : 0;
-  return focus.queue.slice(start, start + count);
+  const handled = new Set(focus.handled || []);
+  return focus.queue.slice(start).filter((id) => !handled.has(id)).slice(0, count);
+}
+
+/** Emits the new focus (it is the session's from now on). */
+export function setFocus(ctx: AgentContext, focus: SessionFocus): void {
+  ctx.session.focus = focus;
+  ctx.patchSession({ focus });
+  ctx.emit({ type: 'focus', focus });
 }

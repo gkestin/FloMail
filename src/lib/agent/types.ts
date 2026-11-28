@@ -85,6 +85,22 @@ export interface LastAction {
   undoUntil: number;
 }
 
+/**
+ * One reversible action on the voice session's undo stack (docs/VOICE-UX.md §11):
+ * at most UNDO_STACK_MAX entries, each at most UNDO_STACK_MAX_AGE_MS old, newest
+ * last. Written through (like lastAction) the moment it changes.
+ */
+export interface UndoEntry {
+  id: string;
+  kind: UndoableActionKind;
+  threadIds: string[];
+  label: string;
+  undoData?: Record<string, unknown>;
+  at: number;
+  /** The email in focus when the action was taken (the refocus rule starts from it). */
+  focusFrom?: string;
+}
+
 export interface LedgerEntry {
   at: number;
   kind: string; // 'archive' | 'send' | 'snooze' | 'draft' | 'batch' | 'navigate' | 'read' | ...
@@ -201,6 +217,8 @@ export interface AgentSession {
   draft?: EmailDraft;
   pendingSend?: PendingSend;
   lastAction?: LastAction;
+  /** Voice: the reversible actions "undo" walks back through, newest last (written through). */
+  undoStack?: UndoEntry[];
   ledger: LedgerEntry[];
   /** Closed threads of this session, oldest first. */
   receipts: SessionReceipt[];

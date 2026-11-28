@@ -16,7 +16,7 @@ import { SNOOZE_OPTION_IDS, formatSnoozeTime, isSnoozeOptionId, resolveAgentSnoo
 import type { EmailThread } from '@/types';
 import { ACTION_UNDO_WINDOW_MS, type AgentContext, type AgentTool, type LastAction, type ToolResult } from '../types';
 import { actionAck, spokenDuration, spokenWhen } from '../speech-policy';
-import { MORE_PROPERTY, boolArg, describeThread, errorText, fail, isToolResult, ok, requireTargetThread, spokenFirstName, stringArg } from './helpers';
+import { MORE_PROPERTY, boolArg, describeThread, errorText, fail, isToolResult, ok, requireTargetThread, spokenFirstName, stringArg, undoableText } from './helpers';
 import { NO_ADVANCE, advanceAfterRemoval, continueInVoice } from './focus';
 import { recordAction, speakAck } from './record';
 
@@ -53,7 +53,7 @@ export async function applyUnsnooze(ctx: AgentContext, threadId: string): Promis
  * Reverses a snooze (used by undo_last_action): back to the inbox, record gone,
  * and no "Unsnoozed" badge / label — the user never saw it leave.
  */
-export async function undoSnooze(ctx: AgentContext, last: LastAction): Promise<void> {
+export async function undoSnooze(ctx: AgentContext, last: Pick<LastAction, 'threadIds'>): Promise<void> {
   for (const id of last.threadIds) {
     await unsnoozeThreadForUser({ uid: ctx.uid, threadId: id, accessToken: ctx.accessToken });
     await clearUnsnoozedLabel(ctx.accessToken, id).catch(() => undefined);
@@ -63,7 +63,7 @@ export async function undoSnooze(ctx: AgentContext, last: LastAction): Promise<v
 }
 
 /** Reverses an unsnooze by re-snoozing with the saved wake-up time (used by undo_last_action). */
-export async function undoUnsnooze(ctx: AgentContext, last: LastAction): Promise<void> {
+export async function undoUnsnooze(ctx: AgentContext, last: Pick<LastAction, 'threadIds' | 'undoData'>): Promise<void> {
   const until = typeof last.undoData?.snoozeUntil === 'number' ? new Date(last.undoData.snoozeUntil) : null;
   if (!until || until.getTime() <= ctx.now.getTime()) throw new Error('the original snooze time has passed');
   for (const id of last.threadIds) {
@@ -108,7 +108,7 @@ async function snoozeEmail(ctx: AgentContext, args: Record<string, unknown>): Pr
   const inFocus = thread.id === ctx.session.focus.threadId;
   speakAck(ctx, thread.id, actionAck({ kind: 'snooze', inFocus, who: spokenFirstName(thread), when: spokenWhen(until, ctx.now, tz) }, ctx.attention, ctx.voiceStyle));
   const advance = ctx.session.focus.folder === 'inbox' ? await advanceAfterRemoval(ctx, [thread.id]) : NO_ADVANCE;
-  const content = `Snoozed until ${when}. It will return to the inbox then. Undoable for ${spokenDuration(ACTION_UNDO_WINDOW_MS)}.${advance.hint}`;
+  const content = `Snoozed until ${when}. It will return to the inbox then. ${undoableText(ctx)}${advance.hint}`;
   if (ctx.mode !== 'voice') return ok(content, advance.moved);
   return { content, ...continueInVoice(ctx, advance, boolArg(args, 'more')) };
 }
@@ -142,7 +142,7 @@ async function unsnoozeEmail(ctx: AgentContext, args: Record<string, unknown> = 
     undoData: record ? { snoozeUntil: record.snoozeUntil.toMillis() } : undefined,
   });
   speakAck(ctx, thread.id, actionAck({ kind: 'unsnooze', inFocus: true, who: spokenFirstName(thread) }, ctx.attention, ctx.voiceStyle));
-  const content = `${describeThread(thread)} is back in the inbox. Undoable for ${spokenDuration(ACTION_UNDO_WINDOW_MS)}.`;
+  const content = `${describeThread(thread)} is back in the inbox. ${undoableText(ctx)}`;
   return ctx.mode === 'voice' ? { content, endTurn: true } : ok(content);
 }
 

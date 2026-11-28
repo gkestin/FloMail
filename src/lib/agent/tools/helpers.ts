@@ -4,8 +4,9 @@
 import type { EmailThread } from '@/types';
 import { displayName, firstName } from '@/lib/intelligence/heuristics';
 import { formatClock } from '../memory';
+import { spokenDuration } from '../speech-policy';
 import { plainLabel, sentMessages } from '../text';
-import type { AgentContext, ToolResult } from '../types';
+import { ACTION_UNDO_WINDOW_MS, UNDO_STACK_MAX_AGE_MS, type AgentContext, type ToolResult } from '../types';
 
 export function ok(content: string, endTurn?: boolean): ToolResult {
   return endTurn ? { content, endTurn } : { content };
@@ -126,6 +127,11 @@ export function alreadyDone(ctx: AgentContext, statement: string, kind: string, 
   const at = lastDoneAt(ctx, kind, threadId);
   const text = `${statement}${at ? ` (${clockOf(ctx, at)})` : ''}.`;
   return ctx.mode === 'voice' ? { content: `${text} Nothing was changed.`, spoken: text } : { content: `${text} Nothing was changed.` };
+}
+
+/** How long an action can be undone, for the model: voice walks the undo stack, text has the banner's window. */
+export function undoableText(ctx: Pick<AgentContext, 'mode'>): string {
+  return ctx.mode === 'voice' ? `Undoable: "undo" reverses it (for ${spokenDuration(UNDO_STACK_MAX_AGE_MS)}).` : `Undoable for ${spokenDuration(ACTION_UNDO_WINDOW_MS)}.`;
 }
 
 export function lowerFirst(text: string): string {

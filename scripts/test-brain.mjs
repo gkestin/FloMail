@@ -823,6 +823,7 @@ globalThis.fetch = async (url, init = {}) => {
     return json({});
   }
   if (/\/drafts\?maxResults/.test(u)) return json({ drafts: gmail.drafts.map((d) => ({ id: d.id, message: { id: d.message.id, threadId: d.message.threadId } })) });
+  if (method === 'GET' && /\/labels$/.test(u)) return json({ labels: [{ id: 'Label_snoozed', name: 'FloMail/Snoozed' }, { id: 'Label_unsnoozed', name: 'FloMail/Unsnoozed' }] });
   if ((m = u.match(/\/drafts\/([^/?]+)\?format=full/))) return json(gmail.drafts.find((d) => d.id === m[1]));
   return new Response(`unexpected ${method} ${u}`, { status: 500 });
 };
@@ -923,7 +924,7 @@ await testAsync('loop · mid-turn focus change: the next thread is appended afte
   assert.equal(answer.role, 'user');
   assert.equal(answer.content[0].type, 'tool_result');
   assert.equal(answer.content[0].tool_use_id, 'toolu_a1');
-  assert.match(answer.content[0].content, /^Archived 'Budget review' from Sarah Chen\. Undoable for five seconds\. Now viewing 'Lunch on Friday' from Bob Stone/);
+  assert.match(answer.content[0].content, /^Archived 'Budget review' from Sarah Chen\. Undoable: "undo" reverses it \(for ten minutes\)\. Now viewing 'Lunch on Friday' from Bob Stone/);
   assert.match(answer.content[1].text, /^THREAD OPENED — this email is now on screen \(email 1 of 2 in the Inbox list\)/);
   assert.match(answer.content[1].text, /Are you free for lunch on Friday\?/);
   assert.deepEqual(answer.content[1].cache_control, { type: 'ephemeral' });
@@ -1075,7 +1076,7 @@ await testAsync('loop · read_email_aloud: one speak{email} per paragraph from t
 await testAsync('loop · open / focus_changed: canned greeting or intro, no model, nothing introduced twice', async () => {
   const ev = { sessionId: 'voice:events' };
   const open = await turn({ ...ev, event: 'open' });
-  assert.deepEqual(open.types, ['speak', 'turn_metrics', 'turn_done']);
+  assert.deepEqual(open.types, ['focus', 'speak', 'turn_metrics', 'turn_done'], 'open: the focus first (the server owns the voice queue from here)');
   assert.deepEqual(open.of('speak')[0], { type: 'speak', text: 'Ready when you are.', kind: 'canned' });
   assert.equal(open.of('turn_metrics')[0].metrics.path, 'canned');
   addThread('t5', 'Eve Park <eve@corp.com>', 'Re: Offsite agenda', 'Draft agenda attached, comments welcome.');
@@ -1453,6 +1454,148 @@ await testAsync('S3 · a card action waits for the turn it interrupted (session 
   assert.deepEqual(JSON.parse(doc(sid).segment.messagesJson).flatMap((x) => x.content).filter((b) => b.type === 'text' && b.text === 'It says one.').length, 1, 'neither turn overwrote the other');
 });
 
+// ---------------------------------------------------------------------------
+// S4 · undo stack + refocus, server-owned voice queue; the contract fixtures run against the real loop
+// ---------------------------------------------------------------------------
+const focusTools = await jiti.import(path.join(root, 'src/lib/agent/tools/focus.ts'));
+const navTools = await jiti.import(path.join(root, 'src/lib/agent/tools/navigate.ts'));
+const actionTools = await jiti.import(path.join(root, 'src/lib/agent/tools/actions.ts'));
+const recordTools = await jiti.import(path.join(root, 'src/lib/agent/tools/record.ts'));
+const agentTypes = await jiti.import(path.join(root, 'src/lib/agent/types.ts'));
+
+test('S4 · voice queue: handled emails are flagged, not removed; next skips them, previous finds them; the client list only on open', () => {
+  const vq = (threadId, handled = []) => ({ folder: 'inbox', threadId, queue: ['a', 'b', 'c', 'd'], index: ['a', 'b', 'c', 'd'].indexOf(threadId), queueSource: 'voice', handled });
+  const r = focusTools.removeFromQueue(vq('b'), ['b']);
+  assert.deepEqual([r.moved, r.focus.threadId, r.focus.index, r.focus.queue, r.focus.handled], [true, 'c', 2, ['a', 'b', 'c', 'd'], ['b']]);
+  const last = focusTools.removeFromQueue(vq('d', ['c']), ['d']);
+  assert.deepEqual([last.focus.threadId, last.focus.handled], ['b', ['c', 'd']], 'nothing after it: the nearest unhandled before it');
+  const all = focusTools.removeFromQueue(vq('d', ['a', 'b', 'c']), ['d']);
+  assert.deepEqual([all.moved, all.focus.threadId, all.focus.index], [true, undefined, -1], 'all handled: the inbox');
+  assert.deepEqual(focusTools.removeFromQueue(vq('b'), ['d']).focus.handled, ['d']);
+  assert.equal(navTools.stepTarget(vq('a', ['b', 'c']), 0, 1), 3, 'next skips handled');
+  assert.equal(navTools.stepTarget(vq('d', ['c']), 3, -1), 2, 'previous does not');
+  assert.equal(navTools.stepTarget(vq('c', ['d']), 2, 1), 4, 'end of the queue');
+  assert.deepEqual(focusTools.unflag(vq('a', ['b', 'c']), ['b']).handled, ['c']);
+  assert.deepEqual(focusTools.reinsertAfterCurrent(vq('c'), 'a').queue, ['b', 'c', 'a', 'd']);
+  assert.deepEqual(focusTools.reinsertAfterCurrent({ ...vq('c'), threadId: undefined }, 'd').queue, ['d', 'a', 'b', 'c']);
+  assert.deepEqual(focusTools.nextQueued(vq('a', ['b'])), ['c', 'd']);
+  const kept = loopModule.mergeFocus(vq('b', ['a']), { threadId: 'c', queue: ['x', 'y'], queueSource: 'folder' });
+  assert.deepEqual([kept.queue, kept.queueSource, kept.threadId, kept.index, kept.handled], [['a', 'b', 'c', 'd'], 'voice', 'c', 2, ['a']], 'the server keeps its queue; the user\'s own navigation applies');
+  const opened = loopModule.mergeFocus(vq('b', ['a']), { threadId: 'x', queue: ['x', 'y'], queueSource: 'voice' }, { acceptQueue: true });
+  assert.deepEqual([opened.queue, opened.handled, opened.index], [['x', 'y'], [], 0]);
+});
+
+test('S4 · undo stack: at most ten, at most ten minutes; "just left" = the newest entry and nothing moved on since', () => {
+  const now = 10_000_000;
+  const entries = Array.from({ length: 12 }, (_, i) => ({ id: `u${i}`, kind: 'archive', threadIds: [`t${i}`], label: `L${i}`, at: now - (12 - i) * 1000 }));
+  assert.deepEqual(recordTools.pruneUndoStack(entries, now).map((e) => e.id), entries.slice(2).map((e) => e.id));
+  assert.deepEqual(recordTools.pruneUndoStack([{ ...entries[0], at: now - agentTypes.UNDO_STACK_MAX_AGE_MS }, entries[11]], now).map((e) => e.id), ['u11']);
+  assert.deepEqual([agentTypes.UNDO_STACK_MAX, agentTypes.UNDO_STACK_MAX_AGE_MS, agentTypes.ACTION_UNDO_WINDOW_MS], [10, 600_000, 5_000]);
+  const q = { folder: 'inbox', queue: ['a', 'b', 'c'], queueSource: 'voice' };
+  const entry = { id: 'u', kind: 'archive', threadIds: ['a'], label: 'x', at: now, focusFrom: 'a' };
+  assert.equal(actionTools.isJustLeft(entry, { ...q, threadId: 'b', index: 1, handled: ['a'] }, true), true);
+  assert.equal(actionTools.isJustLeft(entry, { ...q, threadId: 'c', index: 2, handled: ['a'] }, true), false, 'moved on (skip)');
+  assert.equal(actionTools.isJustLeft(entry, { ...q, threadId: 'b', index: 1, handled: ['a'] }, false), false, 'not the newest entry');
+  assert.equal(actionTools.isJustLeft(entry, { ...q, threadId: undefined, index: -1, queue: ['a'], handled: ['a'] }, true), true, 'the last one: back from the inbox');
+  assert.equal(actionTools.isJustLeft({ ...entry, kind: 'star', threadIds: ['b'] }, { ...q, threadId: 'b', index: 1, handled: [] }, true), false, 'it never left');
+});
+
+// The contract fixtures (scripts/voice/fixtures/contract): the same requests, the same mail, the exact events.
+function fixtureRaw(t, T) {
+  const headers = [['From', t.from], ['To', 'Greg Kestin <greg@example.com>'], ['Subject', t.subject], ['Date', new Date(T).toUTCString()], ['Message-ID', `<${t.id}-m1@mail>`], ...Object.entries(t.headers || {})].map(([name, value]) => ({ name, value }));
+  return { id: t.id, messages: [{ id: `${t.id}-m1`, threadId: t.id, labelIds: [...t.labels], snippet: t.body.slice(0, 60), internalDate: String(T), payload: { mimeType: 'text/plain', headers, body: { data: b64url(t.body) } } }] };
+}
+function atPath(obj, parts) {
+  return parts.reduce((o, k) => (o && typeof o === 'object' ? o[k] : undefined), obj);
+}
+function blankPath(obj, parts) {
+  const parent = atPath(obj, parts.slice(0, -1));
+  if (parent && typeof parent === 'object' && parts[parts.length - 1] in parent) parent[parts[parts.length - 1]] = '<volatile>';
+}
+function assertFixtureEvents(actual, expected, volatile, where) {
+  const a = JSON.parse(JSON.stringify(actual));
+  const e = JSON.parse(JSON.stringify(expected));
+  assert.deepEqual(a.map((x) => x.type), e.map((x) => x.type), `${where}: event order`);
+  e.forEach((ev, i) => {
+    for (const p of volatile) {
+      const parts = p.split('.');
+      const want = atPath(ev, parts);
+      if (want === undefined) continue;
+      assert.equal(typeof atPath(a[i], parts), typeof want, `${where}: ${ev.type}.${p} present`);
+      blankPath(ev, parts);
+      blankPath(a[i], parts);
+    }
+    assert.deepEqual(a[i], ev, `${where}: event ${i} (${ev.type})`);
+  });
+}
+async function runFixture(f) {
+  const T = Date.parse(f.setup.now);
+  for (const key of [...store.keys()]) if (key.startsWith('users/ufx/threadIntros/')) store.delete(key); // each fixture has exactly its own cache
+  for (const t of f.setup.threads) gmail.threads.set(t.id, fixtureRaw(t, T));
+  for (const [id, intro] of Object.entries(f.setup.intros || {})) store.set(`users/ufx/threadIntros/${id}`, { lastMessageId: `${id}-m1`, intro, at: T });
+  const realNow = Date.now;
+  const started = realNow();
+  Date.now = () => T + (realNow() - started); // the fixture's clock (snooze times, intro freshness, undo stack ages)
+  const undoIds = [];
+  try {
+    for (const [i, t] of f.turns.entries()) {
+      gmail.fail = (u, method) => (f.setup.gmailFailures || []).some((x) => x.turn === i && x.method === method && u.endsWith(x.url));
+      const sink = new CollectSink();
+      const model = scripted(JSON.parse(JSON.stringify(t.script || [])));
+      const r = t.request;
+      await runTurn({ uid: 'ufx', userEmail: f.setup.userEmail, userName: 'Greg', mode: r.mode, sessionId: r.sessionId, tz: r.tz, sink, provider: model.provider, userText: r.text, event: parseTurnEvent(r.event), focusPatch: http.parseFocusPatch(r.focus), voice: parseVoiceExtras(r.voice), turnId: http.parseTurnId(r) });
+      if (process.env.FX_DEBUG) console.error(JSON.stringify(sink.events.filter((e) => e.type === 'speak' || e.type === 'tool_finished')));
+      assertFixtureEvents(sink.events, t.events, f.volatile, `${f.name} turn ${i}`);
+      for (const ev of sink.events) {
+        if (ev.type === 'action' && ev.undo) undoIds.push(ev.undo.id);
+        if (ev.type === 'undone') assert.ok(undoIds.includes(ev.undoId), `${f.name}: undone.undoId is an earlier action.undo.id`);
+      }
+    }
+  } finally {
+    Date.now = realNow;
+    gmail.fail = null;
+  }
+}
+
+for (const f of contractFixtures.filter((x) => x.name !== 'read-start-resume')) {
+  await testAsync(`S4 · contract fixture "${f.name}": the real loop emits exactly the scripted events`, () => runFixture(f));
+}
+
+await testAsync('S4 · the stack outlives the receipt and the five-second window; three archives then "undo" ×3 walks back, refocusing each time; a refused receipt Undo is a failure', async () => {
+  for (const id of ['k1', 'k2', 'k3', 'k4']) addThread(id, 'Sarah Chen <sarah@corp.com>', `Note ${id}`, `Short note ${id}.`);
+  const sid = 'voice:s4-stack';
+  await turn({ sessionId: sid, event: 'open', focusPatch: focusOn('k1', ['k1', 'k2', 'k3', 'k4']), voice: { attention: 'screen' } });
+  for (const id of ['k1', 'k2', 'k3']) await turn({ sessionId: sid, userText: 'Archive it.', voice: { attention: 'screen' } });
+  assert.deepEqual([doc(sid).focus.threadId, doc(sid).focus.handled], ['k4', ['k1', 'k2', 'k3']]);
+  assert.equal(doc(sid).undoStack.length, 3);
+  // older than the text-mode window: still undoable by voice
+  for (const e of doc(sid).undoStack) e.at -= 60_000;
+  doc(sid).lastAction.undoUntil = Date.now() - 50_000;
+  for (const expected of ['k3', 'k2', 'k1']) {
+    const u = await turn({ sessionId: sid, userText: 'Undo.', voice: { attention: 'screen' } });
+    assert.deepEqual([u.of('undone')[0].threadIds, u.of('undone')[0].refocused, doc(sid).focus.threadId], [[expected], true, expected]);
+    assert.deepEqual(u.of('speak').map((e) => e.text), ['Undone.']);
+    assert.equal(u.of('item')[0].header.inInbox, true);
+  }
+  assert.deepEqual(doc(sid).focus.handled, []);
+  const none = await turn({ sessionId: sid, userText: 'Undo.', voice: { attention: 'screen' } });
+  assert.deepEqual(none.of('speak').map((e) => e.text), ['Nothing to undo.']);
+  const refused = await turn({ sessionId: sid, event: 'card_action', voice: { attention: 'screen', cardAction: { kind: 'undo', threadId: 'k1', undoId: 'u_gone' } } });
+  assert.equal(refused.of('tool_finished')[0].ok, false, 'the receipt\'s Undo refused: a failure in the outcome slot');
+  assert.deepEqual(refused.of('speak').map((e) => e.text), ['Too late to undo that one.']);
+  // previous finds a handled email; it shows as archived; "move to inbox" makes it "to go" again
+  await turn({ sessionId: sid, userText: 'Archive it.', voice: { attention: 'screen' } });
+  const prev = await turn({ sessionId: sid, userText: 'Go back.', voice: { attention: 'screen' } });
+  assert.deepEqual([prev.of('item')[0].header.threadId, prev.of('item')[0].header.inInbox], ['k1', false]);
+  await turn({ sessionId: sid, userText: 'Move it back to the inbox' }, [{ toolCalls: [{ id: 'toolu_mv', name: 'move_to_inbox', args: {} }] }]);
+  assert.deepEqual(doc(sid).focus.handled, []);
+  // a stack of eleven keeps ten
+  doc(sid).undoStack = Array.from({ length: 10 }, (_, i) => ({ id: `old${i}`, kind: 'star', threadIds: ['k4'], label: 'x', at: Date.now() - 1000 }));
+  await turn({ sessionId: sid, userText: 'Star it' }, [{ toolCalls: [{ id: 'toolu_s4', name: 'star_email', args: {} }] }]);
+  assert.equal(doc(sid).undoStack.length, 10);
+  assert.equal(doc(sid).undoStack[0].id, 'old1');
+});
+
 await testAsync('review 1+3+12+A · undo windows start when the action happens; "undo" after commitAt still cancels; the draft comes back', async () => {
   addThread('s1', 'Sarah Chen <sarah@corp.com>', 'Plans', 'Does Thursday work?');
   const sid = 'voice:send';
@@ -1760,32 +1903,34 @@ test('review 10 · speech tokens: per-user rate limit with Retry-After, optional
   assert.equal(grants.emailMayUseVoice('eve@else.com', 'a@b.c,greg@example.com'), false);
 });
 
-await testAsync('review 11 · "undo" reverses the NEWER of a pending send and the last action, and says which', async () => {
+await testAsync('review 11 → VOICE-UX §11 · voice "undo" cancels a pending send first (never another action); then it walks the undo stack', async () => {
   const base = { hasThread: true, hasDraft: true, batchPending: false };
   const pick = (text, state) => reflex.matchReflex(text, { ...base, ...state }).tool;
-  assert.equal(pick('undo', { sendPending: true, sendArmedAt: 100, lastActionAt: 200 }), 'undo_last_action');
+  assert.equal(pick('undo', { sendPending: true, sendArmedAt: 100, lastActionAt: 200 }), 'undo_send', 'a pending send wins, whatever happened after it');
   assert.equal(pick('undo', { sendPending: true, sendArmedAt: 300, lastActionAt: 200 }), 'undo_send');
-  assert.equal(pick('undo', { sendPending: true, sendArmedAt: 100 }), 'undo_send', 'the action\'s window has closed');
+  assert.equal(pick('undo', { sendPending: false, sendCommitting: true }), 'undo_send', 'claimed: undo_send says "too late"');
   assert.equal(pick('undo', { sendPending: false, lastActionAt: 200 }), 'undo_last_action');
-  assert.equal(pick('undo send', { sendPending: true, sendArmedAt: 100, lastActionAt: 200 }), 'undo_send');
+  assert.equal(pick('undo', { sendPending: false }), 'undo_last_action', 'the stack decides (it outlives the five-second window)');
   assert.equal(pick("Don't send it!", { sendPending: true, sendArmedAt: 100, lastActionAt: 200 }), 'undo_send');
-  assert.equal(pick('undo the archive', { sendPending: true, sendArmedAt: 300, lastActionAt: 200 }), 'undo_last_action');
+  assert.equal(pick('undo the archive', { sendPending: true, sendArmedAt: 300, lastActionAt: 200 }), 'undo_last_action', 'named: that action');
   addThread('u1t', 'Parth Nikumbh <parth@example.edu>', 'Thanks', 'Thank you for the class.');
   addThread('u2t', 'Bob Stone <bob@corp.com>', 'Next', 'Hi.');
   const sid = 'voice:undo';
   await turn({ sessionId: sid, userText: 'Send it.', focusPatch: focusOn('u1t', ['u1t', 'u2t']), draftPatch: { ...replyDraft('u1t'), to: ['parth@example.edu'] } });
   const before = modifyCalls();
-  await turn({ sessionId: sid, userText: 'Archive it.', draftPatch: null });
+  const archived = await turn({ sessionId: sid, userText: 'Archive it.', draftPatch: null });
   assert.equal(modifyCalls(), before + 1);
   const undo = await turn({ sessionId: sid, userText: 'Undo.', draftPatch: null });
-  assert.deepEqual(undo.of('tool_started').map((e) => e.name), ['undo_last_action']);
-  assert.deepEqual(undo.of('speak').map((e) => [e.kind, e.text, e.earcon]), [['ack', "Undid the archive — Parth's email is back.", 'undo'], ['canned', 'The email to parth@example.edu is still going out — say "undo send" to stop it.', undefined]]);
-  assert.ok(gmail.threads.get('u1t').messages[0].labelIds.includes('INBOX'), 'the archive was reversed');
-  assert.ok(doc(sid).pendingSend, 'the send was left alone');
-  const stop = await turn({ sessionId: sid, userText: 'Undo send.', draftPatch: null });
-  assert.deepEqual(stop.of('tool_started').map((e) => e.name), ['undo_send']);
-  assert.equal(doc(sid).pendingSend, undefined);
-  assert.equal(stop.of('draft').length, 1);
+  assert.deepEqual(undo.of('tool_started').map((e) => e.name), ['undo_send']);
+  assert.equal(doc(sid).pendingSend, undefined, 'the send was cancelled');
+  assert.equal(undo.of('draft').length, 1, 'the draft is back');
+  assert.ok(!gmail.threads.get('u1t').messages[0].labelIds.includes('INBOX'), 'the archive stands');
+  const again = await turn({ sessionId: sid, userText: 'Undo.', draftPatch: null });
+  assert.deepEqual(again.of('tool_started').map((e) => e.name), ['undo_last_action']);
+  assert.deepEqual(again.of('speak').map((e) => [e.kind, e.text, e.earcon]), [['ack', "Undid the archive — Parth's email is back.", 'undo']]);
+  assert.ok(gmail.threads.get('u1t').messages[0].labelIds.includes('INBOX'), 'now the archive was reversed');
+  assert.equal(again.of('undone')[0].undoId, archived.of('action')[0].undo.id, 'the entry the archive pushed');
+  assert.deepEqual(doc(sid).undoStack, [], 'popped');
 });
 
 await testAsync('review 13 · one tool result and the stored segment are bounded however large the thread is', async () => {

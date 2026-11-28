@@ -5,10 +5,10 @@
  * as src/lib/agent/types.ts specifies.
  */
 import 'server-only';
-import { ACTION_UNDO_WINDOW_MS, type AgentContext, type AgentTool, type ToolResult } from '@/lib/agent/types';
+import { ACTION_UNDO_WINDOW_MS, type AgentContext, type AgentTool, type SessionFocus, type ToolResult } from '@/lib/agent/types';
 import { advanceAfterRemoval, arriveAt } from '@/lib/agent/tools/focus';
 import { spokenDuration } from '@/lib/agent/speech-policy';
-import { persistLastAction } from '@/lib/agent/tools/record';
+import { recordAction } from '@/lib/agent/tools/record';
 import { SNOOZE_OPTION_IDS, type SnoozeOptionId as SnoozeOption } from '@/lib/snooze-options';
 import { BatchError, cancelBatch, executeBatch, getLatestPendingBatch, planBatch, type BatchAction, type BatchFilter } from './batch';
 import { briefToSpoken, briefToText, buildInboxBrief, waitingOnToSpoken } from './brief';
@@ -96,7 +96,10 @@ const startTriage: AgentTool<TriageArgs> = {
         return { content: 'Nothing needs the user right now; the queue is empty. Offer to clean up noise or just ask how you can help.' };
       }
       const first = queueItems[0];
-      const focus = { ...ctx.session.focus, folder: 'inbox' as const, threadId: first.threadId, queue, index: 0, queueSource: 'priority' as const };
+      // Voice: the triage order becomes the voice queue (server-owned, handled emails flagged); text: a priority queue.
+      const focus: SessionFocus = ctx.mode === 'voice'
+        ? { ...ctx.session.focus, folder: 'inbox', threadId: first.threadId, queue, index: 0, queueSource: 'voice', handled: [] }
+        : { ...ctx.session.focus, folder: 'inbox', threadId: first.threadId, queue, index: 0, queueSource: 'priority' };
       ctx.patchSession({ focus });
       ctx.emit({ type: 'brief', brief });
       ctx.emit({ type: 'focus', focus });
@@ -257,14 +260,13 @@ const confirmBatch: AgentTool<ConfirmArgs> = {
       const undoUntil = result.undoData ? at + ACTION_UNDO_WINDOW_MS : undefined;
       ctx.patchSession({ pendingBatch: undefined });
       ctx.emit({ type: 'batch_done', batchId, count: result.count, undoUntil });
-      ctx.emit({ type: 'action', action: result.action === 'unsubscribe' ? 'unsubscribe' : 'batch', threadIds: result.threadIds, label: result.label, undoUntil });
       if (result.undoData) {
-        // Written through so an Undo tap during the turn finds it (see tools/record.ts).
-        await persistLastAction(ctx, { kind: 'batch', threadIds: result.threadIds, label: result.label, undoData: result.undoData, at, undoUntil: undoUntil ?? at }).catch((e) =>
-          console.error('[intelligence/confirm_batch] lastAction write-through failed', e),
-        );
+        // lastAction (and, in voice, the undo stack) written through, the `action` event and the ledger line (tools/record.ts).
+        await recordAction(ctx, { kind: 'batch', threadIds: result.threadIds, label: result.label, undoData: result.undoData });
+      } else {
+        ctx.emit({ type: 'action', action: result.action === 'unsubscribe' ? 'unsubscribe' : 'batch', threadIds: result.threadIds, label: result.label });
+        ctx.log({ kind: 'batch', label: result.label });
       }
-      ctx.log({ kind: 'batch', label: result.label });
       // Threads that left the inbox leave the queue too; if the open one went, the focus advances.
       const removesFromList = (result.action === 'archive' || result.action === 'snooze') && ctx.session.focus.folder === 'inbox';
       const advance = removesFromList ? await advanceAfterRemoval(ctx, result.threadIds) : { hint: '', moved: false };
