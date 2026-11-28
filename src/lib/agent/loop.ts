@@ -25,7 +25,7 @@ import { getCachedBrief } from '@/lib/intelligence/brief';
 import { briefToSpoken } from '@/lib/intelligence/brief-text';
 import { getAccessTokenForUser } from '@/lib/server/google-tokens';
 import type { ClientTurnMetrics, ServerTurnMetrics, VoiceTurnEvent, VoiceTurnExtras } from '@/lib/voice/contract';
-import { loadStableUserContext, loadThreadContactNotes, touchFocusThreadContacts } from './context';
+import { loadStableUserContext, loadThreadContactNotes, loadVoiceStyle, touchFocusThreadContacts } from './context';
 import { recordAgentError, recordTurnMetrics } from './diagnostics';
 import type { EventSink } from './events';
 import { introNow } from './intros';
@@ -771,6 +771,7 @@ async function runModelTurn(state: TurnState, text: string): Promise<void> {
     userName: ctx.userName,
     draftingPreferences: stable.draftingPreferences,
     styleProfileText: stable.styleProfileText,
+    voiceStyle: ctx.voiceStyle,
   });
   await runModelSteps(state, system);
 }
@@ -814,7 +815,7 @@ async function runReflexTool(state: TurnState, call: HistoryToolCall): Promise<T
   const focusNow = ctx.session.focus.threadId;
   if (!result.intro && !result.endTurn && focusNow && focusNow !== focusBefore) {
     // No model here to introduce the email that came on screen: its intro is written now (fast model, or code).
-    const intro = await introNow(ctx, focusNow);
+    const intro = await introNow(ctx, focusNow, true);
     if (intro) say(state, intro, 'intro', { threadId: focusNow });
   }
   return result;
@@ -847,6 +848,11 @@ async function runReflexTurn(state: TurnState, text: string, action: ReflexActio
   if (action.kind === 'tool') {
     call = { id: reflexCallId(), name: action.tool, args: action.args };
     result = await runReflexTool(state, call);
+  } else if (action.kind === 'attention') {
+    // The user's own word overrides the client's measurement until the page is hidden or 2 min pass (client-side).
+    ctx.attention = action.mode;
+    ctx.emit({ type: 'attention', mode: action.mode });
+    say(state, 'Okay.');
   } else {
     say(state, action.text);
   }
@@ -895,7 +901,7 @@ async function runEventTurn(state: TurnState, event: VoiceTurnEvent): Promise<vo
   if (event === 'focus_changed' && alreadyCovered) return;
   if (!threadId) say(state, await briefLine(ctx.uid, ctx.now.getTime()));
   else if (alreadyCovered) say(state, READY_LINE);
-  else say(state, introLineFor(arrival) ?? (await introNow(ctx, threadId)) ?? READY_LINE, 'intro', { threadId });
+  else say(state, introLineFor(ctx, arrival, false) ?? (await introNow(ctx, threadId, false)) ?? READY_LINE, 'intro', { threadId });
   const lead = await ensureOpened(state);
   appendUserBlocks(seg, [...lead, textBlock(EVENT_NOTES[event])]);
   appendAssistant(seg, state.spoken.join(' '));
@@ -1017,6 +1023,8 @@ async function claimOrKnown(ctx: AgentContext, turnId: string): Promise<RecentTu
 /** Loads, runs and saves one turn under the session lock. `run` is its in-process record when it has a turn id. */
 async function executeTurn(params: RunTurnParams, turnId: string | undefined, run: TurnRun | undefined): Promise<TurnResult> {
   const timer = new TurnTimer(params.startedAt ?? Date.now(), turnId);
+  // How the user wants the agent to talk: read while the lock and the session load (voice only).
+  const style = params.mode === 'voice' ? loadVoiceStyle(params.uid) : Promise.resolve(undefined);
   const lock = await acquireSessionLock(`${params.uid}/${params.sessionId}`, params.lockWaitMs ?? SESSION_LOCK_WAIT_MS);
   if (!lock.acquired) return answerStillWorking(params, timer);
   const out: { spoken: string[]; session: AgentSession | null; duplicate: boolean } = { spoken: [], session: null, duplicate: false };
@@ -1034,6 +1042,11 @@ async function executeTurn(params: RunTurnParams, turnId: string | undefined, ru
       live.turnId = turnId;
       const state: TurnState = { ctx, live, params, timer, spoken: out.spoken, background: [], run };
       ctx.say = (line) => say(state, line.text, line.kind, line.ref, line.earcon);
+      if (params.mode === 'voice') {
+        // Brief (looking) or Full (listening only), as the client measured it; absent = Full (VOICE-UX §10).
+        ctx.attention = params.voice?.attention;
+        ctx.voiceStyle = await style;
+      }
       out.session = ctx.session;
       await runInContext(state);
     });

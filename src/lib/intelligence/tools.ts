@@ -7,6 +7,7 @@
 import 'server-only';
 import { ACTION_UNDO_WINDOW_MS, type AgentContext, type AgentTool, type ToolResult } from '@/lib/agent/types';
 import { advanceAfterRemoval, arriveAt } from '@/lib/agent/tools/focus';
+import { spokenDuration } from '@/lib/agent/speech-policy';
 import { persistLastAction } from '@/lib/agent/tools/record';
 import { SNOOZE_OPTION_IDS, type SnoozeOptionId as SnoozeOption } from '@/lib/snooze-options';
 import { BatchError, cancelBatch, executeBatch, getLatestPendingBatch, planBatch, type BatchAction, type BatchFilter } from './batch';
@@ -271,9 +272,9 @@ const confirmBatch: AgentTool<ConfirmArgs> = {
         result.skipped.length ? `${result.skipped.length} skipped (no one-click unsubscribe)` : '',
         result.failed.length ? `${result.failed.length} failed (${result.failed.map((f) => f.reason).slice(0, 2).join('; ')})` : '',
       ].filter(Boolean);
-      const spoken = `${result.label}.${result.undoData ? ' Say undo in the next five seconds if you change your mind.' : ''}${problems.length ? ` ${problems.join(', ')}.` : ''}`;
+      const spoken = `${result.label}.${result.undoData ? ` Say undo in the next ${spokenDuration(ACTION_UNDO_WINDOW_MS)} if you change your mind.` : ''}${problems.length ? ` ${problems.join(', ')}.` : ''}`;
       return {
-        content: `${result.label}. ${problems.join('. ')}${result.undoData ? ' Undo is available for 5 s via undo_last_action.' : ''}${advance.hint} Spoken: "${spoken}"`,
+        content: `${result.label}. ${problems.join('. ')}${result.undoData ? ` Undo is available for ${spokenDuration(ACTION_UNDO_WINDOW_MS)} via undo_last_action.` : ''}${advance.hint} Spoken: "${spoken}"`,
         endTurn: advance.moved && ctx.mode === 'text',
       };
     } catch (e) {

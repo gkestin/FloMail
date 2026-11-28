@@ -6,9 +6,9 @@
 import { archiveThread, moveToInbox, starThread, unstarThread } from '@/lib/gmail';
 import { undoBatch } from '@/lib/intelligence/batch';
 import type { EmailThread } from '@/types';
-import { sendIsPending, type AgentContext, type AgentTool, type JSONSchema, type LastAction, type ToolResult, type UndoableActionKind } from '../types';
-import { actionAck } from '../speech-policy';
-import { MORE_PROPERTY, alreadyDone, boolArg, clockOf, describeThread, errorText, fail, isToolResult, lowerFirst, ok, requireFocusThread, spokenFirstName, voiceResult } from './helpers';
+import { ACTION_UNDO_WINDOW_MS, sendIsPending, type AgentContext, type AgentTool, type JSONSchema, type LastAction, type ToolResult, type UndoableActionKind } from '../types';
+import { actionAck, spokenDuration, undoAck } from '../speech-policy';
+import { MORE_PROPERTY, alreadyDone, boolArg, clockOf, describeThread, errorText, fail, isToolResult, ok, requireFocusThread, spokenFirstName, voiceResult } from './helpers';
 import { NO_ADVANCE, advanceAfterRemoval, continueInVoice } from './focus';
 import { persistLastAction, recordAction, speakAck } from './record';
 import { getSession } from '../session';
@@ -62,9 +62,9 @@ async function runSimple(ctx: AgentContext, key: keyof typeof SIMPLE_ACTIONS, ar
   const inFocus = thread.id === ctx.session.focus.threadId;
   speakAck(ctx, thread.id, actionAck({ kind: action.kind as Exclude<UndoableActionKind, 'batch'>, inFocus, who: spokenFirstName(thread) }, ctx.attention, ctx.voiceStyle));
   const advance = leavesCurrentList(ctx, key) ? await advanceAfterRemoval(ctx, [thread.id]) : NO_ADVANCE;
-  const content = `${action.verb} ${describeThread(thread)}. Undoable for five seconds.${advance.hint}`;
+  const content = `${action.verb} ${describeThread(thread)}. Undoable for ${spokenDuration(ACTION_UNDO_WINDOW_MS)}.${advance.hint}`;
   if (ctx.mode !== 'voice') return ok(content, advance.moved);
-  return { content, ...continueInVoice(advance, boolArg(args, 'more')) };
+  return { content, ...continueInVoice(ctx, advance, boolArg(args, 'more')) };
 }
 
 /** Archive/snooze take the thread out of the inbox list; move_to_inbox takes it out of an archive/all list. */
@@ -124,12 +124,17 @@ export async function undoLastAction(ctx: AgentContext): Promise<ToolResult> {
     return fail(`Could not undo "${last.label}": ${errorText(e)}.`);
   }
   await persistLastAction(ctx, null).catch((e) => console.error('[agent/undo] lastAction clear failed', e));
-  ctx.emit({ type: 'undone', label: last.label });
+  ctx.emit({ type: 'undone', label: last.label, threadIds: last.threadIds });
   ctx.log({ kind: 'undo', label: `Undid: ${last.label}`, threadId: last.threadIds[0] });
   // Say which of the two undoable things this was: a send may still be on its way out.
   const pending = live?.pendingSend;
   const stillSending = sendIsPending(pending) ? ` The email to ${pending.to.join(', ')} is still going out — say "undo send" to stop it.` : '';
-  return voiceResult(ctx, `Undone: ${last.label}.${stillSending}`, `Undone: ${lowerFirst(last.label)}.${stillSending}`, false);
+  const content = `Undone: ${last.label}.${stillSending}`;
+  if (ctx.mode !== 'voice') return { content };
+  // The undo's ack: the real verb, about the email that came back; never a re-introduction.
+  const back = last.threadIds[0] ? await ctx.getThread(last.threadIds[0]).catch(() => null) : null;
+  if (last.threadIds[0]) speakAck(ctx, last.threadIds[0], undoAck({ kind: last.kind, who: spokenFirstName(back), count: last.threadIds.length }, ctx.attention, ctx.voiceStyle));
+  return stillSending ? { content, spoken: stillSending.trim(), endTurn: true } : { content, endTurn: true };
 }
 
 const EMPTY_SCHEMA: JSONSchema = { type: 'object', properties: {}, required: [] };
@@ -168,7 +173,7 @@ export const unstarEmailTool: AgentTool = {
 
 export const undoLastActionTool: AgentTool = {
   name: 'undo_last_action',
-  description: 'Reverse the most recent archive / star / snooze / move / batch while its five-second undo window is open. A bare "undo" means the NEWER of that action and a pending send (undo_send); "undo the archive" means this. If there is nothing to undo the result says so.',
+  description: 'Reverse the most recent archive / star / snooze / move / batch while its undo window is open. A bare "undo" means the NEWER of that action and a pending send (undo_send); "undo the archive" means this. If there is nothing to undo the result says so.',
   input_schema: EMPTY_SCHEMA,
   statusLabel: 'Undoing…',
   execute: async (ctx) => undoLastAction(ctx),

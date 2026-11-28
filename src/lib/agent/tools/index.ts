@@ -9,6 +9,7 @@ import { discardDraftTool, getDraftContentTool, prepareDraftTool, updateDraftToo
 import { goToInboxTool, goToNextEmailTool, goToPreviousEmailTool, openThreadTool } from './navigate';
 import { getEmailContentTool, getSessionLedgerTool, showSummaryTool } from './read';
 import { readDraftAloudTool, readEmailAloudTool } from './read-aloud';
+import { setVoicePreferenceTool } from './preference';
 import { recallSessionTool } from './recall';
 import { browseUrlTool, searchEmailsTool, webSearchTool } from './search';
 import { sendEmailTool, undoSendTool } from './send';
@@ -42,6 +43,7 @@ const BRAIN_TOOLS: AgentTool[] = [
   browseUrlTool,
   getSessionLedgerTool,
   recallSessionTool,
+  setVoicePreferenceTool,
 ];
 
 /** Inbox-level intelligence (brief, triage, waiting-on, batch, contacts, style). */

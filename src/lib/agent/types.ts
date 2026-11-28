@@ -495,6 +495,8 @@ export interface AgentContext {
   attention?: AttentionMode;
   /** Voice: the user's standing preferences about how the agent talks (speech-policy.ts reads them). */
   voiceStyle?: VoiceStyle;
+  /** Set by update_draft in this turn: the draft before the edit (read_draft_aloud then says only what changed). */
+  draftRevision?: { before: EmailDraft };
   /** Fetch the thread currently in focus (cached per turn). */
   getFocusThread: () => Promise<EmailThread | null>;
   /** Fetch an arbitrary thread (cached per turn). */

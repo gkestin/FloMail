@@ -185,6 +185,7 @@ async function updateDraft(ctx: AgentContext, args: Record<string, unknown>): Pr
     unsaved = notSavedNote(e);
   }
   setDraft(ctx, next);
+  ctx.draftRevision = { before: current };
   const changed = Object.entries(patch).filter(([, v]) => v !== undefined).map(([k]) => k).join(', ');
   ctx.log({ kind: 'draft', label: `Updated the draft (${changed})`, threadId: next.threadId });
   return ok(`Draft updated (${changed}). ${summarise(next)}${unsaved}`);

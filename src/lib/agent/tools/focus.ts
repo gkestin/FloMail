@@ -12,7 +12,8 @@
 import { getCachedBrief } from '@/lib/intelligence/brief';
 import type { EmailThread } from '@/types';
 import { cachedIntroFor } from '../intros';
-import { gistOf, itemHeader } from '../item';
+import { gistOf, introFacts, itemHeader } from '../item';
+import { introLine, introPrefix } from '../speech-policy';
 import type { AgentContext, InboxBrief, SessionFocus } from '../types';
 import { describeThread } from './helpers';
 
@@ -120,21 +121,34 @@ export async function advanceAfterRemoval(ctx: AgentContext, removed: readonly s
   const label = snippetLabel(arrival.thread);
   ctx.log({ kind: 'navigate', label: `Opened ${label.split(' — ')[0]}`, threadId: focus.threadId });
   const pos = focus.queue.length ? ` (${focus.index + 1} of ${focus.queue.length})` : '';
-  return { hint: ` Now viewing ${label}${pos}.${continueHint(ctx)}`, moved: true, threadId: focus.threadId, arrival };
+  return { hint: ` Now viewing ${label}${pos}.${continueHint(ctx, arrival, true)}`, moved: true, threadId: focus.threadId, arrival };
 }
 
-/** Voice keeps going (the new thread's content follows the tool result); text hands over to the screen. */
-export function continueHint(ctx: AgentContext): string {
-  return ctx.mode === 'voice'
-    ? ' Its content follows this result. The app has already confirmed the action to the user — do not confirm it. Introduce this email in one line (who it is from, what they want), then stop. Do not ask "next one?".'
-    : '';
+/**
+ * Voice keeps going (the new thread's content follows the tool result); text hands
+ * over to the screen. The model is given the exact opening words of the intro
+ * (the speech policy's prefix: "Next, from Maya Chen —", or what the user's
+ * preferences make of it), so its line sounds like the app's own.
+ */
+export function continueHint(ctx: AgentContext, arrival?: Arrival, afterMove = true): string {
+  if (ctx.mode !== 'voice') return '';
+  const facts = arrival?.thread ? introFacts(arrival.thread, ctx.userEmail) : null;
+  const opening = facts ? introPrefix(facts, { attention: ctx.attention, style: ctx.voiceStyle, afterMove }) : '';
+  const how = opening ? `in one line that starts "${opening} — " followed by its gist (what they say or want)` : 'in one line (who it is from, what they want)';
+  return ` Its content follows this result. The app has already confirmed the action to the user — do not confirm it. Introduce this email ${how}, then stop. Do not ask "next one?".`;
 }
 
 export const LAST_ONE = 'That was the last one.';
 
-/** The line that introduces an email that just came into focus, when it can be said without a model call. */
-export function introLineFor(arrival: Arrival | undefined): string | null {
-  return arrival?.cachedIntro ?? null;
+/**
+ * The line that introduces an email that just came into focus, when it can be
+ * said without a model call (speech-policy.ts introLine: the body verbatim when
+ * short, the cached gist when long). Null when only a model can write it.
+ */
+export function introLineFor(ctx: AgentContext, arrival: Arrival | undefined, afterMove: boolean): string | null {
+  if (!arrival?.thread) return arrival?.cachedIntro ?? null;
+  const facts = introFacts(arrival.thread, ctx.userEmail, gistOf(arrival.cachedIntro));
+  return facts ? introLine(facts, { attention: ctx.attention, style: ctx.voiceStyle, afterMove }) : null;
 }
 
 export interface VoiceContinuation {
@@ -154,10 +168,10 @@ export interface VoiceContinuation {
  *  - otherwise → the model continues and introduces the next email from its content.
  * `more` (the user asked for a further step in the same request) always keeps the turn.
  */
-export function continueInVoice(advance: Advance, more: boolean): VoiceContinuation {
+export function continueInVoice(ctx: AgentContext, advance: Advance, more: boolean): VoiceContinuation {
   if (!advance.moved) return { endTurn: !more };
   if (!advance.threadId) return { spoken: LAST_ONE, endTurn: !more };
-  const intro = introLineFor(advance.arrival);
+  const intro = introLineFor(ctx, advance.arrival, true);
   if (!intro) return { endTurn: false };
   return more ? { endTurn: false } : { intro: { threadId: advance.threadId, text: intro }, endTurn: true };
 }

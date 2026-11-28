@@ -13,8 +13,10 @@
 
 import type { AIDraftingPreferences, EmailDraft, EmailMessage, EmailThread } from '@/types';
 import { OPENED_PREFIX, STATE_PREFIX } from './memory';
+import { spokenDuration } from './speech-policy';
 import { asData, isDraftMessage, messageBodyText } from './text';
-import { sendIsPending, type AgentMode, type AgentSession, type MailFolderId, type SessionFocus } from './types';
+import { ACTION_UNDO_WINDOW_MS, SEND_UNDO_WINDOW_MS, sendIsPending, type AgentMode, type AgentSession, type MailFolderId, type SessionFocus, type VoiceStyle } from './types';
+import { voiceStyleSection } from './voice-style';
 
 export interface ContactNote {
   email: string;
@@ -29,6 +31,8 @@ export interface StablePromptInput {
   draftingPreferences?: AIDraftingPreferences;
   /** Learned writing style (lib/intelligence/style-profile getStylePromptText). */
   styleProfileText?: string;
+  /** Voice: the user's standing preferences about how the agent talks (set_voice_preference). */
+  voiceStyle?: VoiceStyle;
 }
 
 const FOLDER_NAMES: Record<string, string> = {
@@ -65,7 +69,7 @@ CORE RULES:
 - Use tools for ACTIONS (draft, send, archive, star, snooze, navigate, search, read). Answer questions and give summaries directly in text, except when the user asks for a summary card (then call show_summary with the text).
 - Never state an outcome before the tool result confirms it. When you confirm, name the object ("Archived the Klarna promo"), not just "Done".
 - You can chain tools (search the web, then draft; search emails, then summarize). After each tool result decide what to do next.
-- Every send is undoable for five seconds after you call send_email; archive, star, snooze and move execute immediately and are undoable for five seconds with undo_last_action. Snooze needs no confirmation.
+- Every send is undoable for ${spokenDuration(SEND_UNDO_WINDOW_MS)} after you call send_email; archive, star, snooze and move execute immediately and are undoable for ${spokenDuration(ACTION_UNDO_WINDOW_MS)} with undo_last_action. Snooze needs no confirmation.
 - Actions are safe to repeat: if the email is already archived, starred or snoozed the tool says so ("Already archived (10:42).") — just tell the user.
 - KEEP GOING, don't ask: after archive or snooze the app already opens the next email (the tool result tells you which, and its content follows). Never ask "next one?".
 - When the user asks "what did you do?", call get_session_ledger and recap briefly.
@@ -100,8 +104,9 @@ const MODE_VOICE = `MODE: VOICE. Every word you write is spoken aloud by a speec
 - Fast actions (archive, star, snooze, undo, next, previous, reading aloud): call the tool FIRST and say nothing before it. THE APP CONFIRMS THEM ITSELF (a sound or one word, the moment they happen): never confirm them yourself, never repeat the email's title. If the result says another email is now on screen, only introduce that one.
 - Only before a slow tool (web_search, browse_url, search_emails, prepare_draft, update_draft, get_inbox_brief) you may say a two-to-four word lead-in, and vary it ("One sec." / "Looking that up." / "Drafting that.").
 - READING: reading an email or a draft word for word is done by the app, not by you. "Read it" → read_email_aloud. Never re-type an email or a draft yourself. Use get_email_content / get_draft_content only for your own reasoning (summaries, questions about the content). A long email: offer "summary or the whole thing?" only if the user did not already ask you to read it.
-- DRAFTS: after prepare_draft or update_draft call read_draft_aloud. It reads the draft and asks "Send it, or change something?" for you — add nothing.
-- SENDING: only after the user confirms. After send_email say exactly: "Sent — say undo within five seconds if you change your mind."
+- DRAFTS: after prepare_draft or update_draft call read_draft_aloud. It presents the draft the way the user can take it in (read aloud when they are only listening, just the changed words after an edit) and asks "Send it to …?" for you — add nothing. When the user asks to HEAR the draft ("read it back"), call it with read=true.
+- SENDING: only after the user confirms. send_email ends your turn: the app confirms the send itself, and "undo" stops it for ${spokenDuration(SEND_UNDO_WINDOW_MS)}.
+- STANDING PREFERENCES: whenever the user tells you how to talk ("don't say the title", "be briefer", "stop asking if I want it read", "never say next"), call set_voice_preference so it sticks across sessions, and follow it from then on. Add nothing: the app confirms it.
 - A NEW EMAIL ON SCREEN (after archive, snooze, skip, or when one is opened): one line of gist — who it is from and what they want — then stop and listen. No "next one?", no "want me to read it?". If the list is finished, the app says so.
 - A confirmation is ONE short sentence that names the object — for the things the app does not confirm itself (a draft, a search, a preference).
 - When an action also needs something else in the same request ("archive it and read the next one"), set more=true on the first tool so you keep the turn.
@@ -115,7 +120,7 @@ const MODE_TEXT = `MODE: TEXT. You are WRITING in a chat panel next to the email
 - Keep written replies short and useful. Light markdown is fine.
 - The draft card is on screen: after prepare_draft/update_draft do NOT repeat the draft body in prose; say "Here's the draft" and ask "Ready to send, or would you like changes?"
 - Summaries and answers go directly in your reply. Use show_summary only when the user asks for a summary card or the thread is long.
-- After send_email the card shows a 5-second Undo; mention it in a few words.
+- After send_email the card shows Undo for ${spokenDuration(SEND_UNDO_WINDOW_MS)}; mention it in a few words.
 - The user sends by saying so ("send it") or with the Send button. If they have not, send_email is refused and the app asks them itself.`;
 
 export function formatNow(now: Date, tz?: string): string {
@@ -298,6 +303,7 @@ export function buildStableSystem(input: StablePromptInput): string {
     input.mode === 'voice' ? MODE_VOICE : MODE_TEXT,
     buildUserPreferencesContext(input.draftingPreferences, input.userEmail, input.userName),
     styleSection(input.styleProfileText),
+    input.mode === 'voice' ? voiceStyleSection(input.voiceStyle) : '',
   ]);
 }
 

@@ -14,13 +14,14 @@ import { sentMessages } from '../intro-text';
 import { messageBodyText } from '../prompt';
 import { draftSignature } from '../memory';
 import { plainLabel, splitParagraphs, stripQuotedAndSignature, wordCount } from '../text';
+import { paragraphsOf, sentencesOf } from '../read-plan';
+import { changedSentences, isBrief, sendQuestion } from '../speech-policy';
 import type { AgentContext, AgentTool, ToolResult } from '../types';
 import { currentDraft } from './draft';
-import { describeThread, fail, isToolResult, requireFocusThread, stringArg } from './helpers';
+import { boolArg, describeThread, fail, isToolResult, requireFocusThread, stringArg } from './helpers';
 
 /** At most this many spoken parts per call (each ≤ 900 characters); "keep reading" continues from there. */
 export const MAX_PARTS_PER_READ = 40;
-export const SEND_OR_CHANGE = 'Send it, or change something?';
 export const KEEP_READING_LINE = "That's the first part — say 'keep reading' for the rest.";
 /** ~ speaking rate, to estimate when a read-back's closing question is heard. */
 const MS_PER_WORD = 330;
@@ -143,20 +144,50 @@ export function spokenRecipients(addresses: string[], thread: EmailThread | null
   return joinNames(addresses.map((a) => plainLabel(nameFor(a, thread))));
 }
 
-/** Pure: what is spoken for a draft — who it goes to (the safety check before a send), then the body. */
+/** "Send it to Sarah Chen, copying Cara?" — the app's question; recipients are always said before a send (VOICE-UX §10). */
+export function sendQuestionFor(draft: Pick<EmailDraft, 'to' | 'cc'>, thread: EmailThread | null): string {
+  return sendQuestion(spokenRecipients(draft.to, thread), draft.cc?.length ? spokenRecipients(draft.cc, thread) : undefined);
+}
+
+/** Pure: the body of a draft as spoken — its paragraphs, then one line per attachment. */
+export function draftBodyParts(draft: EmailDraft): string[] {
+  const attachments = (draft.attachments || []).map((a) => `Attachment: ${a.filename}.`);
+  return [...splitParagraphs((draft.body || '').trim()), ...attachments];
+}
+
+/** Pure: what is spoken for a draft read in full — who it goes to (the safety check before a send), then the body. */
 export function draftParts(draft: EmailDraft, thread: EmailThread | null): string[] {
   const to = spokenRecipients(draft.to, thread);
   const cc = draft.cc?.length ? `, copying ${spokenRecipients(draft.cc, thread)}` : '';
   const subject = draft.type === 'reply' ? '' : ` Subject: ${draft.subject}.`;
-  const attachments = (draft.attachments || []).map((a) => `Attachment: ${a.filename}.`);
-  return [`To ${to}${cc}.${subject}`, ...splitParagraphs((draft.body || '').trim()), ...attachments];
+  return [`To ${to}${cc}.${subject}`, ...draftBodyParts(draft)];
 }
 
-async function readDraftAloud(ctx: AgentContext): Promise<ToolResult> {
+function bodySentences(body: string | undefined): string[] {
+  return paragraphsOf((body || '').trim()).flatMap(sentencesOf);
+}
+
+/**
+ * Pure: what presenting a draft says before the send question (docs/VOICE-UX.md §8.1):
+ * after a voice revision only the changed sentences; a new draft is read when the
+ * user is only listening (Full) and not read when they can see it (Brief); `read`
+ * (the user asked to hear it) reads recipients and body in both modes.
+ */
+export function presentDraftParts(draft: EmailDraft, thread: EmailThread | null, how: { read: boolean; brief: boolean; before?: EmailDraft }): string[] {
+  if (how.read) return draftParts(draft, thread);
+  if (how.before) {
+    const changed = changedSentences(bodySentences(how.before.body), bodySentences(draft.body));
+    return changed.length ? [changed.join(' ')] : [];
+  }
+  return how.brief ? [] : draftBodyParts(draft);
+}
+
+async function readDraftAloud(ctx: AgentContext, args: Record<string, unknown>): Promise<ToolResult> {
   const current = await currentDraft(ctx);
   if (!current) return fail('There is no draft right now. Call prepare_draft first.');
   const thread = ctx.session.focus.threadId ? await ctx.getFocusThread() : null;
-  const all = draftParts(current.draft, thread);
+  const read = boolArg(args, 'read');
+  const all = presentDraftParts(current.draft, thread, { read, brief: isBrief(ctx.attention), before: read ? undefined : ctx.draftRevision?.before });
   const parts = all.slice(0, MAX_PARTS_PER_READ);
   parts.forEach((text, i) => {
     ctx.emit({
@@ -168,15 +199,17 @@ async function readDraftAloud(ctx: AgentContext): Promise<ToolResult> {
     });
   });
   if (all.length > parts.length) ctx.emit({ type: 'speak', text: 'The rest of the draft is on screen.', kind: 'canned' });
-  const words = parts.reduce((n, p) => n + wordCount(p), 0);
+  const question = sendQuestionFor(current.draft, thread);
+  const words = parts.reduce((n, p) => n + wordCount(p), 0) + wordCount(question);
   // The app's own literal question, about exactly this draft: the only way a bare "yes" may send (types.ts LastOffer).
   const heardInMs = words * MS_PER_WORD;
   const now = Date.now();
   ctx.patchSession({ lastOffer: { kind: 'send', threadId: ctx.session.focus.threadId, draftSig: draftSignature(current.draft), at: now + heardInMs, notBefore: now + heardInMs / 2 } });
+  const said = parts.length ? `Reading ${words} words of the draft aloud (word for word)` : 'The draft is on screen; nothing of it was read aloud';
   return {
-    content: `Reading the draft aloud (${words} words, word for word), then asking "${SEND_OR_CHANGE}". The user can interrupt.`,
+    content: `${said}, then asking "${question}". The user can interrupt.`,
     endTurn: true,
-    spoken: SEND_OR_CHANGE,
+    spoken: question,
   };
 }
 
@@ -201,9 +234,9 @@ export const readEmailAloudTool: AgentTool = {
 export const readDraftAloudTool: AgentTool = {
   name: 'read_draft_aloud',
   description:
-    'Read the current draft out loud, word for word (recipients first, then the body as it is on screen), and ask "Send it, or change something?". The app speaks it; you do not repeat it. Ends your turn. Call it after prepare_draft / update_draft and for "read it back". An unsent Gmail draft in the open thread counts as the current draft.',
-  input_schema: { type: 'object', properties: {}, required: [] },
+    'Present the current draft and ask "Send it to …?" (always naming the recipients). Call it after prepare_draft / update_draft: the app decides how much to read (the whole draft when the user is only listening, just the changed words after an edit, nothing more when they can see it). For "read it back" / "read me the draft" pass read=true: recipients first, then the body word for word. The app speaks it; you do not repeat it. Ends your turn. An unsent Gmail draft in the open thread counts as the current draft.',
+  input_schema: { type: 'object', properties: { read: { type: 'boolean', description: 'true when the user asked to hear the draft.' } }, required: [] },
   statusLabel: 'Reading your draft…',
   modes: ['voice'],
-  execute: async (ctx) => readDraftAloud(ctx),
+  execute: readDraftAloud,
 };

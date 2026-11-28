@@ -10,14 +10,16 @@
  * "archive it and snooze the next" — goes to the model.
  */
 import type { SnoozeOptionId } from '@/lib/snooze-options';
-import type { LastOffer, ReadCursor } from './types';
+import type { AttentionMode, LastOffer, ReadCursor } from './types';
 
 export type ReflexAction =
   | { kind: 'tool'; tool: string; args: Record<string, unknown> }
   /** A spoken answer that needs no tool ("no" to an offer). */
   | { kind: 'say'; text: string }
   /** "stop" / "wait" with nothing to stop: the client already cut the audio; nothing to do or say. */
-  | { kind: 'silent' };
+  | { kind: 'silent' }
+  /** "I'm not looking" / "I'm looking": switch Brief / Full (docs/VOICE-UX.md §10). */
+  | { kind: 'attention'; mode: AttentionMode };
 
 export interface ReflexState {
   hasThread: boolean;
@@ -66,6 +68,8 @@ const YES = /^(yes|yeah|yep|yup|sure|go ahead|do it|go for it|sounds good|looks 
 const NO = /^(no|nope|nah|not now|not yet|no thanks|dont)$/;
 const STOP = /^(stop|stop talking|cancel|never mind|nevermind|wait|hold on|pause|quiet|be quiet)$/;
 const SNOOZE = /^snooze( (it|this|that))?( (until|till|til|to|for))? (.+)$/;
+const NOT_LOOKING = /^(im|i am) (not looking|just listening|listening)( at (it|the screen|my phone))?( now| only)?$/;
+const LOOKING = /^(im|i am) (looking|watching)( at (it|the screen|my phone))?( now)?$/;
 
 const SNOOZE_PRESETS: ReadonlyArray<[RegExp, SnoozeOptionId]> = [
   [/^tomorrow( morning)?$/, 'tomorrow'],
@@ -158,13 +162,15 @@ export function matchReflex(text: string, state: ReflexState): ReflexAction | nu
   if (echoed) return echoed;
   const utterance = normalizeUtterance(text);
   if (!utterance || utterance.split(' ').length > MAX_REFLEX_WORDS) return null;
+  if (NOT_LOOKING.test(utterance)) return { kind: 'attention', mode: 'eyes-free' };
+  if (LOOKING.test(utterance)) return { kind: 'attention', mode: 'screen' };
   if (STOP.test(utterance)) return stopAction(utterance, state);
   if (UNDO_SEND.test(utterance)) return tool('undo_send');
   if (UNDO_ACTION.test(utterance)) return tool('undo_last_action');
   if (UNDO.test(utterance)) return undoAction(state);
   if (state.lastOffer && (YES.test(utterance) || NO.test(utterance))) return answerToOffer(YES.test(utterance), state);
   if (SEND.test(utterance)) return state.hasDraft && !state.sendPending ? tool('send_email', { confirm: 'confirmed' }) : null;
-  if (READ_DRAFT.test(utterance)) return state.hasDraft ? tool('read_draft_aloud') : null;
+  if (READ_DRAFT.test(utterance)) return state.hasDraft ? tool('read_draft_aloud', { read: true }) : null;
   return threadAction(utterance, state);
 }
 

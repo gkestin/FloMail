@@ -1,5 +1,5 @@
 /**
- * snooze_email / unsnooze_email. Executes immediately and is undoable (5 s),
+ * snooze_email / unsnooze_email. Executes immediately and is undoable (ACTION_UNDO_WINDOW_MS),
  * replacing v1's confirmation card.
  *
  * Preset table = THE shared table in lib/snooze-options.ts (same as the picker;
@@ -14,8 +14,8 @@ import { clearUnsnoozedLabel } from '@/lib/gmail';
 import { deleteSnoozeRecord, getSnoozeRecord, snoozeThreadForUser, unsnoozeThreadForUser, unsnoozedRecordRef } from '@/lib/server/snooze';
 import { SNOOZE_OPTION_IDS, formatSnoozeTime, isSnoozeOptionId, resolveAgentSnoozeDate } from '@/lib/snooze-options';
 import type { EmailThread } from '@/types';
-import type { AgentContext, AgentTool, LastAction, ToolResult } from '../types';
-import { actionAck, spokenWhen } from '../speech-policy';
+import { ACTION_UNDO_WINDOW_MS, type AgentContext, type AgentTool, type LastAction, type ToolResult } from '../types';
+import { actionAck, spokenDuration, spokenWhen } from '../speech-policy';
 import { MORE_PROPERTY, boolArg, describeThread, errorText, fail, isToolResult, ok, requireFocusThread, spokenFirstName, stringArg } from './helpers';
 import { NO_ADVANCE, advanceAfterRemoval, continueInVoice } from './focus';
 import { recordAction, speakAck } from './record';
@@ -108,9 +108,9 @@ async function snoozeEmail(ctx: AgentContext, args: Record<string, unknown>): Pr
   const inFocus = thread.id === ctx.session.focus.threadId;
   speakAck(ctx, thread.id, actionAck({ kind: 'snooze', inFocus, who: spokenFirstName(thread), when: spokenWhen(until, ctx.now, tz) }, ctx.attention, ctx.voiceStyle));
   const advance = ctx.session.focus.folder === 'inbox' ? await advanceAfterRemoval(ctx, [thread.id]) : NO_ADVANCE;
-  const content = `Snoozed until ${when}. It will return to the inbox then. Undoable for five seconds.${advance.hint}`;
+  const content = `Snoozed until ${when}. It will return to the inbox then. Undoable for ${spokenDuration(ACTION_UNDO_WINDOW_MS)}.${advance.hint}`;
   if (ctx.mode !== 'voice') return ok(content, advance.moved);
-  return { content, ...continueInVoice(advance, boolArg(args, 'more')) };
+  return { content, ...continueInVoice(ctx, advance, boolArg(args, 'more')) };
 }
 
 /** Idempotency: the thread is out of the inbox and its snooze record already points at (about) this time. */
@@ -142,14 +142,14 @@ async function unsnoozeEmail(ctx: AgentContext): Promise<ToolResult> {
     undoData: record ? { snoozeUntil: record.snoozeUntil.toMillis() } : undefined,
   });
   speakAck(ctx, thread.id, actionAck({ kind: 'unsnooze', inFocus: true, who: spokenFirstName(thread) }, ctx.attention, ctx.voiceStyle));
-  const content = `${describeThread(thread)} is back in the inbox. Undoable for five seconds.`;
+  const content = `${describeThread(thread)} is back in the inbox. Undoable for ${spokenDuration(ACTION_UNDO_WINDOW_MS)}.`;
   return ctx.mode === 'voice' ? { content, endTurn: true } : ok(content);
 }
 
 export const snoozeEmailTool: AgentTool = {
   name: 'snooze_email',
   description:
-    'Snooze the open email: it leaves the inbox and returns at the chosen time. Executes immediately (undoable for five seconds) — no confirmation step. Safe to repeat. ' +
+    `Snooze the open email: it leaves the inbox and returns at the chosen time. Executes immediately (undoable for ${spokenDuration(ACTION_UNDO_WINDOW_MS)}) — no confirmation step. Safe to repeat. ` +
     'Presets (user local time): later_today = 6 PM today if before 3 PM, else ~4 hours from now; tomorrow = tomorrow 8 AM; this_weekend = Saturday 8 AM; next_week = Monday 8 AM; in_30_minutes; in_1_hour; in_3_hours. ' +
     'For any other specific time ("tomorrow at noon", "Friday 3pm") use custom with custom_date computed from the current date/time.',
   input_schema: {

@@ -5,12 +5,13 @@
  * focus change in voice mode, BEFORE that email's intro.
  */
 import type { EmailThread } from '@/types';
+import { displayName, sameEmail, spokenSubject } from '@/lib/intelligence/heuristics';
 import { buildReadPlan, countWords, paragraphText } from './read-plan';
+import { INTRO_VERBATIM_MAX_WORDS, type IntroFacts } from './speech-policy';
 import { isDraftMessage, plainLabel, sentMessages } from './text';
 import type { BriefItem, ItemHeader, SessionFocus } from './types';
 
-/** Above this many words the latest message gets a gist line; at or below it the intro reads it verbatim. */
-export const INTRO_VERBATIM_MAX_WORDS = 60;
+export { INTRO_VERBATIM_MAX_WORDS };
 
 export interface ItemHeaderOptions {
   focus?: Pick<SessionFocus, 'queue'>;
@@ -67,4 +68,23 @@ export function gistOf(introLine: string | null | undefined): string | null {
   if (!introLine) return null;
   const gist = introLine.replace(/^\s*(from|your message to)\s+[^:—–]{1,80}?\s*[:—–]\s*/i, '').trim();
   return gist || null;
+}
+
+/** What the intro rule needs to know about a thread (speech-policy.ts introLine). Null without a sent message. */
+export function introFacts(thread: EmailThread, userEmail: string, gist?: string | null): IntroFacts | null {
+  const messages = sentMessages(thread);
+  const last = messages[messages.length - 1];
+  if (!last) return null;
+  const fromUser = sameEmail(last.from.email, userEmail);
+  const other = fromUser ? last.to[0] || last.from : last.from;
+  const facts = latestFacts(thread);
+  return {
+    who: plainLabel(displayName(other)) || 'someone',
+    fromUser,
+    subject: plainLabel(spokenSubject(thread.subject || last.subject || '')),
+    words: facts.words,
+    images: facts.images,
+    body: facts.body,
+    gist: gist ?? null,
+  };
 }

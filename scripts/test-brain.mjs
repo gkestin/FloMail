@@ -398,7 +398,8 @@ test('reflex matcher: exact short commands run tools; near-misses go to the mode
   assert.deepEqual(m('Send it.', { ...on, hasDraft: true }), tool('send_email', { confirm: 'confirmed' }));
   assert.deepEqual(m('go ahead and send it', { ...on, hasDraft: true }), tool('send_email', { confirm: 'confirmed' }));
   assert.equal(m('send it', { ...on, hasDraft: true, sendPending: true }), null);
-  assert.deepEqual(m('read it back', { ...on, hasDraft: true }), tool('read_draft_aloud'));
+  assert.deepEqual(m('read it back', { ...on, hasDraft: true }), tool('read_draft_aloud', { read: true }));
+  assert.deepEqual([m("I'm not looking"), m('im just listening'), m("I'm looking at the screen")], [{ kind: 'attention', mode: 'eyes-free' }, { kind: 'attention', mode: 'eyes-free' }, { kind: 'attention', mode: 'screen' }]);
   assert.equal(m('read it', { ...on, hasDraft: true }), null, 'email or draft? the model decides');
   // yes / no only as an answer to a tracked offer
   assert.equal(m('yes'), null);
@@ -907,8 +908,9 @@ await testAsync('loop · next turn: the previous request is a byte-identical pre
 });
 
 await testAsync('loop · mid-turn focus change: the next thread is appended after the tool_result, system untouched', async () => {
+  // more=true: the user asked for a further step, so the model keeps the turn (a short next email would otherwise be introduced by the app)
   const t = await turn({ userText: 'Archive it and tell me what is next' }, [
-    { toolCalls: [{ id: 'toolu_a1', name: 'archive_email', args: {} }] },
+    { toolCalls: [{ id: 'toolu_a1', name: 'archive_email', args: { more: true } }] },
     { text: 'Archived the budget email. Next, Bob asks about lunch on Friday.' },
   ]);
   assert.equal(t.calls.length, 2);
@@ -954,7 +956,7 @@ await testAsync('loop · compaction at the next turn start: receipt + log chunk,
   assert.equal(log.length, 1);
   assert.equal(log[0].threadId, 't1');
   assert.match(log[0].text, /^\[email opened on screen\]\nUser: What is this about\?\nAssistant: Sarah wants to meet about the budget\./);
-  assert.match(log[0].text, /Assistant → archive_email\(\{\}\)\nResult: Archived 'Budget review'/);
+  assert.match(log[0].text, /Assistant → archive_email\(\{"more":true\}\)\nResult: Archived 'Budget review'[^\n]*starts "Next, from Bob Stone — "/);
   assert.doesNotMatch(log[0].text, /<state>|Can we meet on Thursday|Assistant: Archived the budget email/);
   assert.equal(session.segment.threadId, 't2');
   assert.equal(session.segment.next, undefined);
@@ -981,9 +983,9 @@ await testAsync('loop · model + tool with a canned continuation: ONE model call
   assert.deepEqual(t.types, ['tool_started', 'action', 'speak', 'focus', 'navigate', 'item', 'tool_finished', 'speak', 'turn_metrics', 'turn_done']);
   assert.deepEqual(t.of('speak'), [
     { type: 'speak', text: 'Archived.', kind: 'ack', ref: { threadId: 't2' }, earcon: 'done' },
-    { type: 'speak', text: 'From Carol: the contract is ready to sign.', kind: 'intro', ref: { threadId: 't3' } },
-  ], 'the ack and the intro are two segments, never one string; no title is said');
-  const canned = 'Archived. From Carol: the contract is ready to sign.';
+    { type: 'speak', text: 'Next, from Carol Diaz — The contract is ready to sign.', kind: 'intro', ref: { threadId: 't3' } },
+  ], 'the ack and the intro are two segments, never one string; no title is said; Full (no attention reported): "Next, from …", a short email read verbatim');
+  const canned = 'Archived. Next, from Carol Diaz — The contract is ready to sign.';
   assert.equal(t.result.spokenText, canned);
   assert.equal(t.of('turn_metrics')[0].metrics.modelCalls, 1);
   const session = await getSession('u1', 'voice:test');
@@ -1010,7 +1012,7 @@ await testAsync('loop · reflex: no model call, same tool + events + history; en
   const m = session.segment.messages;
   assert.deepEqual(m.map((x) => x.role), ['user', 'assistant', 'user', 'assistant', 'user', 'assistant']);
   assert.match(m[0].content[0].text, /^THREAD OPENED[\s\S]*The contract is ready to sign/);
-  assert.match(m[1].content[0].text, /^Archived\. From Carol/, 'the intro spoken last turn opens the new segment');
+  assert.match(m[1].content[0].text, /^Archived\. Next, from Carol Diaz/, 'the intro spoken last turn opens the new segment');
   assert.match(m[2].content[0].text, /^<state>/);
   assert.equal(m[2].content[1].text, 'Archive it.');
   assert.equal(m[3].content[0].type, 'tool_use');
@@ -1079,13 +1081,13 @@ await testAsync('loop · open / focus_changed: canned greeting or intro, no mode
   const moved = await turn({ ...ev, event: 'focus_changed', focusPatch: { folder: 'inbox', threadId: 't5', queue: ['t5', 't2'], index: 0, queueSource: 'folder' } });
   assert.deepEqual(moved.types, ['item', 'speak', 'turn_metrics', 'turn_done']);
   assert.equal(moved.of('item')[0].header.threadId, 't5', 'the card comes before its intro');
-  assert.deepEqual(moved.of('speak')[0], { type: 'speak', text: 'From Eve Park: Offsite agenda.', kind: 'intro', ref: { threadId: 't5' } });
+  assert.deepEqual(moved.of('speak')[0], { type: 'speak', text: 'From Eve Park — Draft agenda attached, comments welcome.', kind: 'intro', ref: { threadId: 't5' } }, 'opened by hand: "From …" (not "Next"), a short email read verbatim');
   assert.equal(moved.calls.length, 0);
   const session = await getSession('u1', 'voice:events');
   assert.deepEqual(session.segment.messages.map((x) => x.role), ['user', 'assistant']);
   assert.match(session.segment.messages[0].content[0].text, /^THREAD OPENED[\s\S]*Draft agenda attached/);
   assert.equal(session.segment.messages[0].content[1].text, '[The user opened this email on screen.]');
-  assert.deepEqual(session.segment.messages[1].content, [{ type: 'text', text: 'From Eve Park: Offsite agenda.' }]);
+  assert.deepEqual(session.segment.messages[1].content, [{ type: 'text', text: 'From Eve Park — Draft agenda attached, comments welcome.' }]);
   assert.equal(session.receipts.length, 0, 'the list view where nothing was done leaves no receipt …');
   const greetingLog = [...store.entries()].filter(([k]) => k.startsWith('users/u1/agentSessions/voice:events/log/')).map(([, v]) => v.text);
   assert.deepEqual(greetingLog, ['User: [The user opened the voice session.]\nAssistant: Ready when you are.'], '… but its transcript is in the log');
@@ -1109,37 +1111,38 @@ await testAsync('loop · open / focus_changed: canned greeting or intro, no mode
   assert.ok(!text.calls[0].tools.some((x) => x.name === 'read_email_aloud' || x.name === 'read_draft_aloud'));
   assert.ok(!text.types.includes('speak'));
   assert.equal(text.of('turn_metrics')[0].metrics.modelId, 'claude-sonnet-5-5');
-  assert.equal(toolsForMode('voice').length, toolsForMode('text').length + 2);
+  assert.deepEqual(toolsForMode('voice').filter((x) => !toolsForMode('text').includes(x)).map((x) => x.name), ['read_email_aloud', 'read_draft_aloud', 'set_voice_preference']);
 });
 
 await testAsync('loop · an unsent Gmail draft in the thread is adopted: send_email sends it as Gmail holds it; "yes" after a read-back is a reflex', async () => {
   addThread('t7', 'Sarah Chen <sarah@corp.com>', 'Hello', 'See you Thursday?', [rawMessage('t7-d', 't7', { from: `Greg <${me}>`, to: 'sarah@corp.com', subject: 'Re: Hello', body: 'Thanks, see you then.', labels: ['DRAFT'] })]);
   gmail.drafts = [{ id: 'd7', message: rawMessage('t7-d', 't7', { from: `Greg <${me}>`, to: 'sarah@corp.com', subject: 'Re: Hello', body: 'Thanks, see you then.', labels: ['DRAFT'] }) }];
   const dr = { sessionId: 'voice:drafts' };
-  const read = await turn({ ...dr, userText: 'Can you read me what I wrote?', focusPatch: { folder: 'inbox', threadId: 't7', queue: ['t7'], index: 0, queueSource: 'folder' } }, [{ toolCalls: [{ id: 'toolu_r1', name: 'read_draft_aloud', args: {} }] }]);
+  const read = await turn({ ...dr, userText: 'Can you read me what I wrote?', focusPatch: { folder: 'inbox', threadId: 't7', queue: ['t7'], index: 0, queueSource: 'folder' } }, [{ toolCalls: [{ id: 'toolu_r1', name: 'read_draft_aloud', args: { read: true } }] }]);
   assert.deepEqual(read.types, ['tool_started', 'draft', 'notice', 'speak', 'speak', 'tool_finished', 'speak', 'turn_metrics', 'turn_done']);
   assert.equal(read.of('draft')[0].draft.gmailDraftId, 'd7');
   assert.equal(read.of('draft')[0].draft.body, 'Thanks, see you then.');
   assert.deepEqual(read.of('notice')[0], { type: 'notice', text: 'Restored your unsent draft' });
-  assert.deepEqual(read.of('speak').map((e) => [e.kind, e.text]), [['draft', 'To Sarah Chen.'], ['draft', 'Thanks, see you then.'], ['canned', 'Send it, or change something?']]);
+  assert.deepEqual(read.of('speak').map((e) => [e.kind, e.text]), [['draft', 'To Sarah Chen.'], ['draft', 'Thanks, see you then.'], ['canned', 'Send it to Sarah Chen?']]);
   assert.deepEqual(read.of('speak')[1].ref, { threadId: 't7', part: 1, parts: 2 });
   assert.match(read.calls[0].messages[0].content[1].text, /\[DRAFT — not sent\]/);
   let session = await getSession('u1', 'voice:drafts');
   assert.equal(session.lastOffer.kind, 'send');
-  assert.deepEqual(session.segment.messages[session.segment.messages.length - 1].content, [{ type: 'text', text: 'Send it, or change something?' }]);
+  assert.deepEqual(session.segment.messages[session.segment.messages.length - 1].content, [{ type: 'text', text: 'Send it to Sarah Chen?' }]);
   const writesBefore = gmail.calls.filter((c) => c.method !== 'GET').length;
   // a fresh session on the same thread: send_email with no session draft adopts and arms the Gmail draft untouched
   const sent = await turn({ sessionId: 'voice:drafts2', userText: 'Go ahead and send the draft.', focusPatch: { folder: 'inbox', threadId: 't7', queue: ['t7'], index: 0, queueSource: 'folder' } }, [
     { toolCalls: [{ id: 'toolu_s1', name: 'send_email', args: { confirm: 'confirmed' } }] },
-    { text: 'Sent — say undo within five seconds if you change your mind.' },
   ]);
+  assert.equal(sent.calls.length, 1, 'send_email ends the turn: the app confirms the send');
+  assert.deepEqual(sent.of('speak'), [{ type: 'speak', text: 'Sending to Sarah Chen.', kind: 'ack', ref: { threadId: 't7' }, earcon: 'sent' }], 'Full: the recipients are named');
   assert.equal(sent.of('send_pending')[0].pending.draftId, 'd7');
   assert.deepEqual(sent.of('send_pending')[0].pending.to, ['sarah@corp.com']);
   assert.equal(gmail.calls.filter((c) => c.method !== 'GET').length, writesBefore, 'the adopted draft is not rewritten before the send');
   session = await getSession('u1', 'voice:drafts2');
   assert.equal(session.pendingSend.draftId, 'd7');
   assert.equal(session.ledger.find((e) => e.kind === 'send').detail, 'Thanks, see you then.');
-  assert.match(sent.calls[1].messages[sent.calls[1].messages.length - 1].content[0].content, /^Send queued to sarah@corp\.com/);
+  assert.match(store.get('users/u1/agentSessions/voice:drafts2').segment.messagesJson, /Send queued to sarah@corp\.com\. It goes out in five seconds unless the user says undo\./);
 });
 
 // ---------------------------------------------------------------------------
@@ -1215,7 +1218,7 @@ await testAsync('S1 · skip with a cached intro: focus → navigate → item →
   const sid = 'voice:s1-skip';
   const t = await turn({ sessionId: sid, userText: 'Skip.', focusPatch: focusOn('n1', ['n1', 'n2']) });
   assert.deepEqual(t.types, ['tool_started', 'focus', 'navigate', 'item', 'tool_finished', 'speak', 'turn_metrics', 'turn_done'], 'skip: no ack, no earcon');
-  assert.deepEqual(t.of('speak')[0], { type: 'speak', text: 'From Bob: two.', kind: 'intro', ref: { threadId: 'n2' } });
+  assert.deepEqual(t.of('speak')[0], { type: 'speak', text: 'Next, from Bob Stone — Two.', kind: 'intro', ref: { threadId: 'n2' } });
   assert.equal(t.of('item')[0].header.position.index, 2);
   // a star through the model: the app acks it; the turn ends — the model does not confirm it again
   const star = await turn({ sessionId: sid, userText: 'This one deserves a star' }, [{ toolCalls: [{ id: 'toolu_st', name: 'star_email', args: {} }] }]);
@@ -1230,6 +1233,116 @@ await testAsync('S1 · skip with a cached intro: focus → navigate → item →
 });
 
 
+// ---------------------------------------------------------------------------
+// S2 · speech policy (docs/VOICE-UX.md §8.1), attention, VoiceStyle + set_voice_preference
+// ---------------------------------------------------------------------------
+const voiceStyleMod = await jiti.import(path.join(root, 'src/lib/agent/voice-style.ts'));
+const sendTools = await jiti.import(path.join(root, 'src/lib/agent/tools/send.ts'));
+
+test('S2 · intro rule: ≤ 60 words verbatim, > 60 the gist, always the sender; Full after moving on says "Next"; preferences obeyed by code', () => {
+  const facts = { who: 'Maya Chen', fromUser: false, subject: 'December lab schedule', words: 64, images: 0, body: 'x', gist: 'the Thursday section moves to SC 304.' };
+  const short = { ...facts, words: 5, body: 'Can we meet on Thursday?' };
+  const line = (f, attention, afterMove, style) => policy.introLine(f, { attention, afterMove, style });
+  assert.equal(line(facts, 'screen', true), 'From Maya Chen — the Thursday section moves to SC 304.');
+  assert.equal(line(facts, 'eyes-free', true), 'Next, from Maya Chen — the Thursday section moves to SC 304.');
+  assert.equal(line(facts, 'eyes-free', false), 'From Maya Chen — the Thursday section moves to SC 304.', 'opened by hand or on open: no "Next"');
+  assert.equal(line(short, 'screen', true), 'From Maya Chen — Can we meet on Thursday?');
+  assert.equal(line({ ...facts, gist: null }, 'screen', true), null, 'long and no gist yet: a model must write it');
+  assert.equal(line({ ...facts, words: 0, images: 3 }, 'screen', false), "From Maya Chen — it's just three images.");
+  assert.equal(line({ ...short, fromUser: true, who: 'Bob' }, 'screen', false), 'Your message to Bob — Can we meet on Thursday?');
+  assert.equal(line(facts, 'screen', false, { intros: 'full', instructions: [] }), 'From Maya Chen, about December lab schedule — the Thursday section moves to SC 304.');
+  assert.equal(line(facts, 'screen', false, { intros: 'full', instructions: ["Don't say the title of the email."] }), 'From Maya Chen — the Thursday section moves to SC 304.', '"don\'t say the title" sticks, even with full intros');
+  assert.equal(line(facts, 'eyes-free', true, { intros: 'auto', instructions: ["Never say 'next'."] }), 'From Maya Chen — the Thursday section moves to SC 304.');
+  assert.equal(line(facts, 'eyes-free', true, { intros: 'short', instructions: [] }), 'The Thursday section moves to SC 304.');
+  assert.equal(policy.introPrefix(facts, { attention: 'eyes-free', afterMove: true }), 'Next, from Maya Chen');
+  assert.deepEqual(policy.styleEffects({ instructions: ["don’t say the subject line", 'be brief'] }), { noSubject: true, noNext: false });
+  assert.deepEqual(policy.styleEffects({ instructions: ["Don't say the title of the next email"] }), { noSubject: true, noNext: false }, '"next email" is not "say next"');
+});
+
+test('S2 · undo uses the real verb (Full) and never re-introduces; send ack and question name the recipients; failures are one sentence', () => {
+  assert.deepEqual(policy.undoAck({ kind: 'archive', who: 'Parth' }, 'screen'), { text: 'Undone.', earcon: 'undo' });
+  assert.deepEqual(policy.undoAck({ kind: 'snooze', who: 'Parth' }, 'eyes-free'), { text: "Undid the snooze — Parth's email is back.", earcon: 'undo' });
+  assert.deepEqual(policy.undoAck({ kind: 'star', who: 'Ana' }, undefined), { text: "Undid the star on Ana's email.", earcon: 'undo' });
+  assert.deepEqual(policy.undoAck({ kind: 'batch', who: 'x', count: 14 }, 'eyes-free'), { text: 'Undid the batch — 14 emails are back.', earcon: 'undo' });
+  assert.deepEqual(policy.undoAck({ kind: 'archive', who: 'Parth' }, 'screen', { confirmations: 'named' }), { text: "Undid the archive — Parth's email is back.", earcon: 'undo' });
+  assert.deepEqual(policy.sendAck('Parth', 'screen'), { text: '', earcon: 'sent' });
+  assert.deepEqual(policy.sendAck('Parth', 'eyes-free'), { text: 'Sending to Parth.', earcon: 'sent' });
+  assert.equal(policy.sendQuestion('Sarah Chen', 'Cara'), 'Send it to Sarah Chen, copying Cara?');
+  assert.deepEqual(policy.changedSentences(['Thursday works.', 'See you.'], ['Wednesday 3–5 works.', 'See you!']), ['Wednesday 3–5 works.']);
+  assert.deepEqual(policy.failureLine({ verb: 'archive', who: 'Parth', state: 'still in your inbox', retry: false }, 'screen'), { text: "Couldn't archive Parth's email — I'll try again.", earcon: 'error' });
+  assert.deepEqual(policy.failureLine({ verb: 'archive', who: 'Parth', state: 'still in your inbox', retry: false }, 'eyes-free'), { text: "Couldn't archive Parth's email — I'll try once more.", earcon: 'error' });
+  assert.deepEqual(policy.failureLine({ verb: 'archive', who: 'Parth', state: 'still in your inbox', retry: true }, 'eyes-free'), { text: "Still failing — say retry later; it's still in your inbox.", earcon: 'error' });
+  assert.equal(sendTools.SENT_SPOKEN, 'Sent — say undo within five seconds if you change your mind.', 'built from SEND_UNDO_WINDOW_MS');
+  assert.doesNotMatch(buildStableSystem({ mode: 'voice', userEmail: me }), /Sent — say undo/, 'voice no longer speaks the undo instruction after a send');
+});
+
+test('S2 · VoiceStyle: coerced from storage, changes applied and labelled, injected into the voice prompt only', () => {
+  assert.deepEqual(voiceStyleMod.coerceVoiceStyle({ confirmations: 'loud', intros: 'full', instructions: ['a', 'a', 7, ' <b> ', 'x'.repeat(300)] }), { confirmations: 'auto', intros: 'full', instructions: ['a', 'b', 'x'.repeat(200)] });
+  const base = { confirmations: 'auto', intros: 'auto', instructions: [] };
+  const added = voiceStyleMod.applyPreference(base, { addInstruction: "Don't say the title." }, 5);
+  assert.deepEqual(added, { style: { confirmations: 'auto', intros: 'auto', instructions: ["Don't say the title."], updatedAt: 5 }, changed: ['added'] });
+  assert.equal(voiceStyleMod.preferenceLabel({ addInstruction: "Don't say the title." }, ['added']), "Saved: “Don't say the title.”");
+  assert.deepEqual(voiceStyleMod.applyPreference(added.style, { addInstruction: "don't say the title." }, 6).changed, [], 'no duplicates');
+  const removed = voiceStyleMod.applyPreference(added.style, { removeInstruction: 'the title' }, 7);
+  assert.deepEqual([removed.style.instructions, removed.changed], [[], ['removed']]);
+  assert.equal(voiceStyleMod.preferenceLabel({ confirmations: 'silent' }, ['confirmations']), 'Saved: confirmations — sound only');
+  const sys = buildStableSystem({ mode: 'voice', userEmail: me, voiceStyle: added.style });
+  assert.match(sys, /HOW THE USER WANTS YOU TO TALK[^\n]*\n- "Don't say the title\."/);
+  assert.equal(buildStableSystem({ mode: 'voice', userEmail: me, voiceStyle: base }), buildStableSystem({ mode: 'voice', userEmail: me }), 'defaults add nothing (the cached prefix is unchanged)');
+  assert.doesNotMatch(buildStableSystem({ mode: 'text', userEmail: me, voiceStyle: added.style }), /HOW THE USER WANTS/);
+  assert.match(buildStableSystem({ mode: 'voice', userEmail: me }), /STANDING PREFERENCES: [^\n]*set_voice_preference/);
+  assert.equal(parseVoiceExtras({ attention: 'screen' }).attention, 'screen');
+  assert.equal(parseVoiceExtras({ attention: 'tv' }).attention, undefined);
+});
+
+await testAsync('S2 · Brief: an earcon-only ack, no "Next"; "don\'t say the title" is saved, confirmed on screen, and obeyed by the next turn\'s prompt and canned lines', async () => {
+  const long = (n) => `Hello Greg. ${'This is a longer note about the plan for next term. '.repeat(n)}`;
+  addThread('p1', 'Sarah Chen <sarah@corp.com>', 'Plans', 'Short one.');
+  addThread('p2', 'Bob Stone <bob@corp.com>', 'Budget for Q3', long(8));
+  store.set('users/u1/threadIntros/p2', { lastMessageId: 'p2-m1', intro: 'From Bob: wants the Q3 numbers by Friday.', at: Date.now() });
+  const sid = 'voice:s2';
+  const t = await turn({ sessionId: sid, userText: 'Archive it.', focusPatch: focusOn('p1', ['p1', 'p2']), voice: { attention: 'screen' } });
+  assert.deepEqual(t.of('speak'), [
+    { type: 'speak', text: '', kind: 'ack', ref: { threadId: 'p1' }, earcon: 'done' },
+    { type: 'speak', text: 'From Bob Stone — wants the Q3 numbers by Friday.', kind: 'intro', ref: { threadId: 'p2' } },
+  ]);
+  assert.equal(t.of('item')[0].header.gist, 'wants the Q3 numbers by Friday.');
+  assert.equal(t.result.spokenText, 'From Bob Stone — wants the Q3 numbers by Friday.', 'a sound is not words');
+  // the user states a preference: saved for good, shown, and the turn ends with the app's "Got it."
+  const pref = await turn({ sessionId: sid, userText: "Please don't ever say the title of an email", voice: { attention: 'screen' } }, [{ toolCalls: [{ id: 'toolu_p1', name: 'set_voice_preference', args: { add_instruction: "Don't say the email's title.", intros: 'auto' } }] }]);
+  assert.deepEqual(pref.of('preference_saved')[0], { type: 'preference_saved', label: "Saved: “Don't say the email's title.”", style: { confirmations: 'auto', intros: 'auto', instructions: ["Don't say the email's title."], updatedAt: pref.of('preference_saved')[0].style.updatedAt } });
+  assert.deepEqual(pref.of('speak').map((e) => e.text), ['Got it.']);
+  assert.deepEqual(store.get('users/u1/settings/voiceStyle').instructions, ["Don't say the email's title."]);
+  // the next turn: the system prompt carries it, and full intros (set by the user later) still leave the subject out
+  store.set('users/u1/settings/voiceStyle', { ...store.get('users/u1/settings/voiceStyle'), intros: 'full' });
+  const next = await turn({ sessionId: sid, userText: 'What does he want?', voice: { attention: 'screen' } }, [{ text: 'The Q3 numbers.' }]);
+  assert.match(next.calls[0].system[0].text, /HOW THE USER WANTS YOU TO TALK[\s\S]*- Introducing an email: with the subject\.\n- "Don't say the email's title\."/);
+  addThread('p3', 'Carol Diaz <carol@legal.com>', 'Contract renewal', 'Ready to sign.');
+  const skip = await turn({ sessionId: sid, userText: 'Next.', focusPatch: focusOn('p2', ['p2', 'p3']), voice: { attention: 'eyes-free' } });
+  assert.equal(skip.of('speak')[0].text, 'Next, from Carol Diaz — Ready to sign.', 'no subject although intros are "full"');
+  store.delete('users/u1/settings/voiceStyle');
+});
+
+await testAsync('S2 · drafts: Brief asks "Send it to …?" without reading; Full reads the body first; after a voice edit only the changed words; Brief send = earcon only', async () => {
+  addThread('q1', 'Parth Nikumbh <parth@example.edu>', 'Office hours', 'Can we meet?');
+  const sid = 'voice:s2-draft';
+  const draft = { type: 'reply', threadId: 'q1', to: ['parth@example.edu'], subject: 'Re: Office hours', body: 'Sure.\n\nThursday at 3 works for me.' };
+  const brief = await turn({ sessionId: sid, userText: 'How does it look?', focusPatch: focusOn('q1'), draftPatch: draft, voice: { attention: 'screen' } }, [{ toolCalls: [{ id: 'toolu_q1', name: 'read_draft_aloud', args: {} }] }]);
+  assert.deepEqual(brief.of('speak').map((e) => [e.kind, e.text]), [['canned', 'Send it to Parth Nikumbh?']]);
+  const full = await turn({ sessionId: sid, userText: 'How does it look now?', voice: { attention: 'eyes-free' } }, [{ toolCalls: [{ id: 'toolu_q2', name: 'read_draft_aloud', args: {} }] }]);
+  assert.deepEqual(full.of('speak').map((e) => [e.kind, e.text]), [['draft', 'Sure.'], ['draft', 'Thursday at 3 works for me.'], ['canned', 'Send it to Parth Nikumbh?']]);
+  const edit = await turn({ sessionId: sid, userText: 'Make it Wednesday 3 to 5 instead', voice: { attention: 'eyes-free' } }, [
+    { toolCalls: [{ id: 'toolu_q3', name: 'update_draft', args: { body: 'Sure.\n\nWednesday 3–5 works for me.' } }] },
+    { toolCalls: [{ id: 'toolu_q4', name: 'read_draft_aloud', args: {} }] },
+  ]);
+  assert.deepEqual(edit.of('speak').map((e) => [e.kind, e.text]), [['draft', 'Wednesday 3–5 works for me.'], ['canned', 'Send it to Parth Nikumbh?']], 'only the changed clause, then the question');
+  Object.assign(doc(sid).lastOffer, { at: Date.now() - 500, notBefore: Date.now() - 1500 }); // the question has been heard
+  const send = await turn({ sessionId: sid, userText: 'Yes.', voice: { attention: 'screen' } });
+  assert.equal(send.calls.length, 0);
+  assert.deepEqual(send.of('speak'), [{ type: 'speak', text: '', kind: 'ack', ref: { threadId: 'q1' }, earcon: 'sent' }], 'Brief: the sent earcon only');
+  await sendCommit.undoPendingSend('u1', sid);
+});
+
 await testAsync('review 1+3+12+A · undo windows start when the action happens; "undo" after commitAt still cancels; the draft comes back', async () => {
   addThread('s1', 'Sarah Chen <sarah@corp.com>', 'Plans', 'Does Thursday work?');
   const sid = 'voice:send';
@@ -1239,7 +1352,7 @@ await testAsync('review 1+3+12+A · undo windows start when the action happens; 
   const pending = sent.of('send_pending')[0].pending;
   assert.equal(pending.commitAt - pending.createdAt, 5000);
   assert.ok(pending.createdAt >= before, 'the window starts when the send is armed');
-  assert.equal(sent.of('speak')[0].text, 'Sent — say undo within five seconds if you change your mind.');
+  assert.deepEqual(sent.of('speak')[0], { type: 'speak', text: 'Sending to Sarah Chen.', kind: 'ack', ref: { threadId: 's1' }, earcon: 'sent' });
   // ~5.5 s later: the agent has only just finished speaking and the client is still holding the commit.
   doc(sid).pendingSend.commitAt = Date.now() - 500;
   const undo = await turn({ sessionId: sid, userText: 'Undo.', draftPatch: null }); // the client has no draft card while a send is pending
@@ -1341,7 +1454,7 @@ await testAsync('review 2+6b · a question of the model\'s that mentions sending
 
 await testAsync('review 4 · "Archive it. Archive it." in one step archives ONE email; the second call is answered "Not run"', async () => {
   addThread('d1', 'Sarah Chen <sarah@corp.com>', 'First', 'One.');
-  addThread('d2', 'Bob Stone <bob@corp.com>', 'Second', 'Two.');
+  addThread('d2', 'Bob Stone <bob@corp.com>', 'Second', `Two. ${'More words about the second email. '.repeat(12)}`); // long and uncached: the model introduces it
   const before = modifyCalls();
   const t = await turn({ sessionId: 'voice:double', userText: 'Archive it. Archive it.', focusPatch: focusOn('d1', ['d1', 'd2']), voice: { reflex: false } }, [
     { toolCalls: [{ id: 'toolu_d1', name: 'archive_email', args: {} }, { id: 'toolu_d2', name: 'archive_email', args: {} }, { id: 'toolu_d3', name: 'recall_session', args: { query: 'budget' } }] },
@@ -1361,7 +1474,7 @@ await testAsync('review 4 · "Archive it. Archive it." in one step archives ONE 
   const ended = await turn({ sessionId: 'voice:double', userText: 'Archive it. Star it.', focusPatch: focusOn('d2', ['d2', 'd3']), voice: { reflex: false } }, [
     { toolCalls: [{ id: 'toolu_d4', name: 'archive_email', args: {} }, { id: 'toolu_d5', name: 'star_email', args: {} }] },
   ]);
-  assert.deepEqual(ended.of('speak').map((e) => [e.kind, e.text]), [['ack', 'Archived.'], ['intro', 'From Carol: three.']]);
+  assert.deepEqual(ended.of('speak').map((e) => [e.kind, e.text]), [['ack', 'Archived.'], ['intro', 'Next, from Carol Diaz — Three.']]);
   assert.ok(!gmail.threads.get('d3').messages[0].labelIds.includes('STARRED'));
 });
 
@@ -1556,7 +1669,7 @@ await testAsync('review 11 · "undo" reverses the NEWER of a pending send and th
   assert.equal(modifyCalls(), before + 1);
   const undo = await turn({ sessionId: sid, userText: 'Undo.', draftPatch: null });
   assert.deepEqual(undo.of('tool_started').map((e) => e.name), ['undo_last_action']);
-  assert.equal(undo.of('speak')[0].text, 'Undone: archived \'Thanks\' from Parth Nikumbh. The email to parth@example.edu is still going out — say "undo send" to stop it.');
+  assert.deepEqual(undo.of('speak').map((e) => [e.kind, e.text, e.earcon]), [['ack', "Undid the archive — Parth's email is back.", 'undo'], ['canned', 'The email to parth@example.edu is still going out — say "undo send" to stop it.', undefined]]);
   assert.ok(gmail.threads.get('u1t').messages[0].labelIds.includes('INBOX'), 'the archive was reversed');
   assert.ok(doc(sid).pendingSend, 'the send was left alone');
   const stop = await turn({ sessionId: sid, userText: 'Undo send.', draftPatch: null });
@@ -1682,7 +1795,7 @@ await testAsync('retry · a re-sent turn id is never executed twice: replay when
   assert.deepEqual(resync.of('navigate')[0].target, { kind: 'thread', threadId: 'r2' });
   assert.equal(resync.of('action')[0].label, "Archived 'Retry one' from Sarah Chen");
   assert.equal(resync.of('speak')[0].text, first.of('speak').map((e) => e.text).join(' '));
-  assert.match(resync.of('speak')[0].text, /^Archived\. From Bob Stone: /);
+  assert.equal(resync.of('speak')[0].text, 'Archived. Next, from Bob Stone — Two.');
   assert.equal(resync.of('turn_metrics')[0].metrics.path, 'guard');
   assert.equal(doc(sid).focus.threadId, 'r2', 'the duplicate carries the screen as it was BEFORE the turn: its focus patch is not applied');
   // a pending send is resynced with its real commitAt
@@ -1691,7 +1804,7 @@ await testAsync('retry · a re-sent turn id is never executed twice: replay when
   assert.deepEqual(loopModule.resyncEvents({ focus: { ...focusOn('x'), threadId: undefined }, draft: replyDraft('x') }, Date.now())[1].target, { kind: 'inbox', folder: 'inbox' });
   // concurrent duplicate while the turn is still running: one execution, both streams get the same events
   const slow = { sessionId: sid, userText: 'This one can go as well', voice: { turnId: 'retry-2' } };
-  const running = turn(slow, [{ run: () => sleep(120), toolCalls: [{ id: 'toolu_r2', name: 'archive_email', args: {} }] }, { text: 'Archived it. Carol is next.' }]);
+  const running = turn(slow, [{ run: () => sleep(120), toolCalls: [{ id: 'toolu_r2', name: 'archive_email', args: {} }] }]); // Carol's email is short: the app introduces it
   await sleep(20);
   const joined = await turn(slow);
   const original = await running;

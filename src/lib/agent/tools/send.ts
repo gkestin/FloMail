@@ -14,10 +14,11 @@ import type { EmailDraft } from '@/types';
 import { clipSentText, draftSignature } from '../memory';
 import { undoPendingSend } from '../send-commit';
 import { replaceSessionFields } from '../session';
+import { sendAck, spokenDuration } from '../speech-policy';
 import { SEND_UNDO_WINDOW_MS, sendIsPending, type AgentContext, type AgentTool, type LastOffer, type PendingSend, type ToolResult } from '../types';
 import { currentDraft, syncGmailDraft, type CurrentDraft } from './draft';
-import { errorText, fail, voiceResult } from './helpers';
-import { spokenRecipients } from './read-aloud';
+import { errorText, fail } from './helpers';
+import { sendQuestionFor, spokenRecipients } from './read-aloud';
 
 function pendingFromDraft(draft: EmailDraft, draftId: string, now: number): PendingSend {
   return {
@@ -30,7 +31,10 @@ function pendingFromDraft(draft: EmailDraft, draftId: string, now: number): Pend
   };
 }
 
-export const SENT_SPOKEN = 'Sent — say undo within five seconds if you change your mind.';
+/** Text-mode / legacy wording of a queued send; voice says the policy's ack instead (speech-policy.ts sendAck). */
+export const SENT_SPOKEN = `Sent — say undo within ${spokenDuration(SEND_UNDO_WINDOW_MS)} if you change your mind.`;
+
+
 /** ~ how long the short gate question takes to say; a "yes" before half of it cannot be an answer to it. */
 const GATE_QUESTION_MS = 2_000;
 
@@ -43,7 +47,7 @@ export function sendOffer(ctx: AgentContext, draft: EmailDraft, heardInMs: numbe
 /** The gate is closed: put the question to the user in the app's own words and stop. */
 async function askToSend(ctx: AgentContext, draft: EmailDraft): Promise<ToolResult> {
   const thread = ctx.session.focus.threadId ? await ctx.getFocusThread() : null;
-  const question = `Send it to ${spokenRecipients(draft.to, thread)}?`;
+  const question = sendQuestionFor(draft, thread);
   ctx.patchSession({ lastOffer: sendOffer(ctx, draft, GATE_QUESTION_MS) });
   return {
     content: `Not sent: the user has not asked in their own words, in this turn, to send this draft. The app is asking them now ("${question}"). Do not call send_email again until they answer.`,
@@ -88,11 +92,19 @@ export async function armSend(ctx: AgentContext, given?: CurrentDraft): Promise<
   ctx.emit({ type: 'send_pending', pending });
   ctx.log({
     kind: 'send',
-    label: `Queued send to ${synced.to.join(', ')} re '${synced.subject}' (5 s undo)`,
+    label: `Queued send to ${synced.to.join(', ')} re '${synced.subject}' (${SEND_UNDO_WINDOW_MS / 1000} s undo)`,
     threadId: synced.threadId,
     detail: clipSentText(synced.body || ''),
   });
-  return voiceResult(ctx, `Send queued to ${synced.to.join(', ')}. It goes out in five seconds unless the user says undo.`, SENT_SPOKEN, false);
+  const content = `Send queued to ${synced.to.join(', ')}. It goes out in ${spokenDuration(SEND_UNDO_WINDOW_MS)} unless the user says undo.`;
+  if (ctx.mode !== 'voice') return { content };
+  // Voice: the ack (earcon "sent"; Full adds "Sending to Parth.") is the whole confirmation; the model adds nothing.
+  if (ctx.say) {
+    const thread = synced.threadId && synced.threadId === ctx.session.focus.threadId ? await ctx.getFocusThread() : null;
+    const line = sendAck(spokenRecipients(synced.to, thread), ctx.attention, ctx.voiceStyle);
+    ctx.say({ text: line.text, kind: 'ack', ...(synced.threadId ? { ref: { threadId: synced.threadId } } : {}), earcon: line.earcon });
+  }
+  return { content, endTurn: true };
 }
 
 /** The send_email tool: show the draft (adopting an unsent Gmail draft if that is all there is), then the gate. */
@@ -126,7 +138,7 @@ export async function cancelSend(ctx: AgentContext): Promise<ToolResult> {
 export const sendEmailTool: AgentTool = {
   name: 'send_email',
   description:
-    'Send the current draft (an unsent Gmail draft in the open thread counts). The app only sends when the user asked for it in their own words in this turn ("send it", or "yes" to the app\'s send question); otherwise it asks them itself and nothing is sent. The email actually goes out five seconds later unless the user says undo.',
+    `Send the current draft (an unsent Gmail draft in the open thread counts). The app only sends when the user asked for it in their own words in this turn ("send it", or "yes" to the app's send question); otherwise it asks them itself and nothing is sent. The email actually goes out ${spokenDuration(SEND_UNDO_WINDOW_MS)} later unless the user says undo.`,
   input_schema: {
     type: 'object',
     properties: { confirm: { type: 'string', enum: ['confirmed'], description: 'Must be "confirmed".' } },
@@ -138,7 +150,7 @@ export const sendEmailTool: AgentTool = {
 
 export const undoSendTool: AgentTool = {
   name: 'undo_send',
-  description: 'Cancel a send that has not gone out yet (normally the five seconds after send_email). Use when the user says "undo send", "don\'t send", "wait" or "stop" right after a send. Safe to call when nothing is waiting: the result says so.',
+  description: `Cancel a send that has not gone out yet (normally the ${spokenDuration(SEND_UNDO_WINDOW_MS)} after send_email). Use when the user says "undo send", "don't send", "wait" or "stop" right after a send. Safe to call when nothing is waiting: the result says so.`,
   input_schema: { type: 'object', properties: {}, required: [] },
   statusLabel: 'Cancelling send…',
   execute: async (ctx) => cancelSend(ctx),

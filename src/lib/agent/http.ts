@@ -94,6 +94,7 @@ export function parseVoiceExtras(value: unknown): VoiceTurnExtras | undefined {
   if (typeof v.reflex === 'boolean') extras.reflex = v.reflex;
   const turnId = shortId(v.turnId);
   if (turnId) extras.turnId = turnId;
+  if (v.attention === 'screen' || v.attention === 'eyes-free') extras.attention = v.attention;
   return extras;
 }
 

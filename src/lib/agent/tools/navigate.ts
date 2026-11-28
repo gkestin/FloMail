@@ -44,8 +44,8 @@ async function step(ctx: AgentContext, direction: 1 | -1, args: Record<string, u
   ctx.log({ kind: 'navigate', label: `Opened ${label}`, threadId: nextId });
   const content = `Now viewing ${label} (${target + 1} of ${queue.length}).`;
   if (ctx.mode !== 'voice') return ok(content, true);
-  const intro = introLineFor(arrival);
-  if (!intro || boolArg(args, 'more')) return ok(`${content}${continueHint(ctx)}`);
+  const intro = introLineFor(ctx, arrival, true);
+  if (!intro || boolArg(args, 'more')) return ok(`${content}${continueHint(ctx, arrival, true)}`);
   return { content, intro: { threadId: nextId, text: intro }, endTurn: true };
 }
 
@@ -67,9 +67,9 @@ async function openThread(ctx: AgentContext, args: Record<string, unknown>): Pro
   const index = ctx.session.focus.queue.indexOf(threadId);
   setFocus(ctx, { ...ctx.session.focus, threadId, index });
   ctx.emit({ type: 'navigate', target: { kind: 'thread', threadId } });
-  await arriveAt(ctx, threadId);
+  const arrival = await arriveAt(ctx, threadId);
   ctx.log({ kind: 'navigate', label: `Opened ${describeThread(thread)}`, threadId });
-  return ok(`Opened ${describeThread(thread)}.${continueHint(ctx)}`, ctx.mode === 'text');
+  return ok(`Opened ${describeThread(thread)}.${continueHint(ctx, arrival, false)}`, ctx.mode === 'text');
 }
 
 const EMPTY: JSONSchema = { type: 'object', properties: {}, required: [] };
