@@ -43,11 +43,6 @@ function ledger(label: string, threadId: string, now: number): LedgerEntry {
   return { at: now, kind: 'unsubscribe', label, threadId };
 }
 
-/** A permanent refusal (the address, the scheme): no point in trying again. */
-function permanent(reason: string): boolean {
-  return /private address|only https|not allowed|Unsupported|credentials|does not resolve|Blocked/i.test(reason);
-}
-
 /** Commits pending item `id` of the session. Idempotent: a second call is told what became of it. */
 export async function commitPendingUnsubscribe(uid: string, sessionId: string, id: string, opts: UnsubscribeCommitOptions = {}): Promise<UnsubscribeCommit> {
   const now = opts.now ?? Date.now();
@@ -68,7 +63,8 @@ export async function commitPendingUnsubscribe(uid: string, sessionId: string, i
     return { status: 'done', events: [{ type: 'pending_committed', id, kind: 'unsubscribe' }] };
   }
   const attempts = (pending.attempts || 0) + 1;
-  if (attempts < MAX_ATTEMPTS && !permanent(result.reason)) {
+  // A refusal for good (the guard: the address, the scheme; the list: 4xx) is not tried again.
+  if (attempts < MAX_ATTEMPTS && !result.permanent) {
     // Transient: it waits again (undo still works) with a new commitAt the client is told; the cron job retries.
     const next = await settlePendingUnsubscribe(uid, sessionId, id, claimAt, { status: 'retry', attempts, lastError: result.reason, commitAt: now + RETRY_MS }, now);
     if (!next) return { status: 'busy', events: [], retryAfterMs: BUSY_RETRY_MS };

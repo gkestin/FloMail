@@ -20,6 +20,7 @@ import { buildPagePlan, firstPlace, isPlace, type ReadBlock, type ReadPlace, typ
 import { isBrief } from '../speech-policy';
 import { asData, plainLabel } from '../text';
 import { FOCUS_STACK_MAX, type AgentContext, type AgentSession, type AgentTool, type PageView, type SessionFocus, type ToolResult, type WebSource } from '../types';
+import { isActionLink, isTrackingRedirect, stripTracking } from '../links';
 import { setFocus } from './focus';
 import { fail, stringArg } from './helpers';
 import { turnSeed } from './results';
@@ -172,8 +173,10 @@ export async function openWebRef(ctx: AgentContext, ref: string): Promise<ToolRe
 
 /** navigate open <URL> (the URL in the user's words — the T5 gate checked where it came from). */
 async function openPage(ctx: AgentContext, args: Record<string, unknown>): Promise<ToolResult> {
-  const url = stringArg(args, 'url');
-  if (!url) return fail('url is required.');
+  const said = stringArg(args, 'url');
+  if (!said) return fail('url is required.');
+  if (isActionLink(said) || isTrackingRedirect(said)) return fail('That link is not opened for the user (a sign-in / unsubscribe / RSVP link or a click tracker) — they can open it themselves.');
+  const url = stripTracking(said);
   const page = await fetchPage(ctx, 'w0', url, undefined, undefined, undefined);
   return showPage(ctx, page);
 }

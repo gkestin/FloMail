@@ -2,11 +2,13 @@
  * URL → readable text, shared by /api/browse and the chat agent loop
  * (/api/ai/chat/stream) so the agent never calls its own HTTP routes.
  *
- * Safety: every URL (including each redirect hop of the basic fetch) passes the
- * SSRF guard; the basic fetch is capped at MAX_BYTES and FETCH_TIMEOUT_MS.
+ * Safety: every URL passes the SSRF guard; the basic fetch goes through
+ * server/guarded-fetch.ts (each redirect hop re-checked, and every host must
+ * RESOLVE to public addresses) and is capped at MAX_BYTES and FETCH_TIMEOUT_MS.
  */
 import 'server-only';
 import { checkPublicHttpUrl } from './ssrf-guard';
+import { guardedFetch } from './guarded-fetch';
 
 const TAVILY_EXTRACT_URL = 'https://api.tavily.com/extract';
 const MAX_BYTES = 1_000_000;        // 1 MB
@@ -92,39 +94,26 @@ async function readCapped(response: Response): Promise<string> {
   return buf.subarray(0, MAX_BYTES).toString('utf8');
 }
 
-// Basic fetch fallback when Tavily is not available
+// Basic fetch fallback when Tavily is not available: through the guarded door (server/guarded-fetch.ts) —
+// every hop passes the SSRF guard AND must resolve to public addresses; redirects are re-checked by hand.
 async function basicFetch(startUrl: string): Promise<BrowseResult> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
   try {
-    let url = startUrl;
-    let response: Response | null = null;
-
-    for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-      const check = checkPublicHttpUrl(url);
-      if (!check.ok) return { url: startUrl, error: `Blocked URL: ${check.reason}`, success: false };
-
-      response = await fetch(check.url, {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (compatible; FloMail/1.0; +https://flomail.app)',
-          'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        },
-        redirect: 'manual',
-        signal: controller.signal,
-      });
-
-      if (response.status >= 300 && response.status < 400) {
-        const location = response.headers.get('location');
-        await response.body?.cancel().catch(() => { /* ignore */ });
-        if (!location) break;
-        url = new URL(location, check.url).toString();
-        response = null;
-        continue;
-      }
-      break;
+    const fetched = await guardedFetch(startUrl, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; FloMail/1.0; +https://flomail.app)',
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      },
+      maxRedirects: MAX_REDIRECTS,
+      signal: controller.signal,
+    });
+    if (!fetched.ok) {
+      if (fetched.reason === 'too many redirects') return { url: startUrl, error: 'Too many redirects', success: false };
+      if (fetched.reason === 'timed out') return { url: startUrl, error: 'Timed out fetching URL', success: false };
+      return { url: startUrl, error: fetched.permanent ? `Blocked URL: ${fetched.reason}` : `Failed to fetch URL: ${fetched.reason}`, success: false };
     }
-
-    if (!response) return { url: startUrl, error: 'Too many redirects', success: false };
+    const response = fetched.response;
 
     if (!response.ok) {
       await response.body?.cancel().catch(() => { /* ignore */ });

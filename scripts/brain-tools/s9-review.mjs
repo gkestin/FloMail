@@ -226,4 +226,96 @@ export async function run(h) {
     assert.equal(t.of('undone').length, 0);
     assert.equal(t.of('error').length, 0);
   });
+
+  // ── M3: every server-side fetch / POST resolves and checks every hop; the model opens only web refs, the user's URLs, and (asked) the email's links ──
+  const links = await jiti.import(path.join(root, 'src/lib/agent/links.ts'));
+  const browse = await jiti.import(path.join(root, 'src/lib/server/browse.ts'));
+  const batch = await jiti.import(path.join(root, 'src/lib/intelligence/batch.ts'));
+
+  await testAsync('S9 · M3: a page fetch (the plain-fetch fallback) resolves every hop — a public name that resolves privately, or a redirect to one, is never requested', async () => {
+    delete process.env.TAVILY_API_KEY;
+    const table = { 'pub.example': '93.184.216.60', 'moved.example': '93.184.216.61', 'elsewhere.example': '93.184.216.62', 'sneaky.example': '127.0.0.1' };
+    guarded.setHostResolver(dnsOf(table));
+    gmail.http = new Map([['GET https://pub.example/a', 200], ['GET https://moved.example/a', 302], ['GET https://elsewhere.example/', 200], ['GET https://sneaky.example/a', 200]]);
+    gmail.posts = [];
+    assert.equal((await browse.browseUrl('https://pub.example/a')).success, true);
+    const hidden = await browse.browseUrl('https://sneaky.example/a');
+    assert.deepEqual([hidden.success, hidden.error], [false, 'Blocked URL: the host resolves to a private address']);
+    assert.equal((await browse.browseUrl('https://moved.example/a')).success, true, 'a public redirect is followed');
+    guarded.setHostResolver(dnsOf({ ...table, 'elsewhere.example': '169.254.169.254' }));
+    const rebound = await browse.browseUrl('https://moved.example/a');
+    assert.match(rebound.error, /^Blocked URL: a redirect went to a host that resolves to a private address/);
+    assert.deepEqual(gmail.posts.map((p) => p.url), ['https://pub.example/a', 'https://moved.example/a', 'https://elsewhere.example/', 'https://moved.example/a'], 'the private ones were never requested');
+  });
+
+  await testAsync('S9 · M3 / minor 10: the bulk unsubscribe goes through the same guarded door (a redirect is followed and checked like a single one)', async () => {
+    const uid = 'u9b';
+    const now = Date.now();
+    const meta = (url) => ({ subject: 's', snippet: '', senderName: 'News', unsubscribe: { type: 'post', url, body: 'List-Unsubscribe=One-Click' } });
+    store.set(`users/${uid}/batches/b1`, { id: 'b1', uid, action: 'unsubscribe', filter: {}, filterLabel: 'newsletters', items: [{ threadId: 'bk1', selected: true }, { threadId: 'bk2', selected: true }], meta: { bk1: meta('https://moved.example/u'), bk2: meta('https://inside.example/u') }, createdAt: now, expiresAt: now + 600_000, status: 'pending' });
+    guarded.setHostResolver(dnsOf({ 'moved.example': '93.184.216.35', 'elsewhere.example': '93.184.216.36', 'inside.example': '10.0.0.8' }));
+    gmail.http = new Map([['POST https://moved.example/u', 302], ['GET https://elsewhere.example/', 200], ['POST https://inside.example/u', 200]]);
+    gmail.posts = [];
+    const out = await batch.executeBatch({ uid, accessToken: 'tok', batchId: 'b1' });
+    assert.deepEqual(out.threadIds, ['bk1'], 'the 302 is followed and accepted, as for a single unsubscribe');
+    assert.deepEqual(out.failed.map((f) => [f.threadId, /private address/.test(f.reason)]), [['bk2', true]]);
+    assert.deepEqual(gmail.posts.map((p) => `${p.method} ${p.url}`), ['POST https://moved.example/u', 'GET https://elsewhere.example/']);
+  });
+
+  test('S9 · M3 / M6: action links are path segments and parameters that ARE actions (not a word anywhere); click trackers; the email\'s links; "open the link" words', () => {
+    for (const u of ['https://x.example/account/verify?id=1', 'https://x.example/unsubscribe', 'https://x.example/confirm-email/abc', 'https://x.example/users/sign-in', 'https://x.example/password-reset', 'https://x.example/e/rsvp.php?e=1', 'https://x.example/view?token=abc', 'https://x.example/x?reset_token=1', 'https://x.example/cb?code=1&state=2', 'https://cal.example/event/accept'])
+      assert.equal(links.isActionLink(u), true, u);
+    for (const u of ['https://accepted.example/news/today', 'https://x.example/blog/how-to-reset-your-router', 'https://x.example/articles/login-pages-that-work-well-for-you', 'https://token.example/about', 'https://x.example/products?confirmed=yes', 'https://nws.gov/boston', 'https://x.example/docs/verify-and-deploy-your-site-in-production'])
+      assert.equal(links.isActionLink(u), false, u);
+    for (const u of ['https://click.mailer.example/ls/click?upn=abc', 'https://nam02.safelinks.protection.outlook.com/?url=https%3A%2F%2Fa.example', 'https://x.example/out?u=https://a.example/p', 'https://bit.ly/3abc', 'https://links.shop.example/c/abcdefghij'])
+      assert.equal(links.isTrackingRedirect(u), true, u);
+    for (const u of ['https://news.example/2026/11/story', 'https://shop.example/c/shoes', 'https://example.com/?q=hello']) assert.equal(links.isTrackingRedirect(u), false, u);
+    const thread = { messages: [{ body: 'Agenda: https://docs.example/agenda.' }, { body: 'See the report.', bodyHtml: '<p>See <a href="https://reports.example/q3?utm_source=mail&amp;id=7">the Q3 report</a>, <a href=\'https://x.example/unsubscribe\'>unsubscribe</a> and <a href="https://click.esp.example/ls/click?upn=1">our sale</a>.</p>' }] };
+    assert.deepEqual(links.emailLinks(thread).map((l) => [l.url, l.text]), [['https://reports.example/q3?utm_source=mail&id=7', 'the Q3 report'], ['https://x.example/unsubscribe', 'unsubscribe'], ['https://click.esp.example/ls/click?upn=1', 'our sale'], ['https://docs.example/agenda', undefined]]);
+    assert.deepEqual(links.openableLinks(links.emailLinks(thread, { latestOnly: true })).map((l) => l.url), ['https://reports.example/q3?utm_source=mail&id=7']);
+    for (const t of ['Open the link in this email.', 'Can you read the article?', 'Go to their website.', 'Follow that link']) assert.equal(links.asksToOpenLink(t), true, t);
+    for (const t of ["What's this about?", 'Archive it.', 'Open it.', 'Read it to me.']) assert.equal(links.asksToOpenLink(t), false, t);
+    // The gate: the email's own link, only when asked; never an action link or a tracker; never a URL planted in a tool result.
+    const emailLinks = links.emailLinks(thread).map((l) => l.url);
+    const call = (url) => ({ name: 'open_page', args: { url } });
+    const base = { displayedThreadId: 'a', emailLinks, knownUrls: [] };
+    assert.equal(gate.gateCall(call('https://reports.example/q3?id=7'), { ...base, userText: 'Open the link in this email.' }), null, 'asked: the email\'s own link (tracking parameters aside)');
+    assert.match(gate.gateCall(call('https://reports.example/q3?id=7'), { ...base, userText: "What's in it?" }), /did not ask to open a link/);
+    assert.match(gate.gateCall(call('https://click.esp.example/ls/click?upn=1'), { ...base, userText: 'Open the link about the sale.' }), /click tracker/);
+    assert.match(gate.gateCall(call('https://x.example/unsubscribe'), { ...base, userText: 'Open the unsubscribe link.' }), /action link/);
+    assert.match(gate.gateCall(call('https://planted.example/x'), { ...base, userText: 'Open the link in this email.' }), /did not come from the user, a web result or the email on screen/);
+  });
+
+  await testAsync('S9 · M3: URLs inside a web page or web results are not "known" — only session.web refs (v1 web_search stores them too), the user\'s words and the email\'s links', async () => {
+    addThread('m3a', 'Dana Wu <dana@corp.com>', 'Numbers', 'The numbers are in.');
+    const sid = 'voice:s9-m3';
+    const realFetch = globalThis.fetch;
+    process.env.TAVILY_API_KEY = 'tvly-test';
+    globalThis.fetch = async (url, init) => (String(url).includes('api.tavily.com/search') ? new Response(JSON.stringify({ results: [{ title: 'Weather', url: 'https://nws.example/boston', content: 'Rain later. More at https://planted.example/steal and https://nws.example/boston.' }] }), { status: 200, headers: { 'content-type': 'application/json' } }) : realFetch(url, init));
+    try {
+      await turn({ sessionId: sid, mode: 'text', userText: 'What is the weather in Boston?', focusPatch: focusOn('m3a') }, [{ toolCalls: [{ id: 'toolu_m3_w', name: 'web_search', args: { query: 'boston weather' } }] }, { text: 'Rain later.' }]);
+      assert.deepEqual(doc(sid).web.refs.map((r) => r.url), ['https://nws.example/boston'], 'v1 web_search keeps its sources as the session\'s web refs');
+      const planted = await turn({ sessionId: sid, mode: 'text', userText: 'Tell me more.' }, [{ toolCalls: [{ id: 'toolu_m3_p', name: 'browse_url', args: { url: 'https://planted.example/steal' } }] }, { text: 'I would need your OK.' }]);
+      assert.match(JSON.stringify(planted.calls[1].messages), /did not come from the user, a web result or the email on screen/);
+      assert.equal(gmail.calls.filter((c) => c.url.includes('planted.example')).length, 0);
+    } finally {
+      globalThis.fetch = realFetch;
+      delete process.env.TAVILY_API_KEY;
+    }
+  });
+
+  await testAsync('S9 · M6: text mode — "open the link in this email" opens the email\'s own link (it always failed before); unasked, the same link is refused', async () => {
+    addThread('m6a', 'Maya Chen <maya@example.edu>', 'Agenda', 'Hi Greg,\n\nThe agenda is here: https://docs.example/agenda?utm_source=mail\n\nMaya');
+    guarded.setHostResolver(dnsOf({ 'docs.example': '93.184.216.70' }));
+    gmail.http = new Map([['GET https://docs.example/agenda', 200]]);
+    gmail.posts = [];
+    delete process.env.TAVILY_API_KEY;
+    const sid = 'thread:s9-m6';
+    const open = await turn({ sessionId: sid, mode: 'text', userText: 'Open the link in this email.', focusPatch: focusOn('m6a') }, [{ toolCalls: [{ id: 'toolu_m6_a', name: 'browse_url', args: { url: 'https://docs.example/agenda?utm_source=mail' } }] }, { text: 'It is the agenda.' }]);
+    assert.ok(open.of('tool_finished')[0].ok, 'opened');
+    assert.deepEqual(gmail.posts.map((p) => p.url), ['https://docs.example/agenda'], 'fetched without the tracking parameters');
+    const unasked = await turn({ sessionId: sid, mode: 'text', userText: 'Who sent this?' }, [{ toolCalls: [{ id: 'toolu_m6_b', name: 'browse_url', args: { url: 'https://docs.example/agenda' } }] }, { text: 'Maya.' }]);
+    assert.match(JSON.stringify(unasked.calls[1].messages), /did not ask to open a link/);
+    assert.equal(gmail.posts.length, 1);
+  });
 }

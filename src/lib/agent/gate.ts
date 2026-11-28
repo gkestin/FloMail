@@ -17,6 +17,7 @@
  * are the user's own words or taps. A refusal is an error the model turns into a
  * question. Pure.
  */
+import { asksToOpenLink, isActionLink, isTrackingRedirect, sameUrl, stripTracking } from './links';
 import { isAffirmative, normalizeUtterance } from './reflex';
 import type { InternalCall } from './tools/v2';
 
@@ -93,35 +94,33 @@ export interface GateInput {
   batchPending?: boolean;
   /** The model named its target by a result ref ("r2"): never "the email on screen" for the lenient rule (B2). */
   targetIsRef?: boolean;
-  /** URLs the user may open: said verbatim this turn, or a web result of this session. */
+  /** Web results of this session (session.web refs): the model may open those (§13.5). */
   knownUrls?: readonly string[];
+  /** The links of the email on screen: opened only when the user's words ask to open a link (never action links or trackers). */
+  emailLinks?: readonly string[];
 }
 
-/** Tracking parameters stripped before a URL is compared or fetched (§13.5). */
-export function stripTracking(url: string): string {
-  try {
-    const u = new URL(url);
-    for (const key of [...u.searchParams.keys()]) if (/^(utm_\w+|mc_\w+|fbclid|gclid|mkt_tok|_hs\w+|ref|ref_src)$/i.test(key)) u.searchParams.delete(key);
-    u.hash = '';
-    return u.toString();
-  } catch {
-    return url;
-  }
-}
+export { isActionLink, stripTracking } from './links';
 
-/** Action links are never fetched, whoever asks (unsubscribe, verify, sign-in, RSVP tokens …). */
-export function isActionLink(url: string): boolean {
-  return /unsubscribe|optout|opt-out|verify|verification|confirm|activate|sign-?in|login|log-in|oauth|password|reset|rsvp|token=|magic|one-?click|accept|decline/i.test(url);
-}
-
+/**
+ * Where a URL the model wants to open came from (§13.5): said by the user this turn, a web
+ * result of this session, or — when the user's words ask to open a link — a link of the email
+ * on screen. Action links and click-tracking redirects are never opened, whoever asks.
+ */
 function urlProvenance(call: InternalCall, input: GateInput): string | null {
   const url = typeof call.args.url === 'string' ? call.args.url : '';
   if (!url) return null;
   if (isActionLink(url)) return 'ERROR: Not opened — that is an action link (sign-in, verify, unsubscribe or RSVP). Links like that are never opened for the user; tell them to open it themselves if they want.';
   const said = (input.userText || '').includes(url) || (input.userText || '').includes(stripTracking(url));
-  const known = (input.knownUrls || []).some((u) => stripTracking(u) === stripTracking(url));
+  const known = (input.knownUrls || []).some((u) => sameUrl(u, url));
   if (said || known) return null;
-  return 'ERROR: Not opened — that URL did not come from the user or from a web result. Ask the user whether to open it (they can say the link, or open a web result by number).';
+  const inEmail = (input.emailLinks || []).some((u) => sameUrl(u, url));
+  if (inEmail && asksToOpenLink(input.userText)) {
+    if (isTrackingRedirect(url)) return 'ERROR: Not opened — that link goes through a click tracker (opening it tells the sender the user clicked). Tell the user to open it themselves if they want.';
+    return null;
+  }
+  if (inEmail) return 'ERROR: Not opened — that link is in the email, but the user did not ask to open a link. Ask them whether to open it.';
+  return 'ERROR: Not opened — that URL did not come from the user, a web result or the email on screen. Ask the user whether to open it (they can say the link, or open a web result by number).';
 }
 
 /** Why the model's call must not run (an error for the model), or null when it may. */

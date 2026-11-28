@@ -39,21 +39,33 @@ export async function run(h) {
     assert.deepEqual(unsub.parseUnsubscribe(undefined, undefined), { oneClick: false });
   });
 
-  await testAsync('S5 · the guarded POST: https only, the host must resolve to public addresses, redirect manual (never followed), no credentials, the RFC 8058 body', async () => {
-    guarded.setHostResolver(dnsOf({ 'ok.example': '93.184.216.34', 'inside.example': '10.0.0.7', 'v6.example': 'fd00::1', 'moved.example': '93.184.216.35' }));
-    gmail.http = new Map([['POST https://ok.example/u', 200], ['POST https://moved.example/u', 302]]);
+  await testAsync('S5 · the guarded POST: https only, the host must resolve to public addresses on every hop, redirects followed by hand and checked again, no credentials, the RFC 8058 body', async () => {
+    const table = { 'ok.example': '93.184.216.34', 'inside.example': '10.0.0.7', 'v6.example': 'fd00::1', 'moved.example': '93.184.216.35', 'elsewhere.example': '93.184.216.36' };
+    guarded.setHostResolver(dnsOf(table));
+    gmail.http = new Map([['POST https://ok.example/u', 200], ['POST https://moved.example/u', 302], ['GET https://elsewhere.example/', 200], ['POST https://gone.example/u', 410]]);
     gmail.posts = [];
     assert.deepEqual(await guarded.oneClickUnsubscribe('https://ok.example/u'), { ok: true, status: 200 });
     const post = gmail.posts[0];
     assert.deepEqual([post.method, post.body, post.redirect, post.credentials, post.headers['Content-Type']], ['POST', 'List-Unsubscribe=One-Click', 'manual', 'omit', 'application/x-www-form-urlencoded']);
-    assert.deepEqual(await guarded.oneClickUnsubscribe('https://moved.example/u'), { ok: true, status: 302 });
-    assert.equal(gmail.posts.length, 2, 'the redirect was not followed');
+    // M3 / minor 10: a 302 is followed (as a GET, without the body) through the guard; the final answer decides.
+    assert.deepEqual(await guarded.oneClickUnsubscribe('https://moved.example/u'), { ok: true, status: 200 });
+    assert.deepEqual(gmail.posts.slice(1).map((p) => [p.method, p.url, p.body ?? null, p.redirect]), [['POST', 'https://moved.example/u', 'List-Unsubscribe=One-Click', 'manual'], ['GET', 'https://elsewhere.example/', null, 'manual']]);
+    guarded.setHostResolver(dnsOf({ ...table, 'elsewhere.example': '10.9.9.9' }));
+    const rebound = await guarded.oneClickUnsubscribe('https://moved.example/u');
+    assert.deepEqual([rebound.ok, rebound.permanent, /redirect went to a host that resolves to a private address/.test(rebound.reason)], [false, true, true], 'every hop is resolved and checked');
+    assert.equal(gmail.posts.length, 4, 'the private hop was never requested');
+    guarded.setHostResolver(dnsOf(table));
+    const gone = await guarded.oneClickUnsubscribe('https://gone.example/u');
+    assert.equal(gone.reason, 'the host does not resolve (ENOTFOUND)');
+    assert.equal(gone.permanent, false, 'a name that does not resolve may be a blip');
+    guarded.setHostResolver(dnsOf({ ...table, 'gone.example': '93.184.216.37' }));
+    assert.deepEqual(await guarded.oneClickUnsubscribe('https://gone.example/u'), { ok: false, status: 410, reason: 'the list answered 410', permanent: true });
     assert.match((await guarded.oneClickUnsubscribe('https://inside.example/u')).reason, /private address/);
     assert.match((await guarded.oneClickUnsubscribe('https://v6.example/u')).reason, /private address/);
     assert.match((await guarded.oneClickUnsubscribe('https://nowhere.example/u')).reason, /does not resolve/);
     assert.match((await guarded.oneClickUnsubscribe('http://ok.example/u')).reason, /only https/);
     assert.match((await guarded.oneClickUnsubscribe('https://127.0.0.1/u')).reason, /Private or local/);
-    assert.equal(gmail.posts.length, 2, 'nothing else was sent');
+    assert.equal(gmail.posts.length, 5, 'nothing else was sent');
   });
 
   for (const f of toolsFixtures.filter((x) => x.milestone === 'S5')) {

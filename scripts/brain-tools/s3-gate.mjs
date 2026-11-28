@@ -25,7 +25,7 @@ export async function run({ test, testAsync, assert, jiti, root, turn, doc, addT
     assert.equal(gate.gateCall({ name: 'get_email_content', args: {} }, { ...on, webTainted: true }), null, 'reading is never gated');
     assert.equal(gate.gateCall({ name: 'archive_email', args: { thread_id: 'b' } }, { displayedThreadId: 'a' }), null, 'event turns (taps) are the user\'s own decision');
     // URLs: verbatim in the user's words or a web result; never an action link
-    assert.match(gate.gateCall({ name: 'browse_url', args: { url: 'https://evil.example/x' } }, on), /did not come from the user or from a web result/);
+    assert.match(gate.gateCall({ name: 'browse_url', args: { url: 'https://evil.example/x' } }, on), /did not come from the user, a web result or the email on screen/);
     assert.equal(gate.gateCall({ name: 'browse_url', args: { url: 'https://nws.gov/boston?utm_source=x' } }, { ...on, knownUrls: ['https://nws.gov/boston'] }), null, 'tracking parameters do not matter');
     assert.equal(gate.gateCall({ name: 'browse_url', args: { url: 'https://a.example/p' } }, { ...on, userText: 'open https://a.example/p' }), null);
     assert.match(gate.gateCall({ name: 'browse_url', args: { url: 'https://a.example/verify?token=1' } }, { ...on, userText: 'open https://a.example/verify?token=1' }), /action link/);

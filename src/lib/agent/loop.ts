@@ -64,7 +64,8 @@ import type { CarriedBlock } from './request';
 import { claimTurn, getSession, loadOrCreateSession, saveSessionMerged } from './session';
 import { appendSessionLog } from './session-log';
 import { cardCall, cardNote, failureWords, retryFor } from './card-actions';
-import { gateCall } from './gate';
+import { gateCall, gateKindOf } from './gate';
+import { emailLinks } from './links';
 import { offerRun } from './offers';
 import { failureLine } from './speech-policy';
 import { asData, plainLabel } from './text';
@@ -945,39 +946,36 @@ function isReadOnlyCall(ctx: AgentContext, call: HistoryToolCall): boolean {
 /** Internal tools whose results bring web content into the conversation (§14.13). */
 const WEB_TOOLS = new Set(['web_search', 'browse_url', 'web_run', 'read_page', 'open_page']);
 
-/** URLs a web result of this conversation offered (the model may open those, §13.5). */
+/**
+ * URLs the model may open without the user saying them: the web results of this session
+ * (session.web refs, §13.5). Never URLs found inside tool results (a page could plant them).
+ */
 function knownUrls(session: AgentSession): string[] {
-  const webCalls = new Set<string>();
-  const urls: string[] = [];
-  for (const m of session.segment.messages) {
-    for (const b of m.content) {
-      if (b.type === 'tool_use' && WEB_TOOLS.has(internalName(b.name, b.input))) webCalls.add(b.id);
-      if (b.type === 'tool_result' && webCalls.has(b.tool_use_id)) urls.push(...(b.content.match(/https?:\/\/[^\s"'<>)\]]+/g) || []));
-    }
-  }
-  const refs = (session as AgentSession & { web?: { refs?: Array<{ url: string }> } }).web?.refs || [];
-  return [...urls, ...refs.map((r) => r.url)];
+  return (session.web?.refs || []).map((r) => r.url);
 }
 
 /** T5 (gate.ts): why the MODEL's call must not run this turn, or null. */
-function gateRefusal(state: TurnState, call: HistoryToolCall): string | null {
+async function gateRefusal(state: TurnState, call: HistoryToolCall): Promise<string | null> {
   const { ctx } = state;
   if (state.userText === undefined) return null;
   const resolved = resolveCall(call.name, call.args, ctx.session);
   if (!resolved) return null;
+  const internal = { name: resolved.name, args: resolved.args };
+  const kind = gateKindOf(internal);
+  const displayedThreadId = ctx.pronounThreadId || ctx.session.focus.threadId;
+  // The email on screen's own links (M6): only fetched for an open_url call.
+  const shown = kind === 'open_url' && displayedThreadId ? await ctx.getThread(displayedThreadId).catch(() => null) : null;
   const run = offerRun(state.offer);
-  return gateCall(
-    { name: resolved.name, args: resolved.args },
-    {
-      userText: state.userText,
-      displayedThreadId: ctx.pronounThreadId || ctx.session.focus.threadId,
-      webTainted: !!ctx.session.segment.webTainted,
-      offerRun: run ? { name: run.tool, args: run.args } : undefined,
-      batchPending: !!ctx.session.pendingBatch,
-      targetIsRef: typeof call.args.thread === 'string' && /^r\d+$/i.test(call.args.thread.trim()),
-      knownUrls: knownUrls(ctx.session),
-    },
-  );
+  return gateCall(internal, {
+    userText: state.userText,
+    displayedThreadId,
+    webTainted: !!ctx.session.segment.webTainted,
+    offerRun: run ? { name: run.tool, args: run.args } : undefined,
+    batchPending: !!ctx.session.pendingBatch,
+    targetIsRef: typeof call.args.thread === 'string' && /^r\d+$/i.test(call.args.thread.trim()),
+    knownUrls: knownUrls(ctx.session),
+    ...(shown ? { emailLinks: emailLinks(shown).map((l) => l.url) } : {}),
+  });
 }
 
 /** A refused call: the model gets the reason (and asks); the screen closes the run without a failure line. */
@@ -1039,7 +1037,7 @@ async function runToolCalls(state: TurnState, calls: HistoryToolCall[], early: R
       const startedAt = Date.now();
       const runs = await Promise.all(
         calls.slice(0, lead).map(async (call) => {
-          const refusal = gateRefusal(state, call);
+          const refusal = await gateRefusal(state, call);
           if (refusal) return { call, refusal };
           const buffer = bufferedContext(ctx);
           return { call, buffer, run: await executeToolCall(buffer.child, call, undefined, early.get(call.id)) };
@@ -1067,7 +1065,7 @@ async function runToolCalls(state: TurnState, calls: HistoryToolCall[], early: R
       skipped(call, skip);
       continue;
     }
-    const refusal = gateRefusal(state, call);
+    const refusal = await gateRefusal(state, call);
     if (refusal) {
       outcomes.push(refuseCall(state, call, early.get(call.id), refusal));
       continue;
