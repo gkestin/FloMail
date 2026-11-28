@@ -145,6 +145,8 @@ export async function cancelPendingSendTx(uid: string, sessionId: string, now: n
 }
 
 export type FollowUpOnSendOutcome = 'set' | 'gone' | 'committing';
+/** What became of a send that is no longer pending, from the ledger: 'sent' only with its "Sent email" line. */
+export type SendFate = 'sent' | 'stopped' | 'unknown';
 
 /**
  * Transaction: sets (null = removes) the reminder riding on the pending send (§14.10). It
@@ -159,12 +161,14 @@ export async function setPendingSendFollowUp(
   draftId: string,
   followUp: PendingSend['followUp'] | null,
   now: number = Date.now(),
-): Promise<{ outcome: FollowUpOnSendOutcome; pending?: PendingSend }> {
+  /** The send's createdAt: for 'gone', its ledger lines from then say whether it went out or was stopped. */
+  since?: number,
+): Promise<{ outcome: FollowUpOnSendOutcome; pending?: PendingSend; fate?: SendFate }> {
   const ref = sessionRef(uid, sessionId);
   return ref.firestore.runTransaction(async (tx) => {
     const snap = await tx.get(ref);
     const pending = snap.get('pendingSend') as PendingSend | undefined;
-    if (!snap.exists || !pending || pending.draftId !== draftId) return { outcome: 'gone' as const };
+    if (!snap.exists || !pending || pending.draftId !== draftId) return { outcome: 'gone' as const, fate: sendFate((snap.exists && (snap.get('ledger') as LedgerEntry[] | undefined)) || [], since ?? 0) };
     if (pending.committing && now - (pending.committingAt || 0) < CLAIM_STALE_MS) return { outcome: 'committing' as const, pending };
     tx.update(ref, { 'pendingSend.followUp': followUp ? JSON.parse(JSON.stringify(followUp)) : FieldValue.delete(), updatedAt: now });
     const next: PendingSend = { ...pending };
@@ -172,6 +176,16 @@ export async function setPendingSendFollowUp(
     else delete next.followUp;
     return { outcome: 'set' as const, pending: next };
   });
+}
+
+/** The newest send line since `since`: "Sent email …" = it went out; "Undid the send …" = stopped; none = unknown (e.g. given up). */
+export function sendFate(ledger: readonly LedgerEntry[], since: number): SendFate {
+  const lines = ledger.filter((e) => e && e.kind === 'send' && e.at >= since).sort((a, b) => a.at - b.at);
+  const last = lines[lines.length - 1];
+  if (!last) return 'unknown';
+  if (/^Sent email\b/.test(last.label)) return 'sent';
+  if (/^Undid the send\b/.test(last.label)) return 'stopped';
+  return 'unknown';
 }
 
 export interface UndoSendResult {

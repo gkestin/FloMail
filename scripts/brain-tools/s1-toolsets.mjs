@@ -11,7 +11,7 @@ export async function run({ test, testAsync, assert, jiti, root, turn, doc, addT
 
   test('S1 · two tool sets: v1 unchanged (37); v2 = 15 consolidated tools, strict exactly on the mutating ones, ≤ 3.5k tokens', () => {
     assert.deepEqual([v2.toolsetFromEnv('voice', {}), v2.toolsetFromEnv('text', {})], ['v2', 'v1'], 'per mode (M5): voice v2, text v1');
-    assert.equal(v2.toolsetFromEnv('text', { TOOLSET: 'v2' }), 'v2');
+    assert.deepEqual([v2.toolsetFromEnv('text', { TOOLSET: 'v2' }), v2.toolsetFromEnv('text', { TOOLSET_TEXT: 'v2' })], ['v1', 'v2'], 'text moves only by TOOLSET_TEXT');
     assert.equal(V1_NAMES.length, 37);
     assert.ok(tools.toAnthropicTools(tools.toolsForMode('voice', 'v1')).every((x) => !('strict' in x)));
     const specs = tools.toAnthropicTools(tools.toolsForMode('voice', 'v2'));

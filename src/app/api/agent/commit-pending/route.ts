@@ -40,6 +40,7 @@ function commitResponse(r: UnsubscribeCommit): PendingCommitResponse {
     events: r.events,
     ...('spoken' in r && r.spoken ? { spoken: r.spoken } : {}),
     ...('retryAfterMs' in r ? { retryAfterMs: r.retryAfterMs } : {}),
+    ...('commitAt' in r ? { commitAt: r.commitAt } : {}),
   };
 }
 

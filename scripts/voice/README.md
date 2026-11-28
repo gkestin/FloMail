@@ -24,14 +24,14 @@ Two switches pick the tools the model is offered:
 | Variable | Mode | Default |
 |---|---|---|
 | `TOOLSET_VOICE=v1\|v2` | voice | **v2** |
-| `TOOLSET_TEXT=v1\|v2` | text (the thread / compose chat) | **v1** |
-| `TOOLSET=v1\|v2` | fallback for both when the mode's own variable is unset | — |
+| `TOOLSET_TEXT=v1\|v2` | text (the thread / compose chat) | **v1** — only `TOOLSET_TEXT=v2` moves it |
+| `TOOLSET=v1\|v2` | fallback for voice when `TOOLSET_VOICE` is unset (never for text) | — |
 
 v2 is the consolidated set of docs/VOICE-TOOLS.md §13.21 (15 tools, `strict: true` on the 7
 that change mail). Voice defaults to v2 because the voice client renders what v2 brings
 (results cards, the page card, web sources, pending rows); the text client renders none of
-it, so text stays on v1 (unsubscribe is voice-only either way; text "undo" stops pending
-items first under both sets).
+it, so text stays on v1 (unsubscribe is voice-only either way; a text "Undo" on an action
+marker undoes that action only — the send banner has its own Undo).
 
 **Greg: run the bake-off below before deploying** — the v2 default for voice is only safe
 once it passes. If it fails, or anything looks wrong in production, fall back without a

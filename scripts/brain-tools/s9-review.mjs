@@ -352,20 +352,21 @@ export async function run(h) {
     }
   });
 
-  // ── M5: the tool set per mode; unsubscribe is voice-only; text undo stops pending items first ──
+  // ── M5: the tool set per mode; unsubscribe is voice-only; text undo never touches pending items (verification round) ──
   const v2 = await jiti.import(path.join(root, 'src/lib/agent/tools/v2.ts'));
-  test('S9 · M5: TOOLSET_VOICE (default v2) and TOOLSET_TEXT (default v1), TOOLSET the fallback for both; unsubscribe is offered in voice only', () => {
+  test('S9 · M5: voice — TOOLSET_VOICE, else TOOLSET, else v2; text — v1 unless TOOLSET_TEXT=v2 (the TOOLSET fallback never moves text); unsubscribe is offered in voice only', () => {
     assert.deepEqual([v2.toolsetFromEnv('voice', {}), v2.toolsetFromEnv('text', {})], ['v2', 'v1'], 'the defaults');
     assert.deepEqual([v2.toolsetFromEnv('voice', { TOOLSET_VOICE: 'v1' }), v2.toolsetFromEnv('text', { TOOLSET_VOICE: 'v1' })], ['v1', 'v1'], 'the fallback switch: TOOLSET_VOICE=v1');
-    assert.deepEqual([v2.toolsetFromEnv('voice', { TOOLSET: 'v1' }), v2.toolsetFromEnv('text', { TOOLSET: 'v2' })], ['v1', 'v2'], 'TOOLSET covers both when the mode has none');
+    assert.deepEqual([v2.toolsetFromEnv('voice', { TOOLSET: 'v1' }), v2.toolsetFromEnv('text', { TOOLSET: 'v2' })], ['v1', 'v1'], 'TOOLSET is the voice fallback only');
     assert.deepEqual([v2.toolsetFromEnv('voice', { TOOLSET: 'v1', TOOLSET_VOICE: 'v2' }), v2.toolsetFromEnv('text', { TOOLSET: 'v1', TOOLSET_TEXT: 'v2' })], ['v2', 'v2'], 'the mode\'s own wins');
+    assert.deepEqual([v2.toolsetFromEnv('voice', { TOOLSET_VOICE: '', TOOLSET: 'v1' }), v2.toolsetFromEnv('text', { TOOLSET_TEXT: '' })], ['v1', 'v1'], 'an empty value (an unset Cloud Build substitution) counts as unset');
     assert.equal(v2.toolsetFromEnv('voice', { TOOLSET_VOICE: 'v9' }), 'v2', 'nonsense = the default');
     assert.ok(tools.toolsForMode('voice', 'v2').some((t) => t.name === 'unsubscribe'));
     assert.ok(!tools.toolsForMode('text', 'v2').some((t) => t.name === 'unsubscribe'), 'not in text');
     assert.ok(!tools.toolsForMode('text', 'v1').some((t) => t.name === 'unsubscribe'));
   });
 
-  await testAsync('S9 · M5: text mode — unsubscribe is not available (even by name); "undo" stops a pending send before the last action', async () => {
+  await testAsync('S9 · M5: text mode — unsubscribe is not available (even by name); Undo on an "Archived" marker during a send\'s window undoes the archive and leaves the send going', async () => {
     addThread('m5a', 'Klarna <news@klarna.com>', 'Deal', 'Shop now.');
     gmail.threads.get('m5a').messages[0].payload.headers.push({ name: 'List-Unsubscribe', value: '<https://k5.example/u>' }, { name: 'List-Unsubscribe-Post', value: 'List-Unsubscribe=One-Click' });
     const sid = 'thread:s9-m5';
@@ -377,9 +378,13 @@ export async function run(h) {
     await turn({ sessionId: sid2, mode: 'text', userText: 'Archive it.', focusPatch: focusOn('m5b') }, [{ toolCalls: [{ id: 'toolu_m5b', name: 'archive_email', args: {} }] }]);
     await turn({ sessionId: sid2, mode: 'text', userText: 'Send it.', draftPatch: replyDraft('m5b') }, [{ toolCalls: [{ id: 'toolu_m5c', name: 'send_email', args: { confirm: 'confirmed' } }] }, { text: 'Sending.' }]);
     assert.ok(doc(sid2).pendingSend && doc(sid2).lastAction, 'a send pending and an action to undo');
-    const undo = await turn({ sessionId: sid2, mode: 'text', userText: 'Undo.' }, [{ toolCalls: [{ id: 'toolu_m5d', name: 'undo_last_action', args: {} }] }, { text: 'Stopped the send.' }]);
-    assert.deepEqual([undo.of('send_cancelled').length, undo.of('undone').length], [1, 0], 'the pending item first');
-    assert.equal(doc(sid2).pendingSend, undefined);
+    // The same call POST /api/agent/action {kind: 'undo_last'} makes (no id).
+    const undo = await turn({ sessionId: sid2, mode: 'text', userText: 'Undo.' }, [{ toolCalls: [{ id: 'toolu_m5d', name: 'undo_last_action', args: {} }] }, { text: 'Undone.' }]);
+    assert.deepEqual([undo.of('send_cancelled').length, undo.of('undone').map((e) => e.kind)], [0, ['archive']], 'the archive is undone, the send is not touched');
+    assert.ok(doc(sid2).pendingSend, 'the send still goes out (its banner has its own Undo)');
+    assert.match(JSON.stringify(undo.calls[1].messages), /is still going out — say \\"undo send\\" to stop it/);
+    assert.ok(gmail.threads.get('m5b').messages[0].labelIds.includes('INBOX'));
+    await sendCommit.undoPendingSend('u1', sid2, { userEmail: 'greg@example.com' });
   });
 
   // ── M7: `open` clears results / page levels and only a new session moves lastVoiceSessionAt; M8: a tap on the offer while it is said ──
@@ -519,5 +524,87 @@ export async function run(h) {
     assert.deepEqual([store.has(`users/${uid}/followUps/gone`), store.has(`users/${uid}/followUps/tired`)], [false, false]);
     const blip = store.get(`users/${uid}/followUps/blip`);
     assert.ok(blip.attempts === 1 && blip.dueAt > now + 60_000, 'a blip waits before the next try');
+  });
+
+  // ── Verification round: commitAt in the commit answer; no reminder for a stopped send; the follow-ups job settles only what it read ──
+  await testAsync('S9 · verify 2: busy / not_due / retrying answers say WHEN to commit again (commitAt, server clock)', async () => {
+    guarded.setHostResolver(dnsOf({ 'v2.example': '93.184.216.80' }));
+    gmail.http = new Map([['POST https://v2.example/u', 503]]);
+    gmail.posts = [];
+    addThread('v2a', 'News <news@v2.example>', 'Digest', 'Today in brief.');
+    gmail.threads.get('v2a').messages[0].payload.headers.push({ name: 'List-Unsubscribe', value: '<https://v2.example/u>' }, { name: 'List-Unsubscribe-Post', value: 'List-Unsubscribe=One-Click' });
+    const sid = 'voice:s9-v2';
+    await turn({ sessionId: sid, toolset: 'v2', userText: 'Unsubscribe.', focusPatch: focusOn('v2a'), voice: { attention: 'screen' } }, [{ toolCalls: [{ id: 'toolu_v2a', name: 'unsubscribe', args: {} }] }]);
+    const id = Object.keys(doc(sid).pendingUnsubscribes)[0];
+    const item = () => doc(sid).pendingUnsubscribes[id];
+    const early = await commit.commitPendingUnsubscribe('u1', sid, id, {});
+    assert.deepEqual([early.status, early.commitAt], ['not_due', item().commitAt]);
+    const t0 = Date.now();
+    const retrying = await commit.commitPendingUnsubscribe('u1', sid, id, { force: true, now: t0 });
+    assert.deepEqual([retrying.status, retrying.commitAt, retrying.retryAfterMs], ['retrying', item().commitAt, item().commitAt - t0]);
+    Object.assign(item(), { committing: true, committingAt: Date.now() });
+    const busy = await commit.commitPendingUnsubscribe('u1', sid, id, { force: true, now: t0 + 1000 });
+    assert.deepEqual([busy.status, busy.commitAt, busy.retryAfterMs], ['busy', t0 + 1000 + commit.BUSY_RETRY_MS, commit.BUSY_RETRY_MS]);
+    delete doc(sid).pendingUnsubscribes;
+    delete doc(sid).pendingUnsubscribeDueAt;
+    gmail.http = new Map();
+  });
+
+  await testAsync('S9 · verify 3: a reminder said as the user stops the send sets nothing ("The send was stopped…"); one said as it went out goes on its thread', async () => {
+    const { adminDb } = await jiti.import(path.join(root, 'scripts/stubs/firebase-admin.cjs'));
+    const db = adminDb();
+    const realTx = db.runTransaction;
+    for (const [i, race] of ['stop', 'send'].entries()) {
+      const id = `v3t${i}`;
+      addThread(id, 'Parth Nikumbh <parth@example.edu>', 'Project', 'Thursday?');
+      const sid = `voice:s9-v3${i}`;
+      await turn({ sessionId: sid, toolset: 'v2', userText: 'Send it.', focusPatch: focusOn(id), draftPatch: replyDraft(id), voice: { attention: 'screen' } });
+      store.delete(`users/u1/followUps/${id}`);
+      // The race: the tool read the send as pending; before its transaction, the user's Undo (or the commit) lands.
+      let armed = false;
+      db.runTransaction = (fn) => {
+        if (!armed) return realTx(fn);
+        armed = false;
+        const first = race === 'stop' ? sendCommit.cancelPendingSendTx('u1', sid) : sendCommit.commitPendingSend('u1', sid, { force: true, userEmail: 'greg@example.com' });
+        return first.then(() => realTx(fn));
+      };
+      let t;
+      try {
+        t = await turn({ sessionId: sid, toolset: 'v2', userText: 'Remind me if he does not reply in two days.', voice: { attention: 'screen' } }, [{ run: () => { armed = true; }, toolCalls: [{ id: `toolu_v3${i}`, name: 'mail_act', args: { action: 'follow_up', days: 2 } }] }]);
+      } finally {
+        db.runTransaction = realTx;
+      }
+      assert.equal(doc(sid).pendingSend, undefined, race);
+      if (race === 'stop') {
+        assert.deepEqual(t.of('speak').map((e) => e.text), ["The send was stopped, so there's nothing to follow up."]);
+        assert.equal(store.get(`users/u1/followUps/${id}`), undefined, 'no reminder on a thread nothing went to');
+      } else assert.ok(store.get(`users/u1/followUps/${id}`)?.label?.startsWith('Reminder '), 'it went out: the reminder is on its thread');
+    }
+    const line = (label, at) => ({ at, kind: 'send', label });
+    assert.deepEqual([sendCommit.sendFate([line("Sent email to a re 's'", 5)], 1), sendCommit.sendFate([line('Undid the send to a', 5)], 1), sendCommit.sendFate([line("Sent email to a re 's'", 0)], 1), sendCommit.sendFate([], 1)], ['sent', 'stopped', 'unknown', 'unknown']);
+  });
+
+  await testAsync('S9 · verify 4: the follow-ups job deletes or bumps only the reminder it read — a newer one set meanwhile survives', async () => {
+    const uid = 'u9g';
+    const now = Date.now();
+    const old = { dueAt: now - 1, since: now - 5000, label: 'Reminder', createdAt: now - 9000 };
+    store.set(`users/${uid}/followUps/rep`, { threadId: 'rep', ...old });
+    store.set(`users/${uid}/followUps/blip`, { threadId: 'blip', ...old });
+    const newer = (id) => store.set(`users/${uid}/followUps/${id}`, { threadId: id, dueAt: now + 7 * 86_400_000, since: now, label: 'Reminder next week', createdAt: now });
+    const m = (email, date) => ({ id: `${email}${date}`, threadId: 'x', from: { email }, to: [], cc: [], subject: '', snippet: '', date, labelIds: [] });
+    const backend = {
+      threadHeaders: async ([id]) => {
+        newer(id); // "remind me next week" said while the job was looking at Gmail
+        if (id === 'blip') throw Object.assign(new Error('Gmail 503'), { status: 503 });
+        return [{ id, subject: 's', snippet: '', messages: [m('greg@example.com', now - 5000), m('parth@example.edu', now - 100)], labelIds: [], lastMessageAt: now }];
+      },
+      modify: async () => undefined,
+    };
+    const out = await runFollowUpsJob(now, { backendFor: async () => backend, userEmailOf: async () => 'greg@example.com', noReplyLabelOf: async () => 'Label_noreply' });
+    assert.deepEqual([out.scanned, out.replied, out.superseded], [2, 1, 1]);
+    for (const id of ['rep', 'blip']) {
+      const kept = store.get(`users/${uid}/followUps/${id}`);
+      assert.deepEqual([kept?.label, kept?.createdAt, kept?.attempts], ['Reminder next week', now, undefined], `${id}: the newer reminder survives untouched`);
+    }
   });
 }

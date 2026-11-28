@@ -173,7 +173,7 @@ export interface RunTurnParams extends ContextParams {
   duplicateWaitMs?: number;
   /** @deprecated v2 ElevenLabs transport: receives the model's text deltas. */
   onSpokenDelta?: (delta: string) => void;
-  /** The tool set offered to the model (default: the mode's from the environment — TOOLSET_VOICE v2, TOOLSET_TEXT v1, TOOLSET fallback). */
+  /** The tool set offered to the model (default: the mode's from the environment — tools/v2.ts toolsetFromEnv). */
   toolset?: ToolsetId;
 }
 

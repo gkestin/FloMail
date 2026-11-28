@@ -169,7 +169,7 @@ async function followUpEmail(ctx: AgentContext, args: Record<string, unknown>): 
     let set: Awaited<ReturnType<typeof setPendingSendFollowUp>> = { outcome: 'committing' };
     if (sendIsPending(pending))
       try {
-        set = await setPendingSendFollowUp(ctx.uid, ctx.session.id, pending.draftId, { dueAt, label, ...(ctx.tz ? { tz: ctx.tz } : {}) });
+        set = await setPendingSendFollowUp(ctx.uid, ctx.session.id, pending.draftId, { dueAt, label, ...(ctx.tz ? { tz: ctx.tz } : {}) }, Date.now(), pending.createdAt);
       } catch (e) {
         return fail(`Could not add the reminder: ${errorText(e)}.`);
       }
@@ -184,7 +184,12 @@ async function followUpEmail(ctx: AgentContext, args: Record<string, unknown>): 
       ctx.log({ kind: 'follow_up', label: `${label} (on the send to ${next.to.join(', ')})`, threadId: next.threadId });
       return { content: `Added to the pending send: ${label}. "Undo" removes the reminder first, then stops the send.`, endTurn: true, trace: `${label} (with the send)` };
     }
-    // The email is going out right now (claimed by a committer, or it just went / was stopped): the reminder goes on its thread directly.
+    // Gone meanwhile and not provably sent (the user stopped it, or it was given up): nothing went out — no reminder.
+    if (set.outcome === 'gone' && set.fate !== 'sent') {
+      const line = set.fate === 'stopped' ? "The send was stopped, so there's nothing to follow up." : "That email didn't go out, so there's nothing to follow up.";
+      return { content: `No reminder set: ${line}`, spoken: line, endTurn: true };
+    }
+    // The email is going out right now (claimed by a committer) or just went: the reminder goes on its thread directly.
     if (!pending.threadId) return { content: 'ERROR: The email is being sent right now, so the reminder could not ride on it. Nothing was set.', spoken: "It's going out right now — ask me again in a moment and I'll set the reminder.", endTurn: true };
     target = { ...args, thread_id: pending.threadId };
   }

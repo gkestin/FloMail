@@ -211,7 +211,7 @@ async function undoFromStack(ctx: AgentContext, args: Record<string, unknown>): 
 }
 
 /**
- * Pending items first (docs/VOICE-TOOLS.md §14.1), in both modes: an undo naming a pending item
+ * Voice: pending items first (docs/VOICE-TOOLS.md §14.1): an undo naming a pending item
  * (`undo_id`) stops that one; a bare undo stops the NEWEST pending item — an unsubscribe, the
  * reminder riding on the send, or the send. One a committer holds is answered truthfully ("too
  * late"). Null when nothing pending is meant (the undo stack / lastAction is next).
@@ -234,20 +234,18 @@ async function undoPending(ctx: AgentContext, live: AgentSession, stack: UndoEnt
   return null;
 }
 
-/** Text mode (and the undo banner): pending items first, then the last action, within ACTION_UNDO_WINDOW_MS. Voice walks the undo stack. */
+/**
+ * Text mode (and the undo banner's "Undo" on an action marker, POST /api/agent/action undo_last):
+ * the last action, within ACTION_UNDO_WINDOW_MS — NEVER a pending item: the send banner has its
+ * own Undo (undo_send), so an Undo pressed on "Archived" during a send's window undoes the archive
+ * and the send goes out. Voice walks the undo stack, pending items first (§14.1).
+ */
 export async function undoLastAction(ctx: AgentContext, args: Record<string, unknown> = {}): Promise<ToolResult> {
   if (ctx.mode === 'voice') return undoFromStack(ctx, args);
-  // lastAction and the pending items are written through, so the live document is the only source of truth
+  // lastAction is written through, so the live document is the only source of truth
   // (an action recorded by a still-running turn is visible here).
   const live = await getSession(ctx.uid, ctx.session.id).catch(() => null);
   if (!live) return fail("Couldn't check what can be undone — nothing was changed. Try again.");
-  const pendingFirst = await undoPending(ctx, live, [], stringArg(args, 'undo_id'));
-  if (pendingFirst) {
-    const { endTurn: _e, spoken: _s, ...rest } = pendingFirst;
-    void _e;
-    void _s;
-    return rest;
-  }
   const last = live.lastAction;
   // Nothing to undo is an answer, not an error.
   if (!last) return { content: 'Nothing to undo: there is no recent action.' };

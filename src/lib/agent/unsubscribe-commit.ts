@@ -27,8 +27,9 @@ export const BUSY_RETRY_MS = 3_000;
 export type UnsubscribeCommit =
   | { status: 'done'; events: UIEvent[] }
   | { status: 'gone'; events: UIEvent[] }
-  | { status: 'not_due' | 'busy'; events: UIEvent[]; retryAfterMs: number }
-  | { status: 'retrying'; events: UIEvent[]; error: string; retryAfterMs: number }
+  /** `commitAt`: when to ask again, absolute (server clock) — the client re-arms to it (C0.3). */
+  | { status: 'not_due' | 'busy'; events: UIEvent[]; retryAfterMs: number; commitAt: number }
+  | { status: 'retrying'; events: UIEvent[]; error: string; retryAfterMs: number; commitAt: number }
   | { status: 'failed'; events: UIEvent[]; error: string; spoken: string };
 
 export interface UnsubscribeCommitOptions {
@@ -43,6 +44,11 @@ function ledger(label: string, threadId: string, now: number): LedgerEntry {
   return { at: now, kind: 'unsubscribe', label, threadId };
 }
 
+/** Another committer holds it: ask again in BUSY_RETRY_MS. */
+function busy(now: number): UnsubscribeCommit {
+  return { status: 'busy', events: [], retryAfterMs: BUSY_RETRY_MS, commitAt: now + BUSY_RETRY_MS };
+}
+
 /** Commits pending item `id` of the session. Idempotent: a second call is told what became of it. */
 export async function commitPendingUnsubscribe(uid: string, sessionId: string, id: string, opts: UnsubscribeCommitOptions = {}): Promise<UnsubscribeCommit> {
   const now = opts.now ?? Date.now();
@@ -52,14 +58,14 @@ export async function commitPendingUnsubscribe(uid: string, sessionId: string, i
     const events: UIEvent[] = was === 'committed' ? [{ type: 'pending_committed', id, kind: 'unsubscribe' }] : was ? [{ type: 'pending_cancelled', id, kind: 'unsubscribe' }] : [];
     return { status: 'gone', events };
   }
-  if (claimed.kind === 'not_due') return { status: 'not_due', events: [], retryAfterMs: claimed.retryAfterMs };
-  if (claimed.kind === 'busy') return { status: 'busy', events: [], retryAfterMs: BUSY_RETRY_MS };
+  if (claimed.kind === 'not_due') return { status: 'not_due', events: [], retryAfterMs: claimed.retryAfterMs, commitAt: now + claimed.retryAfterMs };
+  if (claimed.kind === 'busy') return busy(now);
   const pending = claimed.pending;
   const claimAt = pending.committingAt as number;
   const result = await oneClickUnsubscribe(pending.url);
   if (result.ok) {
     const settled = await settlePendingUnsubscribe(uid, sessionId, id, claimAt, { status: 'committed', ledger: ledger(`Unsubscribed from ${pending.who}`, pending.threadId, now) }, now);
-    if (settled === null) return { status: 'busy', events: [], retryAfterMs: BUSY_RETRY_MS }; // claim lost (it went stale): the newer committer reports
+    if (settled === null) return busy(now); // claim lost (it went stale): the newer committer reports
     return { status: 'done', events: [{ type: 'pending_committed', id, kind: 'unsubscribe' }] };
   }
   const attempts = (pending.attempts || 0) + 1;
@@ -67,12 +73,12 @@ export async function commitPendingUnsubscribe(uid: string, sessionId: string, i
   if (attempts < MAX_ATTEMPTS && !result.permanent) {
     // Transient: it waits again (undo still works) with a new commitAt the client is told; the cron job retries.
     const next = await settlePendingUnsubscribe(uid, sessionId, id, claimAt, { status: 'retry', attempts, lastError: result.reason, commitAt: now + RETRY_MS }, now);
-    if (!next) return { status: 'busy', events: [], retryAfterMs: BUSY_RETRY_MS };
-    return { status: 'retrying', events: [{ type: 'pending_action', pending: pendingView(next) }], error: result.reason, retryAfterMs: RETRY_MS };
+    if (!next) return busy(now);
+    return { status: 'retrying', events: [{ type: 'pending_action', pending: pendingView(next) }], error: result.reason, retryAfterMs: next.commitAt - now, commitAt: next.commitAt };
   }
   // Given up: nothing was unsubscribed, so the email is not left archived (§9.12).
   const settled = await settlePendingUnsubscribe(uid, sessionId, id, claimAt, { status: 'failed', ledger: ledger(`Could not unsubscribe from ${pending.who} (${result.reason})`, pending.threadId, now) }, now);
-  if (settled === null) return { status: 'busy', events: [], retryAfterMs: BUSY_RETRY_MS };
+  if (settled === null) return busy(now);
   if (pending.archived) {
     const mail = opts.mail ?? restMailBackend(await getAccessTokenForUser(uid));
     await mail.moveToInbox(pending.threadId).catch((e) => console.warn('[unsubscribe-commit] move back failed', e instanceof Error ? e.message : e));
@@ -109,7 +115,7 @@ export async function commitDueAsOne(uid: string, sessionId: string, opts: Unsub
   if (!results.length) {
     const snap = await sessionRef(uid, sessionId).get();
     const next = snap.exists ? (snap.get('pendingUnsubscribeDueAt') as number | undefined) : undefined;
-    return typeof next === 'number' ? { status: 'not_due', events: [], retryAfterMs: Math.max(0, next - now) } : { status: 'gone', events: [] };
+    return typeof next === 'number' ? { status: 'not_due', events: [], retryAfterMs: Math.max(0, next - now), commitAt: next } : { status: 'gone', events: [] };
   }
   const events = results.flatMap((r) => r.events);
   const failed = results.find((r) => r.status === 'failed');

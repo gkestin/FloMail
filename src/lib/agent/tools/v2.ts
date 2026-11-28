@@ -5,8 +5,8 @@
  * implements it (the v1 tools, plus the code-only tools of this build), so there
  * is one implementation of every action and code keyed by tool names (failure
  * words, retries, untrusted results, the draft signature) keeps working on the
- * internal name. The set is chosen per mode (toolsetFromEnv: TOOLSET_VOICE default v2,
- * TOOLSET_TEXT default v1, TOOLSET the fallback; §13.22); the alias table maps the other way (internal → v2) for reflexes,
+ * internal name. The set is chosen per mode (toolsetFromEnv: TOOLSET_VOICE default v2 with TOOLSET
+ * as its fallback; text v1 unless TOOLSET_TEXT=v2; §13.22); the alias table maps the other way (internal → v2) for reflexes,
  * card actions and stored segments.
  */
 import { SNOOZE_OPTION_IDS } from '@/lib/snooze-options';
@@ -19,14 +19,15 @@ import { setVoicePreferenceTool } from './preference';
 export type ToolsetId = 'v1' | 'v2';
 
 /**
- * The active tool set of a mode (M5, §13.22): TOOLSET_VOICE (default v2 — the voice client renders
- * results / pages / web sources / pending rows) and TOOLSET_TEXT (default v1 — the text client
- * renders none of them); TOOLSET is the fallback for both. Fall back with TOOLSET_VOICE=v1.
+ * The active tool set of a mode (M5, §13.22). Voice: TOOLSET_VOICE, else the TOOLSET fallback,
+ * else v2 (the voice client renders results / pages / web sources / pending rows); fall back
+ * with TOOLSET_VOICE=v1. Text: v1 unless TOOLSET_TEXT=v2 says otherwise — the TOOLSET fallback
+ * never moves it (the text client renders none of v2's cards). Empty values count as unset.
  */
 export function toolsetFromEnv(mode: AgentMode, env: Readonly<Record<string, string | undefined>> = process.env): ToolsetId {
-  const value = (mode === 'voice' ? env.TOOLSET_VOICE : env.TOOLSET_TEXT) ?? env.TOOLSET;
-  if (value === 'v1' || value === 'v2') return value;
-  return mode === 'voice' ? 'v2' : 'v1';
+  if (mode !== 'voice') return env.TOOLSET_TEXT === 'v2' ? 'v2' : 'v1';
+  const value = env.TOOLSET_VOICE || env.TOOLSET;
+  return value === 'v1' ? 'v1' : 'v2';
 }
 
 /** What a route may look at: the session (refs, the pending send) — never the network. */
