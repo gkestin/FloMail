@@ -130,4 +130,25 @@ export async function run({ test, load, assert }) {
     s = vm.applyUIEvent(s, { type: 'passage', threadId: 'm', quote: 'moving to Science Center 304' });
     assert.equal(s.voice.passage.seq, seq + 1);
   });
+
+  await test('M6: "Back to the email —" said by the client is an AI status line in the lane, keyed by its audio (tinted while heard); once', () => {
+    let s = vm.initialAgentView('voice');
+    s = vm.applyUIEvents(s, [focus, { type: 'item', header: maya }]);
+    s = vm.addSpokenLine(s, 'r2:0.0.1~lead', 'Back to the email —', 'm');
+    s = vm.addSpokenLine(s, 'r2:0.0.1~lead', 'Back to the email —', 'm');
+    const lines = s.voice.lane.filter((x) => x.kind === 'assistant');
+    assert.equal(lines.length, 1);
+    assert.deepEqual([lines[0].key, lines[0].role, lines[0].label], ['r2:0.0.1~lead', 'status', 'AI']);
+    assert.equal(s.transcript.find((t) => t.id === 'r2:0.0.1~lead')?.text, 'Back to the email —');
+    assert.deepEqual(vm.addSpokenLine(vm.initialAgentView('text'), 'k', 'x', null).transcript, []);
+  });
+
+  await test('lane: an intro that carries a summary is the summary even for a short email (the server decided, §12.7)', () => {
+    let s = vm.initialAgentView('voice');
+    const short = { ...maya, wordCount: 40, summary: { ...summary, sentences: [summary.sentences[0]] } };
+    const text = `From Maya Chen — ${summary.sentences[0].text}`;
+    s = vm.applyUIEvents(s, [focus, { type: 'item', header: short }, { type: 'speak', kind: 'intro', text, ref: { threadId: 'm' }, summary: { ...short.summary, spans: [[text.indexOf('She'), text.length]] } }]);
+    assert.equal(st.summaryLine(s.voice.lane, 'm')?.role, 'summary');
+    assert.ok(!s.voice.lane.some((x) => x.kind === 'note'));
+  });
 }

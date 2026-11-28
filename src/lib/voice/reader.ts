@@ -69,6 +69,8 @@ export interface ReaderSnapshot {
   finished: boolean;
   /** Keys of the stretch being played, by sentence. */
   keys: Record<string, string>;
+  /** The app's own line spoken before the stretch ("From Maya —", "Back to the email —") and its caption key. */
+  lead?: { key: string; text: string };
   seq: number;
 }
 
@@ -288,7 +290,7 @@ export class Reader {
     }
     this.order = items;
     this.pausedAt = null;
-    this.set({ state: 'reading', place: from, marker: null, pauseReason: null, finished: false, keys: Object.fromEntries(items.map((i) => [placeKey(i.place), i.key])) });
+    this.set({ state: 'reading', place: from, marker: null, pauseReason: null, finished: false, keys: Object.fromEntries(items.map((i) => [placeKey(i.place), i.key])), lead: lead && items[0] ? { key: `${items[0].key}~lead`, text: lead } : undefined });
     const playing = this.opts.audio.speak(
       items.map(({ key, text }) => ({ key, text })),
       { threadId: this.snap.threadId, lead },

@@ -21,6 +21,7 @@ import type { AttentionApi } from '@/hooks/useAttention';
 import type { UIEvent } from '@/lib/agent/types';
 import { matchReflex } from '@/lib/agent/reflex';
 import {
+  addSpokenLine,
   declineOffer,
   dismissFailure,
   dismissSheet,
@@ -52,6 +53,7 @@ import { useReading } from './useReading';
 import { actionsFor, batchLabels, cardModel, draftForThread, nameForAddress, pageCardModel, readDuration, TOOL_ACTION, type ActionId } from './model';
 import { AnswerSheet, needsYouCount, PageCardContent, ResultsCardContent, ToolsContext, useSpeakingRow, type ToolsApi } from './Tools';
 import { firstPlace } from '@/lib/agent/read-plan';
+import { BACK_TO_EMAIL } from '@/lib/voice/reader';
 import { pinned, type LaneItem, type LaneRef, type MailChip } from '@/lib/agent/lane';
 import { useReveal } from '@/lib/voice/session';
 import { Lane, OutcomeRows, type LaneApi, type OutcomeHandlers } from './Lane';
@@ -901,7 +903,7 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
   const readerPlaying = reading.playing || introReading;
   const liveV2 = useLiveDim({ reveals: session.reveals, state: session.state, userWords, laneKeys, docKeys, readerPlaying });
   // A document read aloud (an email, a draft read back) folds the lane to its line (§4.2, §10.9).
-  const [laneOpen, setLaneOpen] = useLaneOpen({ desktop: props.desktop, signal: liveV2.signal, lane, reveals: session.reveals, readerPlaying: reading.playing || liveV2.signal === 'document', displayed: shown ?? null });
+  const [laneOpen, setLaneOpen] = useLaneOpen({ desktop: props.desktop, signal: liveV2.signal, lane, reveals: session.reveals, readerPlaying: reading.playing, displayed: shown ?? null });
   const working = session.state === 'thinking' || session.state === 'acting';
   const [sweep, setSweep] = useState(false);
   useEffect(() => {
@@ -1072,6 +1074,13 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
     },
     [threadId],
   );
+  // "Back to the email —" (the read going on after an answer) is said in the conversation: an AI line, tinted while heard (§5, §10.11).
+  const leadKey = readerSnap?.lead && readerSnap.lead.text === BACK_TO_EMAIL ? readerSnap.lead.key : null;
+  useEffect(() => {
+    if (!leadKey || !v2) return;
+    agent.update((st) => addSpokenLine(st, leadKey, BACK_TO_EMAIL, isEmailRef(readRef) ? readRef : null));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [leadKey]);
   const [hover, setHover] = useState<{ quote: string; messageId?: string } | null>(null);
   useEffect(() => setHover(null), [threadId]);
   const [docScrolled, setDocScrolled] = useState(false);
@@ -1081,7 +1090,9 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
     const desktop = props.desktop;
     const draftReading = !!draftShown && liveV2.signal === 'document' && !readerSnap;
     const category = model?.category ?? summaryV?.category;
-    const actionSetV2 = draftShown && !threadId
+    // A new email's draft stands alone (no email under it): the draft's own actions, no identity card (§10, M7).
+    const newDraft = !!draftShown && !draftShown.threadId;
+    const actionSetV2 = draftShown && (!threadId || newDraft) && !sendingV2
       ? actionsFor({ kind: 'email', draft: true, reading: draftReading })
       : draftReading
         ? actionsFor({ kind: 'email', category, hasUnsubscribe: model?.hasUnsubscribe, inInbox: model?.inInbox, starred: model?.starred, draft: true, reading: true })
@@ -1096,9 +1107,9 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
           : null
       : null;
     // "From Maya —" tints the sender's name while heard (§12.7.6): the summary's intro, a short email's lead, or an older server's intro.
-    const leadKey = introReading && introSnapshot ? Object.values(introSnapshot.keys)[0] : undefined;
-    const nameTint: NameTint = leadKey
-      ? { key: `${leadKey}~lead`, lead: true }
+    const introLead = introReading && introSnapshot ? introSnapshot.lead?.key ?? `${Object.values(introSnapshot.keys)[0]}~lead` : undefined;
+    const nameTint: NameTint = introLead
+      ? { key: introLead, lead: true }
       : summaryV?.key && summaryV.prefixEnd > 0
         ? { key: summaryV.key, until: summaryV.prefixEnd }
         : shortIntroKey && introCard?.introPrefix
@@ -1228,7 +1239,7 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
 
     const identityEl = replyModel ? (
       <ReplyingCard model={replyModel} forward={draftShown?.type === 'forward'} open={replyEmailOpen} onToggle={() => setReplyEmailOpen((o) => !o)} />
-    ) : model && threadId && !batch && !resultsShown && !pageShown ? (
+    ) : model && threadId && !batch && !resultsShown && !pageShown && !newDraft ? (
       <IdentityCard model={model} thread={props.threadFor(threadId) ?? listById.get(threadId)} card={card} reveals={session.reveals} tint={nameTint} compact={!desktop && (docScrolled || readingHere)} onMoveToInbox={() => act('move_to_inbox')} />
     ) : null;
 

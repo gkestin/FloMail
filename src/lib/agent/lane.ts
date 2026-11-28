@@ -150,6 +150,12 @@ export function laneUserDropped(v: VoiceItems, itemId: string): VoiceItems {
   return { ...v, lane };
 }
 
+/** A line the client speaks itself (caption `key`): an AI status line of the email on screen. */
+export function laneSpokenLine(v: VoiceItems, key: string, threadId: string | null, now: number): VoiceItems {
+  if (v.lane.some((x) => x.kind === 'assistant' && x.key === key)) return v;
+  return pushLane(v, { kind: 'assistant', key, role: 'status', threadId, label: 'AI' }, emailSubject(threadId), now);
+}
+
 // ── words of the turn ─────────────────────────────────────────────────────────
 
 function words(text: string): number {

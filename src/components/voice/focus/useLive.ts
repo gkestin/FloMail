@@ -75,6 +75,10 @@ export function useLaneOpen(opts: { desktop: boolean; signal: LiveSignal; lane: 
   useEffect(() => {
     if (readerPlaying) setOpen(false);
   }, [readerPlaying]);
+  // A document read aloud takes over (a read resumed after "Back to the email —", a draft read back): the lane folds.
+  useEffect(() => {
+    if (signal === 'document') setOpen(false);
+  }, [signal]);
   const first = useRef(true);
   useEffect(() => {
     if (first.current) {

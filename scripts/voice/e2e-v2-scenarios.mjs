@@ -159,6 +159,16 @@ export function v2Turns() {
     },
     { request: { text: 'Did it go?' }, events: [{ type: 'send_committed', draftId: 'd-maya', to: ['maya@example.edu'] }, { type: 'speak', kind: 'canned', text: 'Yes — sent.', ref: { threadId: 'fx-maya' } }, { type: 'turn_done' }] },
     {
+      request: { text: "Email Dana that I'll be late tomorrow." },
+      events: [
+        { type: 'tool_started', name: 'draft', label: 'Drafting…', action: 'new' },
+        { type: 'draft', draft: { to: ['dana@example.edu'], subject: 'Running late tomorrow', type: 'new', body: 'Hi Dana,\n\nI’ll be about twenty minutes late tomorrow — start without me.\n\nGreg' } },
+        { type: 'tool_finished', name: 'draft', label: 'Drafting…', ok: true, action: 'new', note: 'Drafted an email to Dana' },
+        { type: 'assistant_text', text: 'Send it to Dana?', final: true, threadId: null },
+        { type: 'turn_done' },
+      ],
+    },
+    {
       request: { text: 'Archive it.' },
       events: [
         { type: 'tool_started', name: 'mail_act', label: 'Archiving…', threadId: 'fx-maya', action: 'archive' },
@@ -380,6 +390,13 @@ export function v2Scenarios({ sleep, waitTrace, turnsDone, shot }) {
         results.push({ name: 'E′: the answer is in the lane (no aside in the email); the place marker visible above the lane', pass: /Monday/.test(ep.answer ?? '') && ep.marker !== null && (desktop || ep.laneTop === null || ep.marker <= ep.laneTop + 2), detail: JSON.stringify(ep) });
         results.push({ name: 'E′: nothing in the email is tinted while the answer is heard (the read stopped; its marker is grey)', pass: !ep.docOn, detail: ep.docOn ?? 'none' });
         await docOk(page, results, 'E′');
+        // After the answer and 1 s of quiet: "Back to the email —" in the lane (tinted while heard), the lane folds, the read goes on.
+        const back = await page.waitForFunction(() => [...document.querySelectorAll('[data-on]')].some((e) => /Back to the email/.test(e.textContent ?? '')), null, { timeout: 15_000 }).then(() => true).catch(() => false);
+        await page.waitForSelector('[data-testid="vf-reading"][data-state="reading"]', { timeout: 10_000 }).catch(() => undefined);
+        await sleep(1200);
+        await shot(page, 'v2-resumed', desktop);
+        const resumed = await page.evaluate(() => ({ reading: document.querySelector('[data-testid="vf-reading"]')?.getAttribute('data-state'), lane: document.querySelector('[data-testid="vf-lane"]')?.getAttribute('data-state') ?? null, aside: !!document.querySelector('[data-testid="vf-aside"], [data-testid="vf-aside-chip"]') }));
+        results.push({ name: 'E′ → "Back to the email —" is said in the lane, tinted while heard; the read goes on; no aside in the email', pass: back && resumed.reading === 'reading' && !resumed.aside && (desktop || resumed.lane === 'collapsed'), detail: JSON.stringify({ back, ...resumed }) });
         return results;
       },
     },
@@ -447,6 +464,14 @@ export function v2Scenarios({ sleep, waitTrace, turnsDone, shot }) {
         await shot(page, 'v2-sent', desktop);
         const sent = await page.evaluate(() => ({ meta: document.querySelector('[data-testid="vf-meta"]')?.textContent ?? '', pin: document.querySelector('[data-testid="vf-pin"]')?.textContent ?? null }));
         results.push({ name: 'sent: the draft folds away, the email is back with "Replied"; the receipt "Sent · to Maya Chen"', pass: /Replied/.test(sent.meta) && /Sent/.test(sent.pin ?? ''), detail: JSON.stringify(sent) });
+        // A new email (no email under it): the draft alone on the stage, To + Subject, Send the one primary.
+        await waitTrace(page, turnsDone(6), 15_000);
+        flux.say("Email Dana that I'll be late tomorrow.", 1500);
+        await page.waitForSelector('[data-testid="vf-draft"]', { timeout: 12_000 }).catch(() => undefined);
+        await sleep(1600);
+        await shot(page, 'v2-new-email', desktop);
+        const ne = await page.evaluate(() => ({ identity: !!document.querySelector('[data-testid="vf-identity"], [data-testid="vf-replying"]'), label: document.querySelector('[data-testid="vf-draft-label"]')?.textContent ?? '', draft: document.querySelector('[data-testid="vf-draft"]')?.textContent ?? '', primary: [...document.querySelectorAll('[data-primary="1"]')].map((b) => b.textContent) }));
+        results.push({ name: 'new email: the draft stands alone ("Draft email", To + Subject), no identity card, Send the one primary', pass: !ne.identity && /Draft email/.test(ne.label) && /Subject/.test(ne.draft) && /Running late/.test(ne.draft) && ne.primary.length === 1 && ne.primary[0] === 'Send', detail: JSON.stringify({ ...ne, draft: ne.draft.slice(0, 60) }) });
         return results;
       },
     },

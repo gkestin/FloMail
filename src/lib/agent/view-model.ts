@@ -30,7 +30,7 @@ import type {
 import { UNSUBSCRIBE_UNDO_WINDOW_MS } from '@/lib/agent/types';
 import type { ReadPlace, ReadPlan } from '@/lib/agent/read-plan';
 import { RECEIPT_MS, type CardAction, type ServerTurnMetrics } from '@/lib/voice/contract';
-import { applyLane, laneUserDropped, laneUserStarted, type LaneItem } from './lane';
+import { applyLane, laneSpokenLine, laneUserDropped, laneUserStarted, type LaneItem } from './lane';
 
 export type CommitStatus = 'sent' | 'already_gone' | 'none' | 'not_due' | 'in_progress' | 'retrying' | 'failed';
 
@@ -387,6 +387,17 @@ export function applyUIEvents(state: AgentViewState, events: UIEvent[]): AgentVi
 // ---------------------------------------------------------------------------
 // Voice: the live user bubble and interrupted turns (client-side, no UIEvent)
 // ---------------------------------------------------------------------------
+
+/**
+ * A line the CLIENT speaks in the conversation (VOICE-UX-V2 §5, §10.11: everything spoken is on
+ * screen) — "Back to the email —" before a read goes on after an answer: an AI status line in the
+ * lane whose caption key is the audio's own key, so it is tinted while heard.
+ */
+export function addSpokenLine(state: AgentViewState, key: string, text: string, threadId: string | null): AgentViewState {
+  if (state.mode !== 'voice' || state.transcript.some((it) => it.id === key)) return state;
+  const next = { ...state, transcript: [...state.transcript, { kind: 'assistant' as const, id: key, text, at: Date.now(), streaming: false }] };
+  return { ...next, voice: laneSpokenLine(next.voice, key, threadId, Date.now()) };
+}
 
 /** Interim speech: create the live user item, or update its text in place. */
 export function setLiveUser(state: AgentViewState, text: string): AgentViewState {
