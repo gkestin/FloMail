@@ -103,12 +103,12 @@ export async function run({ test, load, assert, root }) {
     assert.equal(vm.toGo(state.focus), 0);
   });
 
-  await test('failure + retry: "Couldn\'t archive · Parth Nikumbh · Retry" persists (attempts counted, spoken line not captioned); the successful retry clears it', () => {
+  await test('failure + retry: "Couldn\'t archive Parth\'s email · Retry" (the server\'s `what`) persists (attempts counted, spoken line not captioned); the successful retry clears it', () => {
     replay('failure-retry', {
       1: (s) => {
         const slot = vm.outcomeSlot(s, Date.now() + RECEIPT_MS * 5);
         assert.equal(slot.type, 'failure', 'failures do not expire');
-        assert.deepEqual([slot.failure.what, slot.failure.who, slot.failure.attempts], ["Couldn't archive", 'Parth Nikumbh', 1]);
+        assert.deepEqual([slot.failure.what, slot.failure.who, slot.failure.attempts], ["Couldn't archive Parth's email", undefined, 1]);
         assert.deepEqual(slot.failure.retry, { kind: 'archive', threadId: 'fx-parth', retry: true });
         assert.equal(s.voice.ephemeral, null, 'the failure is on screen: its spoken line is not captioned again');
         assert.ok(Object.values(s.voice.routes).includes('silent'));

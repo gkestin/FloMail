@@ -404,7 +404,7 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
   useEffect(() => {
     if (!lastUser || lastUser.kind !== 'user') return;
     const st = stateRef.current;
-    const action = matchReflex(lastUser.text, { hasThread: !!shown, hasDraft: !!st.draft, sendPending: !!st.pendingSend, batchPending: !!st.batchPreview });
+    const action = matchReflex(lastUser.text, { hasThread: isEmailRef(shown), hasDraft: !!st.draft, sendPending: !!st.pendingSend, batchPending: !!st.batchPreview });
     const id = action?.kind === 'tool' ? TOOL_ACTION[action.tool] : undefined;
     if (id) setPressed({ id, at: Date.now(), threadId: shown ?? null });
     // Only when a new final utterance arrives.

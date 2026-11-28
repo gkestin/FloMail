@@ -134,7 +134,7 @@ export function OutcomeSlot({ outcome, onUndo, onUndoSend, onUndoPending, onAcce
     const offer = outcome.offer;
     key = `pending-${p.id}`;
     row = (
-      <div className={[s.oc, offer && p.alsoArchive ? s.ocTight : ''].join(' ')} data-testid="vf-outcome" data-kind="pending" aria-live="polite">
+      <div className={[s.oc, offer && p.alsoArchive ? s.ocTight : ''].join(' ')} data-testid="vf-outcome" data-kind="pending" data-id={p.id} aria-live="polite">
         {/* With the offer on the row the sender's name needs the room the icon took (390 px). */}
         {!(offer && p.alsoArchive) && <Icon name="clock" small />}
         <span className={s.ocWhat}>{p.label.replace(/\s+from\s+.+$/i, '')}</span>

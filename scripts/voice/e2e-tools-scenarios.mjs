@@ -205,10 +205,11 @@ export function toolsScenarios({ sleep, trace, waitTrace, turnsDone, shot, frame
         flux.say('Unsubscribe from these.', 1100);
         await page.waitForSelector('[data-testid="vf-outcome"][data-kind="pending"]', { timeout: 10_000 });
         await waitTrace(page, turnsDone(2), 15_000);
+        const rowId = await attr(page, '[data-testid="vf-outcome"][data-kind="pending"]', 'data-id');
         await page.keyboard.press('z');
         await waitTrace(page, turnsDone(3), 10_000);
-        const pendingId = await page.evaluate(() => window.__voiceTrace.find((e) => e.type === 'card_action' && e.kind === 'undo')?.undoId ?? null);
-        results.push({ name: 'Z sends card_action undo naming the pending item (no threadId)', pass: !!pendingId && /^pu-/.test(pendingId), detail: pendingId });
+        const undo = await page.evaluate(() => window.__voiceTrace.find((e) => e.type === 'card_action' && e.kind === 'undo') ?? null);
+        results.push({ name: 'Z sends card_action undo naming the pending item (no threadId)', pass: !!undo && !!rowId && undo.undoId === rowId && !undo.threadId, detail: `${undo?.undoId} vs row ${rowId}` });
         await waitTrace(page, `(t) => t.filter((e) => e.type === 'displayed' && e.threadId === 'fx-klarna').length >= 2`, 8000);
         await sleep(400);
         results.push({ name: 'Klarna is back on screen; the row is gone', pass: (await attr(page, '[data-testid="voice-focus"]', 'data-displayed')) === 'fx-klarna' && (await attr(page, '[data-testid="vf-outcome"]', 'data-kind')) !== 'pending' });
