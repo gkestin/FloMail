@@ -12,6 +12,7 @@ imported by the app. Results from 2026-11-27 are recorded in docs/VOICE-V3.md.
 | `probe-stt-scribe.mjs <model> <vad\|turn_prediction> [keyterms 0\|1]` | ElevenLabs single-use token, Scribe partial cadence, commit delay |
 | `probe-tts-elevenlabs.mjs [single\|multi]` | ElevenLabs TTS WebSocket (needs a paid plan; free plan closes 1008) |
 | `probe-claude.mjs <model> [off\|default] [effort]` | Claude time-to-first-token, cache hits, text-before-tool ordering |
+| `probe-speed-pitch.mjs` | Native speed controls (Aura `speed` query param 0.7–1.5, ElevenLabs `voice_settings.speed` 0.7–1.2): duration ratio and median F0 per speed, versus resampling (`playbackRate`), which raises pitch |
 | `gen-audio.mjs` | Regenerates the PCM fixtures with OpenAI TTS |
 
 Fixtures are 16 kHz mono PCM16: `cmd16k.pcm` (8.1 s, three commands), `short16k.pcm` ("Archive it."), `stop16k.pcm` ("Stop. Skip this one.").
