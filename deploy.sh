@@ -55,20 +55,31 @@ else
     echo "⚠️  TAVILY_API_KEY not set - web search will be disabled"
 fi
 
-# Add optional ELEVENLABS_API_KEY if set
+# Speech vendors for voice mode (voice v3, docs/VOICE-V3.md). Both optional and
+# independent: the server mints short-lived tokens from whichever key is set and
+# the client falls back automatically (ElevenLabs <-> Deepgram -> browser voice).
 if [ -n "$ELEVENLABS_API_KEY" ]; then
     SUBSTITUTIONS="$SUBSTITUTIONS,_ELEVENLABS_API_KEY=$ELEVENLABS_API_KEY"
-    echo "✅ ELEVENLABS_API_KEY found - voice mode enabled"
+    echo "✅ ELEVENLABS_API_KEY found - ElevenLabs speech (TTS with exact captions, Scribe STT)"
 else
-    echo "⚠️  ELEVENLABS_API_KEY not set - voice mode will be disabled"
+    echo "⚠️  ELEVENLABS_API_KEY not set - no ElevenLabs voices / Scribe"
 fi
 
-# v2 server-side vars (cron, voice custom-LLM, Gmail push, agent). Optional:
-# warn when missing, never fail -- the matching feature is simply off.
-# See docs/runbook/cron.md.
+if [ -n "$DEEPGRAM_API_KEY" ]; then
+    SUBSTITUTIONS="$SUBSTITUTIONS,_DEEPGRAM_API_KEY=$DEEPGRAM_API_KEY"
+    echo "✅ DEEPGRAM_API_KEY found - Deepgram speech (Flux STT, Aura TTS, push-to-talk transcription)"
+else
+    echo "⚠️  DEEPGRAM_API_KEY not set - no Deepgram Flux / Aura (voice mode uses ElevenLabs or the browser's built-in speech)"
+fi
+
+if [ -z "$ELEVENLABS_API_KEY" ] && [ -z "$DEEPGRAM_API_KEY" ]; then
+    echo "⚠️  No speech vendor key set - voice mode will only have the browser's built-in speech"
+fi
+
+# Server-side vars (cron, Gmail push). Optional: warn when missing, never
+# fail -- the matching feature is simply off. See docs/runbook/cron.md.
 optional_vars=(
     "CRON_SECRET:/api/cron/process will reject every call (snooze wake, pending sends stay client-only)"
-    "ELEVENLABS_CUSTOM_LLM_SECRET:ElevenLabs custom-LLM endpoint (/api/agent/llm) will reject calls"
     "PUBSUB_VERIFICATION_TOKEN:Gmail Pub/Sub push (/api/gmail/push) will reject calls"
     "PUBLIC_BASE_URL:callbacks that need the public URL will fall back to the request host"
     "GCP_PROJECT:defaults to the Firebase project id where needed"

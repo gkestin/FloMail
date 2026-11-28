@@ -47,25 +47,30 @@ Create the Cloud Scheduler job that POSTs `/api/cron/process` every minute with 
 | Var | Needed for | Where |
 |---|---|---|
 | `CRON_SECRET` | step 4 | cron.md |
-| `PUBLIC_BASE_URL` | v2 voice (ElevenLabs must call back to your public URL) | brain.md |
-| `ELEVENLABS_CUSTOM_LLM_SECRET` | v2 voice (`openssl rand -hex 32`) | brain.md |
+| `DEEPGRAM_API_KEY` | voice v3: Flux speech-to-text, Aura text-to-speech; also push-to-talk transcription and read-aloud fallback (optional) | brain.md |
+| `ELEVENLABS_API_KEY` | voice v3: text-to-speech with exact captions, Scribe speech-to-text fallback (optional; already used for read-aloud) | brain.md |
+| `PUBLIC_BASE_URL` | callbacks that need the public URL (Gmail push) | cron.md |
 | `GCP_PROJECT`, `GMAIL_PUBSUB_TOPIC`, `PUBSUB_VERIFICATION_TOKEN` | new-mail push (optional) | intelligence.md |
 | `FIREBASE_SERVICE_ACCOUNT_JSON` | local dev only | cron.md |
-| `AGENT_V2=1` | optional: force v2 voice agent creation server-side | brain.md |
 
 Then `./deploy.sh`.
 
 ## 6. Turn on the v2 brain (text mode first)
 
-Settings → **Agent v2** → on. Text/push-to-talk chat now runs through `/api/agent/turn` (one server-side Claude loop, tools executed on the server, 5 s undo for send **and** for archive/snooze/star). Test list in `docs/runbook/brain.md` §"Testing v2 text mode". Try: "summarize", "reply saying I'll be there", "send it", "undo", "archive", "next", "what's in my inbox?", "archive all the newsletters" (batch preview → confirm → undo).
+Settings → **Agent v2** → on. Text/push-to-talk chat now runs through `/api/agent/turn` (one server-side Claude loop, tools executed on the server, 5 s undo for send **and** for archive/snooze/star). Test list in `docs/runbook/brain.md` §"Testing". Try: "summarize", "reply saying I'll be there", "send it", "undo", "archive", "next", "what's in my inbox?", "archive all the newsletters" (batch preview → confirm → undo).
 
-## 7. v2 voice mode (ElevenLabs Custom LLM)
+## 7. Voice mode (voice v3 — the browser owns the audio, the server owns the brain)
 
-With `PUBLIC_BASE_URL` and `ELEVENLABS_CUSTOM_LLM_SECRET` set and deployed, the app creates the v2 ElevenLabs agent itself (custom LLM → `/api/agent/llm`, no client tools, signed session token). Exact config and what to check in the ElevenLabs dashboard: `docs/runbook/brain.md` §"ElevenLabs agent configuration". The dual-session hot-swap is gone; moving between emails patches the server session.
+Design and measurements: `docs/VOICE-V3.md`. Server reference: `docs/runbook/brain.md`. Nothing has to be configured at a vendor: no ElevenLabs agent, no custom-LLM callback, no `ELEVENLABS_CUSTOM_LLM_SECRET`, no `AGENT_V2` — delete them from `.env.local` and from the Cloud Run service if they are still there.
 
-- **Voice agent model** (Settings → Voice, visible with Agent v2 on): spoken turns default to **Claude Haiku 4.5** — the caller hears time-to-first-token, and Haiku answers in a fraction of Sonnet's time. Switch to Sonnet 5 / Opus 5 if you want deeper drafting at the cost of latency; applies on the next voice session. Text chat keeps using the AI Model setting.
-- **Latency budget**: the first live run measured 1.7–10 s to first token from our endpoint. Fixes shipped: Anthropic prompt caching (stable prefix + tools cached across turns), parallel session/token/thread loads, Haiku by default, a spoken 2–4 word acknowledgment before any tool runs, and Cloud Run **`--min-instances 1 --cpu-boost`** in `cloudbuild.yaml`. The warm instance costs roughly **$7/month** idle (1 vCPU / 512 MiB in us-central1); without it every idle gap was a Next.js cold start on the next turn (the 10 s turns). Set it back to 0 only if that cost matters more than voice latency.
-- **Agent activity** (Settings, with Agent v2 on): the last 5 sessions with their action ledger and pending-send status, plus the last 50 structured errors the server recorded (`users/{uid}/diagnostics/errors`). "Copy diagnostics" puts the JSON on the clipboard — paste it when reporting a bad turn. ElevenLabs' own "custom_llm generation failed" now always has a matching entry here.
+- **Keys**: put `DEEPGRAM_API_KEY` and/or `ELEVENLABS_API_KEY` in `.env.local` and run `./deploy.sh` (it passes both through and says what each one enables). With both, speech-to-text is Deepgram Flux (ElevenLabs Scribe as fallback) and text-to-speech is ElevenLabs (Deepgram Aura as fallback); with neither, voice mode runs on the browser's built-in speech. The browser never sees the keys: `POST /api/voice/token` mints a 2-minute Deepgram token or ElevenLabs single-use tokens for each connection.
+- **Token check**: `curl -H "Authorization: Bearer <firebase id token>" -d '{"sessionId":"voice:test","want":["stt","tts"]}' $URL/api/voice/token` → `stt` / `tts` grants plus `available`; a vendor that refused shows up in `notes` (e.g. out of credits) and the next provider is granted instead.
+- **Prefetch**: the app calls `POST /api/agent/prefetch` when a voice session opens and after every navigation; it prepares the one-line intro of the next three emails so "archive it" is answered at once ("Archived — … From Bob: …"). Intros live in `users/{uid}/threadIntros`.
+- **Instant commands** (Settings): "archive it", "skip", "undo", "read it", "send it", "snooze until tomorrow"… run without a model call. Turn the setting off if a command is ever taken too literally; everything then goes through the model.
+- **Voice agent model** (Settings → Voice): default **Claude Haiku 4.5**; also Haiku 5.5 and Sonnet 5.5. To decide the default on your key: `ANTHROPIC_API_KEY=… node scripts/voice/model-bakeoff.mjs` (real prompt and tools; prints time to first text / first tool, cache hits, and flags a model that speaks its reasoning) — then change the one line `VOICE_DEFAULT_MODEL_ID` in `src/lib/agent/models.ts`. Vendor probes: `scripts/voice/probe-*.mjs` (`scripts/voice/README.md`).
+- **Agent activity** (Settings): last sessions with their ledger, the last 50 errors, and now the last 50 **turn timings** — path (reflex / model / canned / guard), server load and first-token time, tool time, token counts and the prompt-cache hit ratio, with the browser's own numbers (end of speech → request → first audio) next to them. "Copy diagnostics" puts the JSON on the clipboard — paste it when reporting a slow or wrong turn.
+- **Deploy the Firestore rules** (`firestore.rules`): two new server-written, owner-readable places — `agentSessions/{id}/log` and `threadIntros`.
+- Cloud Run keeps **`--min-instances 1 --cpu-boost`** (~$7/month idle): a cold start is still the single largest latency hit.
 
 ## 8. Inbox intelligence (optional pieces)
 
@@ -83,9 +88,10 @@ Google issues 7-day refresh tokens while the OAuth app is in Testing status. v2 
 
 ## Known gaps / what to watch on first live run
 
-- Firestore transactions (undo-send claim), Gmail attachment round-trip through drafts, and sent-verification after a drafts.send 404 (`verifySentSince`) are implemented from the API docs, not exercised live. The ElevenLabs custom-LLM path itself has run live (first session 2026-11-27).
+- Firestore transactions (undo-send claim), Gmail attachment round-trip through drafts, and sent-verification after a drafts.send 404 (`verifySentSince`) are implemented from the API docs, not exercised live.
+- Voice v3 server side is verified by `node scripts/test-brain.mjs` (the real loop against a scripted model and in-memory Firestore) but not live: the token mints, the intro model call, prompt-cache hit rates with the 1-hour prefix, and the 5.5 models inside a tool loop need a run on real keys (start with the bake-off and Settings → Agent activity).
 - Gmail `drafts.send` is `POST /drafts/send { id }`; the earlier `/drafts/{id}/send` call 404'd for every draft (so v1 undo-send and the first v2 run never actually sent). A 404 is now verified against the thread/Sent before anything says "Sent".
 - Eight ElevenLabs voice ids were carried over from v1 unverified (`src/lib/voices.ts`).
 - Snoozes that fail to wake 5× are pushed +24 h and flagged `deadLetter` (visible in Firestore) rather than retried every minute.
-- v2 brain is Claude-only; choosing a GPT model with Agent v2 on shows a notice and uses Claude.
+- The brain is Claude-only; choosing a GPT model shows a notice and uses Claude.
 - Lint: 118 pre-existing v1 errors remain (none in new code); `npm run lint` is not a gate yet.

@@ -30,19 +30,30 @@ service cloud.firestore {
         allow read, write: if request.auth != null && request.auth.uid == userId;
       }
 
-      // v2 agent sessions: the server (admin SDK) writes; the client reads the
-      // session and subscribes to its event stream. Client may patch `draft`
-      // and `focus` only (done through the API in practice).
+      // Agent sessions: the server (admin SDK) writes; the client reads the
+      // session. `draft` and `focus` are patched through the API only.
       match /agentSessions/{sessionId} {
         allow read: if request.auth != null && request.auth.uid == userId;
         allow write: if false;
+        // Legacy v2 voice event relay (unused by voice v3; kept readable until it is removed).
         match /events/{eventId} {
+          allow read: if request.auth != null && request.auth.uid == userId;
+          allow write: if false;
+        }
+        // Voice v3: immutable transcript of closed thread segments (recall_session).
+        match /log/{logId} {
           allow read: if request.auth != null && request.auth.uid == userId;
           allow write: if false;
         }
       }
 
-      // v2 agent diagnostics: error ring buffer (server-written, owner-readable)
+      // Voice v3: one-line spoken intro per thread (server-written cache)
+      match /threadIntros/{threadId} {
+        allow read: if request.auth != null && request.auth.uid == userId;
+        allow write: if false;
+      }
+
+      // Agent diagnostics: error + turn-metrics ring buffers (server-written, owner-readable)
       match /diagnostics/{docId} {
         allow read: if request.auth != null && request.auth.uid == userId;
         allow write: if false;
