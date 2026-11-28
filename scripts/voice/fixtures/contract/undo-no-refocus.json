@@ -115,6 +115,10 @@
             "position": {
               "index": 1,
               "total": 3
+            },
+            "readState": {
+              "seen": false,
+              "newCount": 1
             }
           }
         },
@@ -229,7 +233,12 @@
               "index": 2,
               "total": 3
             },
-            "gist": "the Thursday section moves to SC 304; writeups are due December 12th."
+            "gist": "the Thursday section moves to SC 304; writeups are due December 12th.",
+            "readState": {
+              "seen": true,
+              "newCount": 0,
+              "lastReadAt": 1795793880000
+            }
           }
         },
         {
@@ -330,6 +339,11 @@
             "position": {
               "index": 3,
               "total": 3
+            },
+            "readState": {
+              "seen": true,
+              "newCount": 0,
+              "lastReadAt": 1795793880000
             }
           }
         },
@@ -441,6 +455,10 @@
             "position": {
               "index": 3,
               "total": 3
+            },
+            "readState": {
+              "seen": false,
+              "newCount": 1
             }
           }
         },

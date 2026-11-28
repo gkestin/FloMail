@@ -169,6 +169,10 @@
             "position": {
               "index": 1,
               "total": 2
+            },
+            "readState": {
+              "seen": false,
+              "newCount": 1
             }
           }
         },
@@ -469,6 +473,11 @@
             "position": {
               "index": 2,
               "total": 3
+            },
+            "readState": {
+              "seen": true,
+              "newCount": 0,
+              "lastReadAt": 1793718000000
             }
           }
         },
@@ -655,6 +664,10 @@
             "position": {
               "index": 1,
               "total": 2
+            },
+            "readState": {
+              "seen": false,
+              "newCount": 1
             }
           }
         },

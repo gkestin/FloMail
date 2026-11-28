@@ -34,7 +34,7 @@ import type { ClientTurnMetrics, ServerTurnMetrics, VoiceTurnEvent, VoiceTurnExt
 import { loadStableUserContext, loadThreadContactNotes, loadVoiceStyle, touchFocusThreadContacts } from './context';
 import { recordAgentError, recordTurnMetrics } from './diagnostics';
 import type { EventSink } from './events';
-import { introNow } from './intros';
+import { introNow, summaryOf } from './intros';
 import {
   appendAssistant,
   appendToolResults,
@@ -83,6 +83,7 @@ import type {
   AgentMode,
   AgentSession,
   Earcon,
+  EmailSummary,
   HistoryToolCall,
   LastOffer,
   LedgerEntry,
@@ -91,6 +92,7 @@ import type {
   SessionFocus,
   SpeakKind,
   SpeakRef,
+  SpokenSummary,
   ToolResult,
   UIEvent,
 } from './types';
@@ -747,19 +749,37 @@ function maybeEmitModelNotice(ctx: AgentContext, notice: string | undefined): vo
  * an `ack` may be sound only ('' + earcon). Text: plain assistant text (acks are
  * voice only). Every word said is recorded as what the agent said this turn.
  */
-function say(state: TurnState, text: string, kind: SpeakKind = 'canned', ref?: SpeakRef, earcon?: Earcon): void {
+function say(state: TurnState, text: string, kind: SpeakKind = 'canned', ref?: SpeakRef, earcon?: Earcon, summary?: EmailSummary): void {
   const line = text.trim();
   // The intro of an email in a results set being walked names its row (the client's T1 bar follows the audio).
   if (kind === 'intro' && ref?.threadId && !ref.row) ref = withResultsRow(state.ctx.session, ref);
   if (!line && !(earcon && state.ctx.mode === 'voice')) return;
   if (state.ctx.mode === 'voice') {
-    state.ctx.emit({ type: 'speak', text: line, kind, ...(ref ? { ref } : {}), ...(earcon ? { earcon } : {}) });
+    const spoken = summary ? spokenSummary(line, summary) : null;
+    state.ctx.emit({ type: 'speak', text: line, kind, ...(ref ? { ref } : {}), ...(earcon ? { earcon } : {}), ...(spoken ? { summary: spoken } : {}) });
   } else if (kind !== 'ack') {
     state.ctx.emit({ type: 'assistant_text', text: line, final: true });
   } else {
     return;
   }
   if (line) state.spoken.push(line);
+}
+
+/**
+ * The summary as spoken in `text` (VOICE-UX-V2 §12.7.1): each sentence's exact range, in order
+ * (the "From Maya —" prefix outside them). Null when the line does not speak every sentence as
+ * written (another line, a cut one) — then no sentence is claimed.
+ */
+export function spokenSummary(text: string, summary: EmailSummary): SpokenSummary | null {
+  const spans: Array<[number, number]> = [];
+  let from = 0;
+  for (const s of summary.sentences) {
+    const at = text.indexOf(s.text, from);
+    if (at < 0) return null;
+    spans.push([at, at + s.text.length]);
+    from = at + s.text.length;
+  }
+  return spans.length ? { ...summary, spans } : null;
 }
 
 /** The row of the walked results set that `ref.threadId` is, when there is one. */
@@ -818,7 +838,7 @@ async function sayIntro(state: TurnState, threadId: string, text: string): Promi
   // Only a v2 screen reads the email in place (C0.1 voice.ui); the v1 screen keeps the speak intro.
   const thread = ctx.mode === 'voice' && state.params.voice?.ui === 'v2' ? await ctx.getThread(threadId).catch(() => null) : null;
   const read = thread ? introReadOf(thread, ctx.userEmail, text) : null;
-  if (!read) return say(state, text, 'intro', { threadId });
+  if (!read) return say(state, text, 'intro', { threadId }, undefined, summaryOf(ctx, threadId));
   ctx.emit({ type: 'reading', plan: read.plan, startAt: read.startAt, reason: 'intro', ...(read.lead ? { lead: read.lead } : {}) });
   const messageId = read.plan.messages[0]?.messageId;
   ctx.patchSession({ readCursor: { threadId, which: read.plan.which, ...(messageId ? { messageId } : {}), hash: read.plan.hash, place: read.startAt, at: Date.now(), state: 'reading' } });

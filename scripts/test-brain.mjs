@@ -556,23 +556,26 @@ test('intros: prompt for the fast model, parsing, cleaning, brief seed, fallback
   assert.equal(mine.fromUser, true);
   const rows = ['a', 'b', 'c', 'd'].map((id) => ({ ...row, threadId: id }));
   const prompt = introText.buildIntroPrompt(rows);
-  assert.match(prompt.system, /at most 22 words/);
-  assert.match(prompt.system, /No questions/);
+  assert.match(prompt.system, /at most 30 words together/);
+  assert.match(prompt.system, /LEAD with what is asked of Greg and by when/);
+  assert.match(prompt.system, /Statements only: no questions/);
+  assert.match(prompt.system, /Copy numbers, dates, times, amounts and names exactly/);
   assert.equal(prompt.user.split('\n\n---\n\n').length, 3, 'one call covers at most three threads');
-  assert.match(prompt.user, /Thread a\nFrom: Sarah <sarah@corp\.com>\nSubject: Budget review/);
+  assert.match(prompt.user, /Thread a\nFrom: Sarah <sarah@corp\.com>\nSubject: Budget review\nMessages in thread: 1 · Greg has read everything in this thread\.\nLatest message \(from Sarah, today\):\nCan we meet\?/);
   const parsed = introText.parseIntros({ intros: [
     { thread_id: 't1', line: '"From Sarah: wants to meet about the budget. Want me to read it?"' },
     { thread_id: 'unknown', line: 'x' }, { thread_id: 't1', line: 'duplicate' }, 'junk',
   ] }, [row]);
-  assert.deepEqual([...parsed], [['t1', 'From Sarah: wants to meet about the budget.']]);
+  assert.deepEqual([...parsed].map(([id, d]) => [id, d.line, d.summary.sentences]), [['t1', 'From Sarah: Wants to meet about the budget.', [{ text: 'Wants to meet about the budget.' }]]], 'an answer in the old one-line shape still counts');
   assert.equal(introText.cleanIntro('Asks if you can meet', row), 'From Sarah: asks if you can meet.');
   assert.equal(introText.cleanIntro('Want me to read it?', row), null);
   const long = introText.cleanIntro(`From Sarah: ${'word '.repeat(40)}`, row);
-  assert.equal(long.split(' ').length, 22);
+  assert.equal(long.split(' ').length, 30);
   assert.ok(long.endsWith('.'));
   assert.equal(introText.cleanIntro('Wants a reply', mine), 'Your message to Sarah: wants a reply.');
   assert.equal(introText.fallbackIntro(row), 'From Sarah: Budget review.');
-  assert.equal(introText.introFromBrief({ reason: 'Asks to meet about the budget', receivedAt: row.lastMessageAt }, row), 'From Sarah: Asks to meet about the budget.');
+  const seeded = introText.introFromBrief({ reason: 'Asks to meet about the budget', receivedAt: row.lastMessageAt, category: 'needs_you' }, row);
+  assert.deepEqual([seeded.line, seeded.summary.sentences, seeded.summary.category], ['From Sarah: Asks to meet about the budget.', [{ text: 'Asks to meet about the budget.' }], 'needs_you']);
   assert.equal(introText.introFromBrief({ reason: 'Old news', receivedAt: row.lastMessageAt - 5 * MIN }, row), null, 'a newer message makes the brief reason stale');
   assert.equal(introText.parseIntros(null, [row]).size, 0);
 });
@@ -1224,7 +1227,7 @@ await testAsync('loop · open / focus_changed: canned greeting or intro, no mode
   assert.match(brief.of('speak')[0].text, /^1 needs you: Eve about Offsite agenda\./);
   // prefetch path: the brief's reason seeds the intro (no model), the thread lands in the warm cache
   const made = await intros.ensureIntros({ uid: 'u1', accessToken: 'x', userEmail: me, threadIds: ['t5', 't5', 'missing'] });
-  assert.deepEqual([...made], [['t5', 'From Eve Park: Wants your comments on the agenda.']]);
+  assert.deepEqual([...made].map(([id, e]) => [id, e.line]), [['t5', 'From Eve Park: Wants your comments on the agenda.']]);
   assert.equal(store.get('users/u1/threadIntros/t5').lastMessageId, 't5-m1');
   assert.equal(threadCache.takeWarmThread('u1', 't5').id, 't5');
   assert.equal(threadCache.takeWarmThread('u1', 't5'), null, 'a warmed thread is handed out once');

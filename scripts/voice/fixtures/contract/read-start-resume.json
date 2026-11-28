@@ -112,7 +112,12 @@
               "index": 1,
               "total": 1
             },
-            "gist": "the Thursday section moves to SC 304; writeups are due December 12th."
+            "gist": "the Thursday section moves to SC 304; writeups are due December 12th.",
+            "readState": {
+              "seen": true,
+              "newCount": 0,
+              "lastReadAt": 1795793880000
+            }
           }
         },
         {
