@@ -84,7 +84,7 @@ const SIMPLE: Record<string, string> = { archive: 'archive_email', move_to_inbox
 export const mailActTool: AgentTool = {
   name: 'mail_act',
   description:
-    'Act on one email at once (undoable; the app confirms it — say nothing before). archive · move_to_inbox · star · unstar · mark_read · mark_unread · label / unlabel (an EXISTING label by name; "file it under X" = label with also_archive) · snooze (until: preset, or custom + custom_date) · unsnooze · follow_up ("remind me if no reply in N days": days, or custom_date). Default thread: the email on screen.',
+    'Act on one email at once (undoable; the app confirms it — say nothing before). archive · move_to_inbox · star · unstar · mark_read · mark_unread · label / unlabel (an EXISTING label by name; "file it under X" = label with also_archive) · snooze (until: preset, or custom + custom_date) · unsnooze · follow_up ("remind me if no reply in N days": days, or custom_date). Default thread: the email on screen. star marks this EMAIL only — to make a PERSON important ("mark Maya as important", "always show me her emails first", "she\'s a VIP") use contact set_vip instead.',
   input_schema: schema(
     {
       action: { type: 'string', enum: [...MAIL_ACTIONS] },
@@ -146,7 +146,7 @@ export const undoTool: AgentTool = {
 export const navigateTool: AgentTool = {
   name: 'navigate',
   description:
-    'Move on screen. next / previous (the queue or the results being walked) · inbox · back (up one level: an opened result → the results → the email the user left) · start_triage (line up the inbox, most important first) · open (target: a mail result "r2", a web source "w2", a thread id, or a URL the user said).',
+    'Move on screen. next / previous (the queue or the results being walked) · inbox · back (up one level: an opened result → the results → the email the user left) · start_triage (line up the inbox, most important first) · open (target: a mail result "r2", a web source "w2", a thread id, or a URL the user said; ordinals mean the last list shown — "the second one" = open r2, or w2 after a web answer).',
   input_schema: schema({
     action: { type: 'string', enum: ['next', 'previous', 'inbox', 'back', 'start_triage', 'open'] },
     target: { type: 'string', description: 'open: r1… / w1… / "more" (the next results) / thread id / URL.' },
@@ -220,7 +220,7 @@ const DRAFT_ACTIONS = ['new', 'reply', 'reply_all', 'forward', 'revise', 'discar
 export const draftTool: AgentTool = {
   name: 'draft',
   description:
-    'Write or change the draft (never sends). reply (default with an email open) · reply_all · forward · new (to someone outside the thread) · revise (only the fields that change) · discard · show (its exact text). body = the new text only (quotes are added). Then call read_aloud draft.',
+    'Write or change the draft (never sends). reply (default with an email open) · reply_all · forward · new (to someone outside the thread) · revise (only the fields that change) · discard · show (puts its exact text on screen — when the user wants to HEAR it, "read me the draft" / "read it back", use read_aloud draft instead). body = the new text only (quotes are added). Then call read_aloud draft.',
   input_schema: schema(
     {
       action: { type: 'string', enum: [...DRAFT_ACTIONS] },
@@ -332,7 +332,7 @@ export const batchTool: AgentTool = {
 
 export const contactTool: AgentTool = {
   name: 'contact',
-  description: 'Memory about people. recall (what you know) · remember (note, name, relationship) · history (recent mail with them; max) · set_vip (vip true/false: VIPs come first in briefs and triage). person = an address or a name.',
+  description: 'Memory about people. recall (what you know) · remember (note, name, relationship) · history (recent mail with them; max) · set_vip (vip true/false: VIPs come first in briefs and triage — "mark X as important", "always show me X first", "X is a VIP"; never star for this). person = an address or a name.',
   input_schema: schema(
     {
       action: { type: 'string', enum: ['recall', 'remember', 'history', 'set_vip'] },

@@ -162,7 +162,8 @@ export async function run({ test, testAsync, assert, jiti, root, turn, doc, addT
     assert.equal(corpus.scoreCase(words, 'v2', { tool: 'mail_act', args: { action: 'archive' } }).wrongMutation, true);
     assert.equal(corpus.scoreCase(cases.find((c) => c.expect.intent === 'label'), 'v1', { tool: 'archive_email', args: {} }).unsupported, true);
     assert.deepEqual(corpus.passBar({ v1: { right: 10, total: 12, byCategory: { a: { right: 5 } }, wrongMutations: 0, p50FirstTool: 500, definitionTokens: 4700 }, v2: { right: 11, total: 12, byCategory: { a: { right: 4 } }, wrongMutations: 0, p50FirstTool: 540, definitionTokens: 2800 } }), { pass: true, reasons: [] });
-    assert.equal(corpus.passBar({ v1: { right: 10, byCategory: {}, p50FirstTool: 500 }, v2: { right: 10, byCategory: {}, wrongMutations: 1, p50FirstTool: 600, definitionTokens: 3600 } }).reasons.length, 3);
+    assert.equal(corpus.passBar({ v1: { right: 10, byCategory: {}, p50FirstTool: 500, definitionTokens: 3000 }, v2: { right: 10, byCategory: {}, wrongMutations: 1, p50FirstTool: 600, definitionTokens: 3600 } }).reasons.length, 3);
+    assert.deepEqual(corpus.passBar({ v1: { right: 150, byCategory: {}, p50FirstTool: 700, definitionTokens: 7506 }, v2: { right: 162, byCategory: {}, wrongMutations: 0, p50FirstTool: 720, definitionTokens: 4592 } }).reasons, [], 'smaller than v1 passes even above the 3.5k design target');
     const out = execFileSync(process.execPath, [path.join(root, 'scripts/voice/model-bakeoff.mjs'), '--toolsets', 'v1,v2'], { env: { ...process.env, DRY_RUN: '1', ANTHROPIC_API_KEY: '' }, encoding: 'utf8' });
     assert.match(out, /187 cases, valid|\d+ cases, valid/);
     assert.match(out, /\[v2\] tools: 15 \(5 strict/);

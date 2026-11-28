@@ -122,5 +122,7 @@ export interface ProviderToolSpec {
 
 /** Anthropic `tools` parameter shape (also usable for OpenAI function specs). `strict` is passed through. */
 export function toAnthropicTools(tools: AgentTool[]): ProviderToolSpec[] {
-  return tools.map((t) => ({ name: t.name, description: t.description, input_schema: { ...t.input_schema }, ...(t.strict ? { strict: true } : {}) }));
+  // TOOLS_STRICT=off drops `strict` (latency experiments; strict adds constrained decoding).
+  const strictOn = (typeof process === 'undefined' ? undefined : process.env?.TOOLS_STRICT) !== 'off';
+  return tools.map((t) => ({ name: t.name, description: t.description, input_schema: { ...t.input_schema }, ...(t.strict && strictOn ? { strict: true } : {}) }));
 }
