@@ -40,6 +40,10 @@ Exactly one of `text` / `event`. Events arrive in the order things happen; every
 | `canned` | `event` turns | `speak{kind:'intro', ref:{threadId}}` or `speak{canned}`; nothing at all when there is nothing new to say |
 | `guard` | wordless transcript ("...") | voice: `speak{canned}` "Sorry, I didn't catch that — say it again?"; text: the same as `assistant_text`. No tool, nothing stored. |
 
+**One execution per turn id** (`turn-runs.ts`): `voice.turnId` (or a top-level `turnId`, any mode; no id = not idempotent) is claimed in `session.recentTurns` (last five, transaction at turn start). A re-sent request with a known id never runs tools or the model again: while the turn is still running it joins it and receives the same events; when it is done the recorded events are replayed (kept in memory for 3 minutes, ≤ 200 events / 64 KB, text deltas dropped); on an instance that never saw the turn it gets a RESYNC — `focus`, `navigate` to the current focus, `send_pending` (real `commitAt`) or `draft` / `draft_cleared`, `action` while the last action can still be undone, `speak{canned}` with what was said (or "Done."), `turn_metrics{path:'guard'}`, `turn_done` — and its stale focus/draft patches are ignored. A request that hangs up and re-sends is not a barge-in: the run waits 2.5 s for its retry before it stops; a different turn of the same session stops it at once.
+
+**Heartbeat**: while the stream is open and nothing was written for 10 s it carries the SSE comment `: keep-alive` (not a UIEvent; `events.ts SseSink.startHeartbeat`).
+
 `speak` = text the model did not write. `kind:'email' | 'draft'`: one event per paragraph, read word for word from the source (`ref` = thread, message, part i of n). `kind:'intro' | 'canned'`: the agent's own line (also its caption). Text mode never receives `speak`.
 
 `voice.interrupted.spokenText` (barge-in): the last assistant message is cut to what was heard + ` [interrupted]` and the state block tells the model. An aborted request keeps what was generated so far; tools that already started still finish and their receipts are stored.

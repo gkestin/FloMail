@@ -116,7 +116,18 @@ const db = {
       },
     };
   },
-  runTransaction: async (fn) => {
+  // Transactions are serialised, as Firestore does for transactions that touch the same document.
+  runTransaction: (fn) => {
+    const result = txQueue.then(() => runOneTransaction(fn));
+    txQueue = result.catch(() => undefined);
+    return result;
+  },
+};
+
+let txQueue = Promise.resolve();
+
+const txApi = {
+  runOneTransaction: async (fn) => {
     const writes = [];
     const result = await fn({
       get: (ref) => ref.get(),
@@ -128,5 +139,6 @@ const db = {
     return result;
   },
 };
+const runOneTransaction = txApi.runOneTransaction;
 
 module.exports = { adminDb: () => db, adminAuth: () => ({}), store };

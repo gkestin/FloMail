@@ -162,6 +162,14 @@ export interface LastOffer {
   notBefore?: number;
 }
 
+export interface RecentTurn {
+  turnId: string;
+  at: number;
+  status: 'running' | 'done';
+  /** What the agent said in that turn (for a duplicate that can only be answered from the session). */
+  spoken?: string;
+}
+
 /** Where a capped read-aloud stopped, so "keep reading" can continue (tools/read-aloud.ts). */
 export interface ReadCursor {
   threadId: string;
@@ -196,6 +204,11 @@ export interface AgentSession {
    * conversation onto that newer state instead of overwriting it (loop.ts).
    */
   rev?: number;
+  /**
+   * The last five turn ids this session executed (claimed in a transaction when
+   * a turn starts): a re-sent request with a known id is answered, not run again.
+   */
+  recentTurns?: RecentTurn[];
   /** A batch preview awaiting confirmation (reflex commands stay off while it is open). */
   pendingBatch?: { id: string; at: number };
   incognito?: boolean;

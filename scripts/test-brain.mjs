@@ -29,7 +29,8 @@ const { draftForStorage, attachRefsFromGmailDraft, needsAttachmentFetch } = awai
 const { mergePendingContext } = await jiti.import(path.join(root, 'src/lib/agent/loop.ts'));
 const { resolveCommitFromSession, applyUIEvent, initialAgentView } = await jiti.import(path.join(root, 'src/lib/agent/view-model.ts'));
 const { draftsSendRequest, sendGmailDraft } = await jiti.import(path.join(root, 'src/lib/gmail.ts'));
-const { isMeaningfulUtterance, parseVoiceExtras, parseTurnEvent } = await jiti.import(path.join(root, 'src/lib/agent/http.ts'));
+const http = await jiti.import(path.join(root, 'src/lib/agent/http.ts'));
+const { isMeaningfulUtterance, parseVoiceExtras, parseTurnEvent } = http;
 const { removeFromQueue } = await jiti.import(path.join(root, 'src/lib/agent/tools/focus.ts'));
 const memory = await jiti.import(path.join(root, 'src/lib/agent/memory.ts'));
 const request = await jiti.import(path.join(root, 'src/lib/agent/request.ts'));
@@ -1428,6 +1429,148 @@ await testAsync('review B+C · a voice session at inbox level works without an o
   assert.match(system, /A confirmation is ONE short sentence that names the object/);
   assert.match(system, /Say numbers, dates and times the natural way, in words/);
   assert.deepEqual(reflex.matchReflex('stop', { hasThread: false, hasDraft: false, sendPending: false, batchPending: false }), { kind: 'silent' });
+});
+
+
+// ---------------------------------------------------------------------------
+// Retry safety: one execution per turn id; heartbeat; echo + stop
+// ---------------------------------------------------------------------------
+const turnRuns = await jiti.import(path.join(root, 'src/lib/agent/turn-runs.ts'));
+const { SseSink, SSE_KEEP_ALIVE } = await jiti.import(path.join(root, 'src/lib/agent/events.ts'));
+const noDeltas = (events) => events.filter((e) => !(e.type === 'assistant_text' && !e.final));
+
+await testAsync('retry · a re-sent turn id is never executed twice: replay when done, join when running, resync on a fresh instance', async () => {
+  addThread('r1', 'Sarah Chen <sarah@corp.com>', 'Retry one', 'One.');
+  addThread('r2', 'Bob Stone <bob@corp.com>', 'Retry two', 'Two.');
+  addThread('r3', 'Carol Diaz <carol@legal.com>', 'Retry three', 'Three.');
+  const sid = 'voice:retry';
+  const request = { sessionId: sid, userText: 'Archive it.', focusPatch: focusOn('r1', ['r1', 'r2', 'r3']), voice: { turnId: 'retry-1' } };
+  const before = modifyCalls();
+  const first = await turn(request);
+  assert.equal(modifyCalls(), before + 1);
+  assert.equal(doc(sid).focus.threadId, 'r2');
+  // the client saw nothing and re-sends the identical request: the recorded events are replayed, nothing runs
+  const again = await turn(request);
+  assert.equal(modifyCalls(), before + 1, 'the NEXT email was not archived');
+  assert.deepEqual(again.events, first.events);
+  assert.ok(gmail.threads.get('r2').messages[0].labelIds.includes('INBOX'));
+  assert.deepEqual(doc(sid).recentTurns.map((t) => [t.turnId, t.status]), [['retry-1', 'done']]);
+  // the retry lands on an instance that never saw the turn: a resync of the current state, still no second run
+  turnRuns.forgetRuns();
+  const resync = await turn(request);
+  assert.equal(modifyCalls(), before + 1);
+  assert.deepEqual(resync.types, ['focus', 'navigate', 'draft_cleared', 'action', 'speak', 'turn_metrics', 'turn_done']);
+  assert.equal(resync.of('focus')[0].focus.threadId, 'r2');
+  assert.deepEqual(resync.of('navigate')[0].target, { kind: 'thread', threadId: 'r2' });
+  assert.equal(resync.of('action')[0].label, "Archived 'Retry one' from Sarah Chen");
+  assert.equal(resync.of('speak')[0].text, first.of('speak').map((e) => e.text).join(' '));
+  assert.match(resync.of('speak')[0].text, /^Archived — 'Retry one' from Sarah Chen\. From Bob Stone: /);
+  assert.equal(resync.of('turn_metrics')[0].metrics.path, 'guard');
+  assert.equal(doc(sid).focus.threadId, 'r2', 'the duplicate carries the screen as it was BEFORE the turn: its focus patch is not applied');
+  // a pending send is resynced with its real commitAt
+  const pendingNow = { draftId: 'd', to: ['a@b.c'], subject: 's', commitAt: 123, createdAt: 100 };
+  assert.deepEqual(loopModule.resyncEvents({ focus: focusOn(undefined, []), pendingSend: pendingNow, draft: replyDraft('x') }, Date.now()).map((e) => e.type), ['focus', 'navigate', 'send_pending']);
+  assert.deepEqual(loopModule.resyncEvents({ focus: { ...focusOn('x'), threadId: undefined }, draft: replyDraft('x') }, Date.now())[1].target, { kind: 'inbox', folder: 'inbox' });
+  // concurrent duplicate while the turn is still running: one execution, both streams get the same events
+  const slow = { sessionId: sid, userText: 'This one can go as well', voice: { turnId: 'retry-2' } };
+  const running = turn(slow, [{ run: () => sleep(120), toolCalls: [{ id: 'toolu_r2', name: 'archive_email', args: {} }] }, { text: 'Archived it. Carol is next.' }]);
+  await sleep(20);
+  const joined = await turn(slow);
+  const original = await running;
+  assert.equal(modifyCalls(), before + 2);
+  assert.deepEqual(noDeltas(joined.events), noDeltas(original.events));
+  assert.equal(joined.types[joined.types.length - 1], 'turn_done');
+  // a different turn id is a different turn
+  await turn({ sessionId: sid, userText: 'Archive it.', voice: { turnId: 'retry-3' } });
+  assert.equal(modifyCalls(), before + 3);
+  assert.deepEqual(doc(sid).recentTurns.map((t) => t.turnId), ['retry-1', 'retry-2', 'retry-3']);
+  // a turn without an id is not idempotent (text clients that do not send one yet)
+  assert.equal(http.parseTurnId({ voice: { turnId: 'abc-1' } }), 'abc-1');
+  assert.equal(http.parseTurnId({ turnId: 'top-1' }), 'top-1');
+  assert.equal(http.parseTurnId({ voice: { turnId: 'bad id!' } }), undefined);
+});
+
+await testAsync('retry · hang up and re-send while the turn runs: the retry takes the run over; with no retry it is an interruption', async () => {
+  turnRuns.setRetryGrace(250);
+  addThread('r4', 'Sarah Chen <sarah@corp.com>', 'Retry four', 'Four.');
+  const sid = 'voice:retry-run';
+  const hung = new AbortController();
+  const request = { sessionId: sid, userText: 'Would you archive this one', focusPatch: focusOn('r4'), voice: { turnId: 'retry-4' } };
+  const before = modifyCalls();
+  const first = turn({ ...request, signal: hung.signal }, [{ run: async () => { hung.abort(); await sleep(80); }, toolCalls: [{ id: 'toolu_r4', name: 'archive_email', args: {} }] }]);
+  await sleep(30);
+  const retry = await turn(request); // the client's one re-send, same turn id
+  await first;
+  assert.equal(modifyCalls(), before + 1, 'ran once, and was not treated as a barge-in');
+  assert.ok(retry.types.includes('tool_finished') && retry.types[retry.types.length - 1] === 'turn_done');
+  // no retry comes: after the grace the hang-up is what it looks like — nothing new starts
+  addThread('r5', 'Bob Stone <bob@corp.com>', 'Retry five', 'Five.');
+  const gone = new AbortController();
+  await turn({ sessionId: sid, userText: 'And archive this one too', focusPatch: focusOn('r5'), voice: { turnId: 'retry-5' }, signal: gone.signal }, [{ run: () => gone.abort(), toolCalls: [{ id: 'toolu_r5', name: 'archive_email', args: {} }] }]);
+  assert.equal(modifyCalls(), before + 1);
+  assert.match(doc(sid).segment.messagesJson, /Not run: interrupted by the user before it started/);
+  // the user moved on (a different turn of the session): the orphaned run stops at once, without waiting out the grace
+  turnRuns.setRetryGrace(60_000);
+  const left = new AbortController();
+  const started = Date.now();
+  const orphan = turn({ sessionId: sid, userText: 'Archive it right now please', voice: { turnId: 'retry-6' }, signal: left.signal }, [{ run: () => left.abort(), toolCalls: [{ id: 'toolu_r6', name: 'archive_email', args: {} }] }]);
+  await sleep(30);
+  const next = await turn({ sessionId: sid, userText: 'What is this about?', voice: { turnId: 'retry-7' } }, [{ text: 'Five.' }]);
+  await orphan;
+  assert.ok(Date.now() - started < 5000, 'no 60 s grace for a turn the user has left behind');
+  assert.equal(next.calls.length, 1);
+  assert.equal(modifyCalls(), before + 1);
+  turnRuns.setRetryGrace();
+});
+
+await testAsync('heartbeat · a silent open stream gets ": keep-alive" comments, which the client parser skips; none after close', async () => {
+  const written = [];
+  const writer = { write: async (chunk) => { written.push(new TextDecoder().decode(chunk)); }, close: async () => { written.push('<closed>'); } };
+  const sink = new SseSink(writer);
+  sink.startHeartbeat(25);
+  sink.emit({ type: 'status', text: 'Thinking…' });
+  await sleep(110);
+  assert.equal(written[0], 'data: {"type":"status","text":"Thinking…"}\n\n');
+  const beats = written.filter((w) => w === SSE_KEEP_ALIVE);
+  assert.ok(beats.length >= 2, `only ${beats.length} keep-alives in 110 ms at 25 ms`);
+  assert.equal(SSE_KEEP_ALIVE, ': keep-alive\n\n');
+  // what src/lib/agent-client.ts parseSseLine does with each line: only "data: " lines become events
+  const parsed = written.join('').split('\n').filter((line) => line.startsWith('data: ')).map((line) => JSON.parse(line.slice(6)));
+  assert.deepEqual(parsed, [{ type: 'status', text: 'Thinking…' }]);
+  sink.emit({ type: 'turn_done' });
+  await sink.close();
+  const count = written.length;
+  await sleep(70);
+  assert.equal(written.length, count, 'nothing is written to a closed stream');
+  assert.equal(written[written.length - 1], '<closed>');
+});
+
+await testAsync('echo + stop · the agent\'s own words followed by "Stop." cancel a pending send; undo_send twice and during a commit', async () => {
+  const pendingState = { hasThread: true, hasDraft: true, sendPending: true, sendArmedAt: 1, batchPending: false };
+  const undoSend = { kind: 'tool', tool: 'undo_send', args: {} };
+  for (const s of ['Sent, say undo within five seconds if you change your mind. Stop.', 'say undo within five seconds if you change your mind. Undo!', '…within five seconds if you change your mind. Wait.', 'Archive it. Cancel.', "Sent. Don't send it."]) {
+    assert.deepEqual(reflex.matchReflex(s, pendingState), undoSend, s);
+  }
+  assert.equal(reflex.matchReflex('Sent, say undo within five seconds if you change your mind. Stop.', { ...pendingState, sendPending: false }), null, 'only while a send is pending');
+  assert.equal(reflex.matchReflex('Stop. Archive it instead.', pendingState), null, 'the LAST clause decides');
+  assert.equal(reflex.matchReflex('say undo within five seconds if you change your mind', pendingState), null);
+  assert.match(buildStableSystem({ mode: 'voice', userEmail: me }), /The microphone sometimes hears you\.[^\n]*with a send pending: call undo_send/);
+  // the action the client calls on "stop": twice at once → one cancels, the other finds nothing; both ok with a line to say
+  addThread('e1', 'Sarah Chen <sarah@corp.com>', 'Plans', 'Does Thursday work?');
+  const sid = 'voice:echo';
+  await turn({ sessionId: sid, userText: 'Send it.', focusPatch: focusOn('e1'), draftPatch: replyDraft('e1') });
+  const both = await Promise.all([sendCommit.undoPendingSend('u1', sid, { userEmail: me }), sendCommit.undoPendingSend('u1', sid, { userEmail: me })]);
+  const byOutcome = Object.fromEntries(both.map((r) => [r.outcome, r]));
+  assert.deepEqual(Object.keys(byOutcome).sort(), ['cancelled', 'gone']);
+  assert.deepEqual([byOutcome.cancelled.ok, byOutcome.cancelled.events.map((e) => e.type), byOutcome.cancelled.spoken], [true, ['send_cancelled', 'draft'], 'Stopped — the draft is back.']);
+  assert.deepEqual([byOutcome.gone.ok, byOutcome.gone.events, byOutcome.gone.spoken], [true, [], 'Nothing is waiting to send.']);
+  // commit in flight
+  await turn({ sessionId: sid, userText: 'Send it.', draftPatch: replyDraft('e1') });
+  Object.assign(doc(sid).pendingSend, { committing: true, committingAt: Date.now() });
+  const inFlight = await sendCommit.undoPendingSend('u1', sid, { userEmail: me });
+  assert.deepEqual([inFlight.outcome, inFlight.ok, inFlight.events, inFlight.spoken], ['committing', false, [], 'Too late — it already went out.']);
+  assert.ok(doc(sid).pendingSend);
+  delete doc(sid).pendingSend;
 });
 
 console.warn = warn;

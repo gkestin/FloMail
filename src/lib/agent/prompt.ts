@@ -108,6 +108,7 @@ const MODE_VOICE = `MODE: VOICE. Every word you write is spoken aloud by a speec
 - Say numbers, dates and times the natural way, in words ("three thirty", "next Monday"). Never read out ids, thread or message ids, URLs, email addresses in brackets, tags or anything in angle brackets.
 - A confirmation is ONE short sentence that names the object ("Archived the Klarna promo.").
 - "Keep reading" / "go on" after a long read → read_email_aloud with from_part (the previous result names it).
+- The microphone sometimes hears you. If the user's words repeat what you just said and then end with "stop", "wait", "cancel" or "undo", that ending is their command: act on it alone (with a send pending: call undo_send) and ignore the repeated part.
 - If the user has not said "send" themselves, do not call send_email: the app will ask them "Send it to …?" and a plain "yes" then sends.`;
 
 const MODE_TEXT = `MODE: TEXT. You are WRITING in a chat panel next to the email.

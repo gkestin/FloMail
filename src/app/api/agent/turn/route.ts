@@ -5,12 +5,16 @@
  *     text?: string,                      // the final utterance exactly as displayed
  *     event?: 'open' | 'focus_changed',   // voice, no words: session opened / user navigated by hand
  *     voice?: { interrupted?: { spokenText }, client?: ClientTurnMetrics, reflex?: boolean, turnId?: string } }
+ * `voice.turnId` (or a top-level `turnId`, any mode) makes the turn idempotent:
+ * a re-sent request with the same id is never executed twice — it joins the
+ * running turn, replays its events, or gets a resync of the current state.
+ * While the stream is open and silent, a `: keep-alive` comment goes out every 10 s.
  * Exactly one of `text` / `event` is required. Every turn ends with
  * `turn_metrics` then `turn_done` (docs/VOICE-V3.md §5).
  */
 import type { NextRequest } from 'next/server';
 import { createSseResponse, type EventSink } from '@/lib/agent/events';
-import { DIDNT_CATCH_THAT, isMeaningfulUtterance, parseDraftPatch, parseFocusPatch, parseMode, parseTurnEvent, parseTz, parseVoiceExtras, readJson, requireSessionId, requireText } from '@/lib/agent/http';
+import { DIDNT_CATCH_THAT, isMeaningfulUtterance, parseDraftPatch, parseFocusPatch, parseMode, parseTurnEvent, parseTurnId, parseTz, parseVoiceExtras, readJson, requireSessionId, requireText } from '@/lib/agent/http';
 import { recordAgentError, recordTurnMetrics } from '@/lib/agent/diagnostics';
 import { runTurn } from '@/lib/agent/loop';
 import type { AgentMode } from '@/lib/agent/types';
@@ -62,6 +66,7 @@ export async function POST(req: NextRequest): Promise<Response> {
       userText: text,
       event,
       voice,
+      turnId: parseTurnId(body),
       startedAt,
       tz: parseTz(body.tz),
       modelId: typeof body.modelId === 'string' ? body.modelId : undefined,

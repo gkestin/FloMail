@@ -17,17 +17,47 @@ export interface EventSink {
   close(): Promise<void>;
 }
 
+/** An SSE comment: keeps the connection visibly alive without being an event (parsers skip lines that start with ":"). */
+export const SSE_KEEP_ALIVE = ': keep-alive\n\n';
+export const SSE_KEEP_ALIVE_MS = 10_000;
+
 export class SseSink implements EventSink {
   private readonly encoder = new TextEncoder();
   private chain: Promise<void> = Promise.resolve();
   private closed = false;
+  private heartbeat: ReturnType<typeof setTimeout> | null = null;
+  private heartbeatMs = 0;
 
   constructor(private readonly writer: WritableStreamDefaultWriter<Uint8Array>) {}
 
+  private write(text: string): void {
+    this.chain = this.chain.then(() => this.writer.write(this.encoder.encode(text))).catch(() => undefined);
+    this.armHeartbeat();
+  }
+
   emit(event: UIEvent): void {
     if (this.closed) return;
-    const line = `data: ${JSON.stringify(event)}\n\n`;
-    this.chain = this.chain.then(() => this.writer.write(this.encoder.encode(line))).catch(() => undefined);
+    this.write(`data: ${JSON.stringify(event)}\n\n`);
+  }
+
+  /**
+   * While the stream is open and nothing was written for `everyMs`, write a
+   * keep-alive comment (the model is thinking, Gmail is slow, the turn waits
+   * for the previous one). Every write — event or comment — restarts the clock.
+   */
+  startHeartbeat(everyMs: number = SSE_KEEP_ALIVE_MS): void {
+    this.heartbeatMs = everyMs;
+    this.armHeartbeat();
+  }
+
+  private armHeartbeat(): void {
+    if (this.heartbeat) clearTimeout(this.heartbeat);
+    this.heartbeat = null;
+    if (this.closed || this.heartbeatMs <= 0) return;
+    this.heartbeat = setTimeout(() => {
+      if (!this.closed) this.write(SSE_KEEP_ALIVE);
+    }, this.heartbeatMs);
+    this.heartbeat.unref?.();
   }
 
   flush(): Promise<void> {
@@ -37,6 +67,8 @@ export class SseSink implements EventSink {
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    if (this.heartbeat) clearTimeout(this.heartbeat);
+    this.heartbeat = null;
     await this.chain;
     try {
       await this.writer.close();
@@ -50,6 +82,7 @@ export class SseSink implements EventSink {
 export function createSseResponse(): { response: Response; sink: SseSink } {
   const stream = new TransformStream<Uint8Array, Uint8Array>();
   const sink = new SseSink(stream.writable.getWriter());
+  sink.startHeartbeat();
   const response = new Response(stream.readable, {
     headers: {
       'Content-Type': 'text/event-stream',

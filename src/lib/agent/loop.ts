@@ -55,9 +55,10 @@ import { buildStableSystem, stateBlock, threadOpenedBlock } from './prompt';
 import { getProvider, type ModelProvider, type ModelStep } from './providers';
 import { detectReadOffer, expressesSendIntent, isAffirmative, matchReflex, speakableFailure, type ReflexAction } from './reflex';
 import type { CarriedBlock } from './request';
-import { loadOrCreateSession, saveSessionMerged } from './session';
+import { claimTurn, getSession, loadOrCreateSession, saveSessionMerged } from './session';
 import { appendSessionLog } from './session-log';
 import { asData, plainLabel } from './text';
+import { findRun, joinRun, replayRun, runInterrupted, runKey, runSink, startRun, supersedeOrphans, type TurnRun } from './turn-runs';
 import { takeWarmThread } from './thread-cache';
 import { getTool, statusLabelFor, toolsForMode } from './tools';
 import type {
@@ -67,6 +68,7 @@ import type {
   HistoryToolCall,
   LastOffer,
   LedgerEntry,
+  RecentTurn,
   SegmentBlock,
   SessionFocus,
   SpeakRef,
@@ -91,6 +93,11 @@ const SESSION_LOCK_WAIT_MS = 45_000;
 export const STILL_WORKING_LINE = "I'm still working on the previous request — give me a moment.";
 /** An offer stands this long after the user can have heard it. */
 const OFFER_TTL_MS = 60_000;
+/** What a turn said, as kept with its id for a duplicate request. */
+const MAX_STORED_SPOKEN_CHARS = 600;
+/** How long a duplicate waits for a turn that is still running on another instance. */
+const DUPLICATE_WAIT_MS = 20_000;
+const DUPLICATE_POLL_MS = 500;
 /** No tool result is stored or sent beyond this. */
 const MAX_TOOL_RESULT_CHARS = 16_000;
 const NOT_RUN_MOVED = 'Not run: the email on screen changed after the previous action in this same step, so this call would have acted on a different email than the user meant. Nothing was done for it. Do not repeat it on the new email unless the user asks again.';
@@ -133,6 +140,13 @@ export interface RunTurnParams extends ContextParams {
   provider?: ModelProvider;
   /** Overrides how long this turn waits for the previous one (tests). */
   lockWaitMs?: number;
+  /**
+   * Idempotency key of the turn (defaults to `voice.turnId`). A request whose id
+   * this session already executed is answered — replayed or resynced — never run again.
+   */
+  turnId?: string;
+  /** Overrides how long a duplicate waits for a turn that is running on another instance (tests). */
+  duplicateWaitMs?: number;
   /** @deprecated v2 ElevenLabs transport: receives the model's text deltas. */
   onSpokenDelta?: (delta: string) => void;
 }
@@ -153,6 +167,9 @@ interface LiveContext {
   loadedRev: number;
   /** A turn: how much of the segment existed before it appended anything (for a rebase). */
   mark?: SegmentMark;
+  /** The turn id this request claimed; the save marks it done with what was said. */
+  turnId?: string;
+  turnSpoken?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -258,10 +275,12 @@ const DOC_WINS_UNLESS_DIRTY = ['draft', 'focus', 'segment', 'receipts', 'lastOff
  *   this turn's additions are rebased onto that newer conversation instead of
  *   replacing it.
  */
-export function mergeForSave(mine: AgentSession, fresh: AgentSession | null, live: Pick<LiveContext, 'dirty' | 'consumedContext' | 'loadedRev' | 'mark'>): AgentSession {
+export function mergeForSave(mine: AgentSession, fresh: AgentSession | null, live: Pick<LiveContext, 'dirty' | 'consumedContext' | 'loadedRev' | 'mark' | 'turnId' | 'turnSpoken'>): AgentSession {
   const next: AgentSession = { ...mine };
   if (!fresh) return next;
   const { dirty } = live;
+  // The turn-id list is claimed by transaction (session.ts claimTurn): the document is the truth; this turn only closes its own entry.
+  next.recentTurns = (fresh.recentTurns || []).map((t) => (t.turnId === live.turnId ? { ...t, status: 'done' as const, spoken: (live.turnSpoken || '').slice(0, MAX_STORED_SPOKEN_CHARS) } : t));
   next.pendingSend = fresh.pendingSend;
   next.lastAction = fresh.lastAction;
   const target = next as unknown as Record<string, unknown>;
@@ -391,6 +410,8 @@ interface TurnState {
   interruption?: 'rewritten' | 'noted';
   /** Writes that may finish after the reply went out but before the stream closes (session log). */
   background: Promise<unknown>[];
+  /** The in-process run of this turn id (turn-runs.ts), when the request carried one. */
+  run?: TurnRun;
 }
 
 const sessionTails = new Map<string, Promise<void>>();
@@ -601,9 +622,11 @@ async function handover(state: TurnState, focusBefore: string | undefined, outco
 // ---------------------------------------------------------------------------
 
 /** Why a tool call of this step must not start, or null when it may. */
-function whyNotRun(state: TurnState, call: HistoryToolCall, focusMoved: boolean, ended: boolean): string | null {
+async function whyNotRun(state: TurnState, call: HistoryToolCall, focusMoved: boolean, ended: boolean): Promise<string | null> {
   // The client hung up (barge-in): nothing new starts. What already ran stands and is stored.
-  if (state.params.signal?.aborted) return NOT_RUN_INTERRUPTED;
+  // With a turn id, a hang-up may be the client re-sending: the run waits briefly for that retry first.
+  const hungUp = state.run ? await runInterrupted(state.run) : !!state.params.signal?.aborted;
+  if (hungUp) return NOT_RUN_INTERRUPTED;
   if (FOCUS_INDEPENDENT_TOOLS.has(call.name) && !ended) return null;
   // "Archive it. Archive it." in one step: the second call would hit the NEXT email, which the user has not even seen.
   if (focusMoved) return NOT_RUN_MOVED;
@@ -624,7 +647,7 @@ async function runToolCalls(state: TurnState, calls: HistoryToolCall[]): Promise
   let endTurn = false;
   let interrupted = false;
   for (const call of calls) {
-    const skip = whyNotRun(state, call, ctx.session.focus.threadId !== focusBefore, endTurn);
+    const skip = await whyNotRun(state, call, ctx.session.focus.threadId !== focusBefore, endTurn);
     if (skip) {
       interrupted = interrupted || skip === NOT_RUN_INTERRUPTED;
       outcomes.push({ id: call.id, content: skip, isError: false });
@@ -775,7 +798,7 @@ async function runReflexTurn(state: TurnState, text: string, action: ReflexActio
   const { ctx } = state;
   state.timer.setPath('reflex');
   if (action.kind === 'silent') return;
-  if (state.params.signal?.aborted) return; // the user hung up before anything started: do nothing
+  if (state.run ? await runInterrupted(state.run) : state.params.signal?.aborted) return; // the user hung up before anything started: do nothing
   // A reflex only fires on the user's own exact words ("send it", or "yes" to the app's send question).
   ctx.sendAuthorized = action.kind === 'tool' && action.tool === 'send_email';
   const seg = ctx.session.segment;
@@ -877,6 +900,7 @@ async function runInContext(state: TurnState): Promise<void> {
     ctx.emit({ type: 'error', text: `Something went wrong: ${e instanceof Error ? e.message : String(e)}` });
     if (ctx.mode === 'voice' && !state.spoken.length) say(state, SORRY_LINE);
   } finally {
+    state.live.turnSpoken = state.spoken.join(' ').trim();
     await Promise.allSettled(state.background);
   }
 }
@@ -897,20 +921,78 @@ function answerStillWorking(params: RunTurnParams, timer: TurnTimer): TurnResult
 }
 
 /**
- * Runs one turn. Never rejects: failures are emitted as `error` events and
- * recorded. Always ends with `turn_metrics` then `turn_done`, emitted AFTER
- * the session is saved — when the client sees `turn_done` the next turn can
- * rely on this one. The stream is closed before the diagnostics are written.
+ * RESYNC: the state a client needs after a turn it never saw the events of —
+ * where the focus is now, the draft, a pending send (with its real commitAt),
+ * the last action while it can still be undone. Pure.
  */
-export async function runTurn(params: RunTurnParams): Promise<TurnResult> {
-  const timer = new TurnTimer(params.startedAt ?? Date.now(), params.voice?.turnId);
+export function resyncEvents(session: Pick<AgentSession, 'focus' | 'draft' | 'pendingSend' | 'lastAction'>, now: number): UIEvent[] {
+  const { focus, draft, pendingSend, lastAction } = session;
+  const events: UIEvent[] = [
+    { type: 'focus', focus },
+    { type: 'navigate', target: focus.threadId ? { kind: 'thread', threadId: focus.threadId } : { kind: 'inbox', folder: focus.folder } },
+  ];
+  if (sendIsPending(pendingSend)) events.push({ type: 'send_pending', pending: pendingSend });
+  else if (draft) events.push({ type: 'draft', draft });
+  else events.push({ type: 'draft_cleared', reason: 'replaced' });
+  if (lastAction && lastAction.undoUntil > now) {
+    events.push({ type: 'action', action: lastAction.kind, threadIds: lastAction.threadIds, label: lastAction.label, undoUntil: lastAction.undoUntil });
+  }
+  return events;
+}
+
+async function waitForTurn(params: RunTurnParams, turnId: string): Promise<{ session: AgentSession | null; turn?: RecentTurn }> {
+  const deadline = Date.now() + (params.duplicateWaitMs ?? DUPLICATE_WAIT_MS);
+  for (;;) {
+    const session = await getSession(params.uid, params.sessionId).catch(() => null);
+    const turn = session?.recentTurns?.find((t) => t.turnId === turnId);
+    if (!turn || turn.status === 'done' || Date.now() >= deadline) return { session, turn };
+    await new Promise((resolve) => setTimeout(resolve, DUPLICATE_POLL_MS));
+  }
+}
+
+/**
+ * This turn id was already executed (or is being executed elsewhere) and this
+ * process has no buffer of its events: do NOT run it again. Wait for it if it
+ * is still running, then send the current state and what was said.
+ */
+async function answerDuplicate(params: RunTurnParams, known: RecentTurn, timer: TurnTimer): Promise<void> {
+  timer.setPath('guard');
+  const { session, turn } = known.status === 'done' ? { session: await getSession(params.uid, params.sessionId).catch(() => null), turn: known } : await waitForTurn(params, known.turnId);
+  if (session) for (const event of resyncEvents(session, Date.now())) params.sink.emit(event);
+  const line = turn?.status === 'done' ? turn.spoken || 'Done.' : STILL_WORKING_LINE;
+  if (params.mode === 'voice') params.sink.emit({ type: 'speak', text: line, kind: 'canned' });
+  else params.sink.emit({ type: 'assistant_text', text: line, final: true });
+}
+
+/** Claims the turn id, or returns the entry that shows this request is a duplicate. */
+async function claimOrKnown(ctx: AgentContext, turnId: string): Promise<RecentTurn | null> {
+  const loaded = ctx.session.recentTurns?.find((t) => t.turnId === turnId);
+  if (loaded) return loaded;
+  const claim = await claimTurn(ctx.uid, ctx.session.id, turnId);
+  if (!claim.claimed) return claim.turn;
+  ctx.session.recentTurns = claim.turns;
+  return null;
+}
+
+/** Loads, runs and saves one turn under the session lock. `run` is its in-process record when it has a turn id. */
+async function executeTurn(params: RunTurnParams, turnId: string | undefined, run: TurnRun | undefined): Promise<TurnResult> {
+  const timer = new TurnTimer(params.startedAt ?? Date.now(), turnId);
   const lock = await acquireSessionLock(`${params.uid}/${params.sessionId}`, params.lockWaitMs ?? SESSION_LOCK_WAIT_MS);
   if (!lock.acquired) return answerStillWorking(params, timer);
-  const out: { spoken: string[]; session: AgentSession | null } = { spoken: [], session: null };
+  const out: { spoken: string[]; session: AgentSession | null; duplicate: boolean } = { spoken: [], session: null, duplicate: false };
   try {
     await withAgentContext(params, async (ctx, live) => {
       timer.loaded();
-      const state: TurnState = { ctx, live, params, timer, spoken: out.spoken, background: [] };
+      const known = turnId ? await claimOrKnown(ctx, turnId) : null;
+      if (known) {
+        // A re-sent request: its focus/draft patches describe the screen BEFORE the turn ran — never apply them.
+        live.dirty.clear();
+        out.duplicate = true;
+        await answerDuplicate(params, known, timer);
+        return;
+      }
+      live.turnId = turnId;
+      const state: TurnState = { ctx, live, params, timer, spoken: out.spoken, background: [], run };
       out.session = ctx.session;
       await runInContext(state);
     });
@@ -926,6 +1008,46 @@ export async function runTurn(params: RunTurnParams): Promise<TurnResult> {
   params.sink.emit({ type: 'turn_done' });
   // The user's stream ends here; bookkeeping must not hold it open.
   await params.sink.close().catch(() => undefined);
-  await recordTurnMetrics(params.uid, { sessionId: params.sessionId, mode: params.mode, utterance: params.userText || (params.event ? `[${params.event}]` : undefined), server: metrics }, clientMetrics(params));
+  if (!out.duplicate) {
+    await recordTurnMetrics(params.uid, { sessionId: params.sessionId, mode: params.mode, utterance: params.userText || (params.event ? `[${params.event}]` : undefined), server: metrics }, clientMetrics(params));
+  }
   return { spokenText: out.spoken.join(' ').trim(), session: out.session, metrics };
+}
+
+/**
+ * Runs one turn. Never rejects: failures are emitted as `error` events and
+ * recorded. Always ends with `turn_metrics` then `turn_done`, emitted AFTER
+ * the session is saved — when the client sees `turn_done` the next turn can
+ * rely on this one. The stream is closed before the diagnostics are written.
+ *
+ * A turn id is executed ONCE (turn-runs.ts): a re-sent request joins the
+ * running turn or is answered from its recorded events; when this process
+ * never saw the turn, the session's `recentTurns` stops a second execution and
+ * the client gets a resync instead.
+ */
+export async function runTurn(params: RunTurnParams): Promise<TurnResult> {
+  const turnId = params.turnId ?? params.voice?.turnId;
+  const sessionKey = `${params.uid}/${params.sessionId}`;
+  if (!turnId) {
+    supersedeOrphans(sessionKey);
+    return executeTurn(params, undefined, undefined);
+  }
+  const key = runKey(params.uid, params.sessionId, turnId);
+  const known = findRun(key);
+  if (known && !known.overflow) {
+    const startedAt = params.startedAt ?? Date.now();
+    await replayRun(known, params.sink, params.signal);
+    return { spokenText: '', session: null, metrics: { path: 'guard', turnId, totalMs: Date.now() - startedAt } };
+  }
+  // Known but not replayable (buffer overflowed): the session's turn list answers it — no new run.
+  if (known) return executeTurn(params, turnId, undefined);
+  supersedeOrphans(sessionKey, key);
+  const run = startRun(key, sessionKey);
+  joinRun(run, params.sink, params.signal);
+  try {
+    return await executeTurn({ ...params, sink: runSink(run), signal: run.controller.signal }, turnId, run);
+  } finally {
+    run.done = true;
+    run.finish();
+  }
 }

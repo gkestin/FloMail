@@ -125,7 +125,7 @@ export async function POST(req: NextRequest): Promise<Response> {
     const kind = parseKind(body.kind);
     if (kind === 'undo_send') {
       const undone = await undoPendingSend(user.uid, sessionId, { userEmail: user.email });
-      const events = undone.ok ? undone.events : [...undone.events, { type: 'error' as const, text: undone.content.replace(/^ERROR:\s*/, '') }];
+      const events = undone.ok ? undone.events : [...undone.events, { type: 'error' as const, text: undone.spoken }];
       return Response.json({ ok: undone.ok, message: undone.content, events, spoken: undone.spoken, outcome: undone.outcome });
     }
     const sink = new CollectSink();

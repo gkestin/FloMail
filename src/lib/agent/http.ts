@@ -77,6 +77,11 @@ export function parseClientMetrics(value: unknown): ClientTurnMetrics | undefine
   return out;
 }
 
+/** The turn's idempotency key: `voice.turnId` (any mode) or a top-level `turnId`. Absent = the turn is not idempotent. */
+export function parseTurnId(body: Record<string, unknown>): string | undefined {
+  return shortId(asRecord(body.voice).turnId) ?? shortId(body.turnId);
+}
+
 /** `voice` of POST /api/agent/turn (docs/VOICE-V3.md §5). */
 export function parseVoiceExtras(value: unknown): VoiceTurnExtras | undefined {
   if (value === undefined || value === null) return undefined;

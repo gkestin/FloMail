@@ -132,9 +132,30 @@ function threadAction(utterance: string, state: ReflexState): ReflexAction | nul
   return preset ? tool('snooze_email', { snooze_until: preset }) : null;
 }
 
+/** What follows the last sentence break ("…within five seconds. Stop." → "Stop."). */
+function lastClause(text: string): string {
+  const clauses = text.split(/[.!?…]+\s+/).map((c) => c.trim()).filter(Boolean);
+  return clauses.length > 1 ? clauses[clauses.length - 1] : '';
+}
+
+/**
+ * Speaker echo: the microphone picked up the agent's own "Sent — say undo
+ * within five seconds…" and the user's "Stop." in ONE transcript. While a
+ * send is pending, an utterance whose last clause is exactly a stop / undo
+ * phrase is that command — cancelling a send is always the safe reading.
+ */
+function stopAfterEcho(text: string, state: ReflexState): ReflexAction | null {
+  if (!state.sendPending && !state.sendCommitting) return null;
+  const tail = normalizeUtterance(lastClause(text));
+  if (!tail || tail.split(' ').length > MAX_REFLEX_WORDS) return null;
+  return STOP.test(tail) || UNDO.test(tail) || UNDO_SEND.test(tail) ? tool('undo_send') : null;
+}
+
 /** The reflex for an utterance, or null when the model must handle it. */
 export function matchReflex(text: string, state: ReflexState): ReflexAction | null {
   if (state.batchPending) return null;
+  const echoed = stopAfterEcho(text, state);
+  if (echoed) return echoed;
   const utterance = normalizeUtterance(text);
   if (!utterance || utterance.split(' ').length > MAX_REFLEX_WORDS) return null;
   if (STOP.test(utterance)) return stopAction(utterance, state);

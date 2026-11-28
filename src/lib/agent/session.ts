@@ -15,7 +15,7 @@ import { FieldValue, type DocumentReference, type Firestore } from 'firebase-adm
 import { adminDb } from '@/lib/server/firebase-admin';
 import { draftForStorage } from './draft-storage';
 import { emptySegment, migrateHistory } from './memory';
-import type { AgentMode, AgentSession, HistoryMessage, SegmentMessage, SessionFocus, SessionReceipt, SessionSegment } from './types';
+import type { AgentMode, AgentSession, HistoryMessage, RecentTurn, SegmentMessage, SessionFocus, SessionReceipt, SessionSegment } from './types';
 
 /** Receipts kept in the document (the prompt shows at most 80; the session log has everything). */
 export const STORED_RECEIPTS_CAP = 300;
@@ -201,6 +201,26 @@ export async function saveSessionMerged(
     if (snap.exists) tx.update(ref, updateFor(next));
     else tx.set(ref, stripUndefined(storable(next))); // deleted meanwhile → recreate
     return next;
+  });
+}
+
+export const MAX_RECENT_TURNS = 5;
+
+/**
+ * Transaction: claim a turn id for execution. If the session already knows the
+ * id (this is a re-sent request) nothing is written and the known entry comes
+ * back — the caller answers instead of running the turn a second time.
+ */
+export async function claimTurn(uid: string, sessionId: string, turnId: string, now: number = Date.now()): Promise<{ claimed: true; turns: RecentTurn[] } | { claimed: false; turn: RecentTurn }> {
+  const ref = sessionRef(uid, sessionId);
+  return ref.firestore.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const known = ((snap.get('recentTurns') as RecentTurn[] | undefined) || []).filter((t) => t && typeof t.turnId === 'string');
+    const existing = known.find((t) => t.turnId === turnId);
+    if (existing) return { claimed: false as const, turn: existing };
+    const turns: RecentTurn[] = [...known.slice(-(MAX_RECENT_TURNS - 1)), { turnId, at: now, status: 'running' }];
+    tx.update(ref, { recentTurns: turns });
+    return { claimed: true as const, turns };
   });
 }
 
