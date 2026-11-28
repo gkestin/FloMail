@@ -8,7 +8,8 @@
     "undo.expiresAt",
     "undoId",
     "summary",
-    "metrics"
+    "metrics",
+    "callId"
   ],
   "setup": {
     "now": "2026-11-27T15:38:00.000Z",
@@ -79,6 +80,7 @@
           "type": "focus",
           "focus": {
             "folder": "inbox",
+            "threadId": "fx-parth",
             "queue": [
               "fx-parth",
               "fx-maya",
@@ -86,8 +88,7 @@
             ],
             "index": 0,
             "queueSource": "voice",
-            "handled": [],
-            "threadId": "fx-parth"
+            "handled": []
           }
         },
         {
@@ -154,12 +155,14 @@
           "type": "tool_started",
           "name": "go_to_next_email",
           "label": "Next email…",
-          "threadId": "fx-parth"
+          "threadId": "fx-parth",
+          "callId": "toolu_reflex_volatile"
         },
         {
           "type": "focus",
           "focus": {
             "folder": "inbox",
+            "threadId": "fx-maya",
             "queue": [
               "fx-parth",
               "fx-maya",
@@ -167,8 +170,7 @@
             ],
             "index": 1,
             "queueSource": "voice",
-            "handled": [],
-            "threadId": "fx-maya"
+            "handled": []
           }
         },
         {
@@ -212,7 +214,9 @@
           "label": "Next email…",
           "ok": true,
           "summary": "volatile",
-          "threadId": "fx-parth"
+          "threadId": "fx-parth",
+          "callId": "toolu_reflex_volatile",
+          "trace": "Opened 'December lab schedule + room change' from Maya Chen"
         },
         {
           "type": "speak",

@@ -8,7 +8,8 @@
     "undo.expiresAt",
     "undoId",
     "summary",
-    "metrics"
+    "metrics",
+    "callId"
   ],
   "setup": {
     "now": "2026-11-27T15:38:00.000Z",
@@ -75,13 +76,13 @@
           "type": "focus",
           "focus": {
             "folder": "inbox",
+            "threadId": "fx-parth",
             "queue": [
               "fx-parth"
             ],
             "index": 0,
             "queueSource": "voice",
-            "handled": [],
-            "threadId": "fx-parth"
+            "handled": []
           }
         },
         {
@@ -148,7 +149,8 @@
           "type": "tool_started",
           "name": "archive_email",
           "label": "Archiving…",
-          "threadId": "fx-parth"
+          "threadId": "fx-parth",
+          "callId": "toolu_reflex_volatile"
         },
         {
           "type": "action",
@@ -157,10 +159,10 @@
             "fx-parth"
           ],
           "label": "Archived 'Thanks for the class' from Parth Nikumbh",
-          "undoUntil": 1795793885000,
+          "undoUntil": 1795793885002,
           "undo": {
             "id": "u-volatile",
-            "expiresAt": 1795794480000
+            "expiresAt": 1795794480002
           }
         },
         {
@@ -199,7 +201,9 @@
           "label": "Archiving…",
           "ok": true,
           "summary": "volatile",
-          "threadId": "fx-parth"
+          "threadId": "fx-parth",
+          "callId": "toolu_reflex_volatile",
+          "trace": "Back at the inbox (list finished)"
         },
         {
           "type": "speak",

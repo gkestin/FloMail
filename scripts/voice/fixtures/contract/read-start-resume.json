@@ -8,7 +8,8 @@
     "undo.expiresAt",
     "undoId",
     "summary",
-    "metrics"
+    "metrics",
+    "callId"
   ],
   "setup": {
     "now": "2026-11-27T15:38:00.000Z",
@@ -77,13 +78,13 @@
           "type": "focus",
           "focus": {
             "folder": "inbox",
+            "threadId": "fx-maya",
             "queue": [
               "fx-maya"
             ],
             "index": 0,
             "queueSource": "voice",
-            "handled": [],
-            "threadId": "fx-maya"
+            "handled": []
           }
         },
         {
@@ -151,7 +152,8 @@
           "type": "tool_started",
           "name": "read_email_aloud",
           "label": "Reading it to you…",
-          "threadId": "fx-maya"
+          "threadId": "fx-maya",
+          "callId": "toolu_reflex_volatile"
         },
         {
           "type": "reading",
@@ -212,7 +214,9 @@
           "label": "Reading it to you…",
           "ok": true,
           "summary": "volatile",
-          "threadId": "fx-maya"
+          "threadId": "fx-maya",
+          "callId": "toolu_reflex_volatile",
+          "trace": "Read the latest message of 'December lab schedule + room change' from Maya Chen aloud (64 words)"
         },
         {
           "type": "turn_metrics",
@@ -307,7 +311,8 @@
           "type": "tool_started",
           "name": "read_email_aloud",
           "label": "Reading it to you…",
-          "threadId": "fx-maya"
+          "threadId": "fx-maya",
+          "callId": "toolu_reflex_volatile"
         },
         {
           "type": "reading",
@@ -368,7 +373,9 @@
           "label": "Reading it to you…",
           "ok": true,
           "summary": "volatile",
-          "threadId": "fx-maya"
+          "threadId": "fx-maya",
+          "callId": "toolu_reflex_volatile",
+          "trace": "Went on reading the latest message of 'December lab schedule + room change' from Maya Chen aloud (25 words)"
         },
         {
           "type": "turn_metrics",

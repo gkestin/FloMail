@@ -38,6 +38,13 @@ export interface ModelCallParams {
   signal?: AbortSignal;
   /** Called with each streamed text delta. */
   onText: (delta: string) => void;
+  /**
+   * The model STARTED writing a tool call (content_block_start, docs/VOICE-TOOLS.md T1, §13.16):
+   * its id and name, before any argument. The loop shows the tool's status at once.
+   */
+  onToolStart?: (id: string, name: string) => void;
+  /** A piece of that call's arguments as streamed (partial JSON); optional label refinement (§14.12). */
+  onToolInput?: (id: string, partialJson: string) => void;
 }
 
 export interface ModelProvider {

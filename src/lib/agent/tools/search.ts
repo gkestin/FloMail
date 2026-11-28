@@ -142,6 +142,9 @@ export const searchEmailsTool: AgentTool = {
     required: ['query'],
   },
   statusLabel: (args: Record<string, unknown>) => `Searching emails for "${String(args.query || '').slice(0, 40)}"…`,
+  startLabel: 'Searching mail…',
+  spokenLabel: 'One sec — searching your mail.',
+  readOnly: true,
   execute: searchEmails,
 };
 
@@ -150,6 +153,8 @@ export const webSearchTool: AgentTool = {
   description: 'Search the web for current information (news, prices, weather, facts to verify, anything not in your training data).',
   input_schema: { type: 'object', properties: { query: { type: 'string', description: 'Specific search query.' } }, required: ['query'] },
   statusLabel: 'Searching the web…',
+  readOnly: true,
+  spokenLabel: 'One sec — searching the web.',
   execute: webSearch,
 };
 
@@ -158,5 +163,7 @@ export const browseUrlTool: AgentTool = {
   description: 'Fetch and read the main text of a public web page (a link from an email, a URL the user gives you).',
   input_schema: { type: 'object', properties: { url: { type: 'string', description: 'Full http(s) URL.' } }, required: ['url'] },
   statusLabel: 'Reading webpage…',
+  readOnly: true,
+  spokenLabel: 'One sec — opening the page.',
   execute: browseUrl,
 };

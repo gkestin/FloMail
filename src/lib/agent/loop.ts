@@ -63,7 +63,7 @@ import { asData, plainLabel } from './text';
 import { describeThread, spokenFirstName } from './tools/helpers';
 import { findRun, joinRun, replayRun, runInterrupted, runKey, runSink, startRun, supersedeOrphans, type TurnRun } from './turn-runs';
 import { takeWarmThread } from './thread-cache';
-import { internalName, resolveCall, statusLabelFor, toolsForMode } from './tools';
+import { getTool, internalName, resolveCall, statusLabelFor, toolsForMode } from './tools';
 import { callForToolset, rewriteSegmentTools } from './tools/rewrite';
 import { textForToolset, toolsetFromEnv, type InternalCall, type ToolsetId } from './tools/v2';
 import { arriveAt, introLineFor, withThreadInQueue } from './tools/focus';
@@ -112,8 +112,8 @@ const MAX_TOOL_RESULT_CHARS = 16_000;
 const NOT_RUN_MOVED = 'Not run: the email on screen changed after the previous action in this same step, so this call would have acted on a different email than the user meant. Nothing was done for it. Do not repeat it on the new email unless the user asks again.';
 const NOT_RUN_ENDED = 'Not run: the previous action already finished this turn.';
 const NOT_RUN_INTERRUPTED = 'Not run: interrupted by the user before it started. Nothing was changed by it.';
-/** Tools that neither change anything nor depend on which email is on screen: they may still run after the focus moved. */
-const FOCUS_INDEPENDENT_TOOLS = new Set(['web_search', 'browse_url', 'search_emails', 'recall_session', 'get_session_ledger', 'get_inbox_brief', 'list_waiting_on', 'recall_contact', 'get_contact_history']);
+const CANCELLED = 'Cancelled: the user moved on before it finished. Nothing was changed by it and nothing was shown.';
+const DEFAULT_START_LABEL = 'Working…';
 /** Tools whose result carries mail, search hits or web pages: wrapped as untrusted data for the model. */
 const UNTRUSTED_RESULT_TOOLS = new Set(['get_email_content', 'search_emails', 'web_search', 'browse_url', 'get_inbox_brief', 'start_triage', 'list_waiting_on', 'batch_action', 'recall_session', 'recall_contact', 'get_contact_history', 'get_draft_content']);
 export const READY_LINE = 'Ready when you are.';
@@ -503,6 +503,73 @@ function aboutThread(ctx: AgentContext, args: Record<string, unknown>): string |
 interface ToolRun {
   result: ToolResult;
   internal: InternalCall;
+  /** The turn was aborted while it ran: nothing of it was reported (§14.11). */
+  aborted?: boolean;
+}
+
+/** A tool_started that went out while the model was still writing the call (T1). */
+interface EarlyStart {
+  label: string;
+}
+
+/** The `action` of a call, for tool events: its action / what / show argument. */
+function actionOf(args: Record<string, unknown>): string | undefined {
+  for (const key of ['action', 'what', 'show']) if (typeof args[key] === 'string' && args[key]) return args[key] as string;
+  return undefined;
+}
+
+function spokenLabelOf(tool: { spokenLabel?: string | ((args: Record<string, unknown>) => string) }, args?: Record<string, unknown>): string | undefined {
+  if (typeof tool.spokenLabel === 'string') return tool.spokenLabel;
+  if (typeof tool.spokenLabel === 'function' && args) return tool.spokenLabel(args);
+  return undefined;
+}
+
+/**
+ * T1: the model started writing a call (provider onToolStart) — say so at once with the tool's
+ * generic label; the arguments are not known yet. Unknown names are left to the run (which reports them).
+ */
+function announceToolStart(ctx: AgentContext, id: string, name: string): EarlyStart | null {
+  const tool = getTool(name);
+  if (!tool) return null;
+  const label = tool.startLabel ?? (typeof tool.statusLabel === 'string' ? tool.statusLabel : DEFAULT_START_LABEL);
+  const spokenLabel = spokenLabelOf(tool);
+  ctx.emit({ type: 'tool_started', name, label, threadId: aboutThread(ctx, {}), callId: id, ...(tool.readOnly ? { readOnly: true } : {}), ...(spokenLabel ? { spokenLabel } : {}) });
+  return { label };
+}
+
+/** "archive Parth's email": the words of a failed action (tool_finished.what), when the tool did not give its own. */
+async function failureWhat(ctx: AgentContext, internal: InternalCall, result: ToolResult, threadId: string | null): Promise<string | undefined> {
+  if (result.what) return result.what;
+  const words = failureWords(internal.name);
+  if (!words) return undefined;
+  const thread = threadId ? await ctx.getThread(threadId).catch(() => null) : null;
+  return `${words.verb} ${thread ? `${spokenFirstName(thread)}'s email` : 'the email'}`;
+}
+
+/**
+ * A context whose events, session patches, ledger lines and spoken lines are held back:
+ * read-only calls of one step run together (T3) and are reported in call order, and a
+ * run cancelled by the user is dropped whole (nothing shown, the session unchanged).
+ */
+function bufferedContext(ctx: AgentContext): { child: AgentContext; flush: () => void } {
+  const ops: Array<() => void> = [];
+  const child: AgentContext = {
+    ...ctx,
+    // Status goes out at once (T1); what the run produced waits for its turn in call order.
+    emit: (event) => (event.type === 'tool_started' || event.type === 'tool_status' ? ctx.emit(event) : ops.push(() => ctx.emit(event))),
+    patchSession: (patch) => ops.push(() => ctx.patchSession(patch)),
+    log: (entry) => ops.push(() => ctx.log(entry)),
+    say: ctx.say ? (line) => ops.push(() => ctx.say?.(line)) : undefined,
+  };
+  return {
+    child,
+    flush: () => {
+      const focusBefore = ctx.session.focus.threadId;
+      for (const op of ops) op();
+      ops.length = 0;
+      if (ctx.session.focus.threadId !== focusBefore) ctx.pronounThreadId = undefined;
+    },
+  };
 }
 
 /**
@@ -510,28 +577,55 @@ interface ToolRun {
  * A v2 facade runs the internal call its route names (tools/v2.ts); `run` overrides that
  * (a reflex or card action already knows the exact internal call, e.g. with the card's thread).
  */
-async function executeToolCall(ctx: AgentContext, call: HistoryToolCall, run?: InternalCall): Promise<ToolRun> {
+async function executeToolCall(ctx: AgentContext, call: HistoryToolCall, run?: InternalCall, early?: EarlyStart): Promise<ToolRun> {
   const resolved = run ? resolveCall(run.name, run.args, ctx.session) : resolveCall(call.name, call.args, ctx.session);
   const internal: InternalCall = resolved ? { name: resolved.name, args: resolved.args } : { name: call.name, args: call.args };
-  if (!resolved) return { result: { content: `ERROR: Unknown tool "${plainLabel(call.name).slice(0, 60)}".` }, internal };
+  const callId = call.id;
+  const action = actionOf(call.args);
+  const unknown = (content: string): ToolRun => {
+    // A call that was announced from the stream still gets its finish.
+    if (early) ctx.emit({ type: 'tool_finished', name: call.name, label: early.label, ok: false, summary: asData(content).slice(0, TOOL_SUMMARY_CHARS), threadId: aboutThread(ctx, call.args), callId, ...(action ? { action } : {}) });
+    return { result: { content }, internal };
+  };
+  if (!resolved) return unknown(`ERROR: Unknown tool "${plainLabel(call.name).slice(0, 60)}".`);
   const { tool, args } = resolved;
-  if (tool.modes && !tool.modes.includes(ctx.mode)) return { result: { content: `ERROR: "${call.name}" is not available in ${ctx.mode} mode.` }, internal };
+  if (tool.modes && !tool.modes.includes(ctx.mode)) return unknown(`ERROR: "${call.name}" is not available in ${ctx.mode} mode.`);
   const label = statusLabelFor(tool, args);
   const threadId = aboutThread(ctx, args);
   const focusBefore = ctx.session.focus.threadId;
-  ctx.emit({ type: 'tool_started', name: call.name, label, threadId });
+  const ids = { callId, ...(action ? { action } : {}) };
+  if (early) {
+    // Already announced from the stream with the generic label: refine it now the arguments are known (§14.12).
+    if (label !== early.label) ctx.emit({ type: 'tool_status', callId, label });
+  } else {
+    const spokenLabel = spokenLabelOf(getTool(call.name) ?? tool, call.args);
+    ctx.emit({ type: 'tool_started', name: call.name, label, threadId, ...ids, ...(tool.readOnly ? { readOnly: true } : {}), ...(spokenLabel ? { spokenLabel } : {}) });
+  }
   let result: ToolResult;
+  // T8 default: the ledger line the tool wrote (tools may give a better `trace`).
+  let logged: string | undefined;
+  const log = ctx.log;
+  ctx.log = (entry) => {
+    logged = entry.label;
+    log(entry);
+  };
   try {
     result = await tool.execute(ctx, args);
   } catch (e) {
     result = { content: `ERROR: ${e instanceof Error ? e.message : String(e)}` };
+  } finally {
+    ctx.log = log;
   }
+  // §14.11: a read-only run the user cancelled reports nothing (a change that landed is reported: it stands).
+  if (ctx.signal?.aborted && tool.readOnly) return { result, internal, aborted: true };
   const summary = asData(result.content).slice(0, TOOL_SUMMARY_CHARS); // for the receipt chip: neutralised, without the data fence
   result = { ...result, content: sealToolResult(internal.name, result.content) };
   const ok = !isFailure(result);
   // Voice: a failure that may pass on a second try carries the card action that repeats it (the client retries once, then offers Retry).
   const retry = !ok && result.retryable && ctx.mode === 'voice' ? retryFor(internal.name, args, threadId) : undefined;
-  ctx.emit({ type: 'tool_finished', name: call.name, label, ok, summary, threadId, ...(retry ? { retry } : {}) });
+  const what = ok ? undefined : await failureWhat(ctx, internal, result, threadId);
+  const trace = result.trace ?? (ok ? logged : undefined);
+  ctx.emit({ type: 'tool_finished', name: call.name, label, ok, summary, threadId, ...ids, ...(retry ? { retry } : {}), ...(what ? { what } : {}), ...(trace ? { trace } : {}) });
   if (!ok) console.warn('[agent/loop] tool failed', internal.name, result.content);
   // "It" meant the email on screen only until the focus moves: a further call acts on the focus.
   if (ctx.session.focus.threadId !== focusBefore) ctx.pronounThreadId = undefined;
@@ -742,19 +836,28 @@ async function whyNotRun(state: TurnState, call: HistoryToolCall, focusMoved: bo
   // With a turn id, a hang-up may be the client re-sending: the run waits briefly for that retry first.
   const hungUp = state.run ? await runInterrupted(state.run) : !!state.params.signal?.aborted;
   if (hungUp) return NOT_RUN_INTERRUPTED;
-  if (FOCUS_INDEPENDENT_TOOLS.has(internalName(call.name, call.args)) && !ended) return null;
+  // Read-only tools neither change anything nor depend on the email that came on screen.
+  if (isReadOnlyCall(state.ctx, call) && !ended) return null;
   // "Archive it. Archive it." in one step: the second call would hit the NEXT email, which the user has not even seen.
   if (focusMoved) return NOT_RUN_MOVED;
   return ended ? NOT_RUN_ENDED : null;
 }
 
+/** The internal tool behind a call changes nothing (T3). */
+function isReadOnlyCall(ctx: AgentContext, call: HistoryToolCall): boolean {
+  return !!resolveCall(call.name, call.args, ctx.session)?.tool.readOnly;
+}
+
 /**
- * Runs the tool calls of one model step, in order; returns true when the turn
- * is over. Once a call moves the focus or ends the turn, or the user hangs up,
- * the remaining calls are answered "Not run" (every tool_use still gets its
- * tool_result).
+ * Runs the tool calls of one model step; returns true when the turn is over.
+ * The LEADING read-only calls run together (T3, Promise.all), their events and
+ * session changes applied in call order afterwards; the rest run one by one.
+ * Once a call moves the focus or ends the turn, or the user hangs up, the
+ * remaining calls are answered "Not run" (every tool_use still gets its
+ * tool_result; a call already announced from the stream gets tool_finished
+ * {skipped}). After an abort nothing more is reported.
  */
-async function runToolCalls(state: TurnState, calls: HistoryToolCall[]): Promise<boolean> {
+async function runToolCalls(state: TurnState, calls: HistoryToolCall[], early: ReadonlyMap<string, EarlyStart> = new Map()): Promise<boolean> {
   const { ctx, timer } = state;
   const focusBefore = ctx.session.focus.threadId;
   const outcomes: ToolOutcome[] = [];
@@ -763,16 +866,8 @@ async function runToolCalls(state: TurnState, calls: HistoryToolCall[]): Promise
   let endTurn = false;
   let interrupted = false;
   const said = state.spoken.length;
-  for (const call of calls) {
-    const skip = await whyNotRun(state, call, ctx.session.focus.threadId !== focusBefore, endTurn);
-    if (skip) {
-      interrupted = interrupted || skip === NOT_RUN_INTERRUPTED;
-      outcomes.push({ id: call.id, content: skip, isError: false });
-      continue;
-    }
-    const startedAt = Date.now();
-    const { result, internal } = await executeToolCall(ctx, call);
-    timer.tool(Date.now() - startedAt);
+  const finish = (call: HistoryToolCall, run: ToolRun): void => {
+    const { result, internal } = run;
     outcomes.push({ id: call.id, content: result.content, isError: isFailure(result) });
     if (result.endTurn) {
       endTurn = true;
@@ -782,6 +877,53 @@ async function runToolCalls(state: TurnState, calls: HistoryToolCall[]): Promise
     if (TOOLS_THAT_SHOW_THE_DRAFT.has(internal.name) && !isFailure(result) && ctx.session.draft) {
       ctx.session.segment.draftSig = draftSignature(ctx.session.draft);
     }
+  };
+  const skipped = (call: HistoryToolCall, reason: string): void => {
+    interrupted = interrupted || reason === NOT_RUN_INTERRUPTED;
+    outcomes.push({ id: call.id, content: reason, isError: false });
+    const announced = early.get(call.id);
+    if (announced && !ctx.signal?.aborted) ctx.emit({ type: 'tool_finished', name: call.name, label: announced.label, ok: true, summary: 'Not run', threadId: aboutThread(ctx, call.args), callId: call.id, ...(actionOf(call.args) ? { action: actionOf(call.args) } : {}), skipped: true });
+  };
+  let lead = 0;
+  while (lead < calls.length && isReadOnlyCall(ctx, calls[lead])) lead++;
+  if (lead > 0) {
+    const skip = await whyNotRun(state, calls[0], false, false);
+    if (skip) calls.slice(0, lead).forEach((call) => skipped(call, skip));
+    else {
+      const startedAt = Date.now();
+      const runs = await Promise.all(
+        calls.slice(0, lead).map(async (call) => {
+          const buffer = bufferedContext(ctx);
+          return { call, buffer, run: await executeToolCall(buffer.child, call, undefined, early.get(call.id)) };
+        }),
+      );
+      timer.tool(Date.now() - startedAt);
+      for (const { call, buffer, run } of runs) {
+        if (run.aborted || ctx.signal?.aborted) {
+          interrupted = true;
+          outcomes.push({ id: call.id, content: CANCELLED, isError: false });
+          continue;
+        }
+        buffer.flush();
+        finish(call, run);
+      }
+    }
+  }
+  for (const call of calls.slice(lead)) {
+    const skip = await whyNotRun(state, call, ctx.session.focus.threadId !== focusBefore, endTurn);
+    if (skip) {
+      skipped(call, skip);
+      continue;
+    }
+    const startedAt = Date.now();
+    const run = await executeToolCall(ctx, call, undefined, early.get(call.id));
+    timer.tool(Date.now() - startedAt);
+    if (run.aborted) {
+      interrupted = true;
+      outcomes.push({ id: call.id, content: CANCELLED, isError: false });
+      continue;
+    }
+    finish(call, run);
   }
   // Speak first: the canned line and the intro must not wait for bookkeeping.
   if (endTurn) sayToolEnding(state, canned, intro);
@@ -806,6 +948,7 @@ async function runModelSteps(state: TurnState, system: string): Promise<void> {
     const callStartedAt = Date.now();
     // Attribution: the model's words of this step are about the email in focus when the step started.
     const about = ctx.session.focus.threadId ?? null;
+    const early = new Map<string, EarlyStart>();
     let step: ModelStep;
     try {
       step = await provider.step({
@@ -823,9 +966,18 @@ async function runModelSteps(state: TurnState, system: string): Promise<void> {
           params.onSpokenDelta?.(!partial && state.spoken.length ? ` ${delta}` : delta);
           partial += delta;
         },
+        onToolStart: (id, name) => {
+          if (params.signal?.aborted || early.has(id)) return;
+          const started = announceToolStart(ctx, id, name);
+          if (started) early.set(id, started);
+        },
       });
     } catch (e) {
-      if (!params.signal?.aborted) throw e;
+      if (!params.signal?.aborted) {
+        // Calls announced from the stream never ran: close them (the turn reports the error).
+        for (const [id, started] of early) ctx.emit({ type: 'tool_finished', name: '', label: started.label, ok: true, summary: 'Not run', threadId: about, callId: id, skipped: true });
+        throw e;
+      }
       // Barge-in mid-sentence: keep what was generated; the next turn trims it to what was heard.
       if (partial.trim()) appendAssistant(seg, partial.trim());
       return;
@@ -838,7 +990,9 @@ async function runModelSteps(state: TurnState, system: string): Promise<void> {
     const index = appendAssistant(seg, step.text, step.toolCalls);
     if (!step.toolCalls.length) break;
     if (index >= 0 && step.carried.length) carry.set(index, step.carried);
-    if (await runToolCalls(state, step.toolCalls)) break;
+    // A block the stream announced that is not in the final message (cut off): it never runs.
+    for (const [id, started] of early) if (!step.toolCalls.some((c) => c.id === id)) ctx.emit({ type: 'tool_finished', name: '', label: started.label, ok: true, summary: 'Not run', threadId: about, callId: id, skipped: true });
+    if (await runToolCalls(state, step.toolCalls, early)) break;
     if (i === MAX_ITERATIONS - 1) ctx.emit({ type: 'notice', text: 'Reached the maximum number of steps for one turn.' });
   }
 }

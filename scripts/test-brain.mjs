@@ -690,7 +690,11 @@ test('read plan: step by sentence / block / message across messages, wordsFrom, 
 // ---- contract fixtures (scripts/voice/fixtures/contract): the event sequences both sides test against ----
 const fixtureDir = path.join(root, 'scripts', 'voice', 'fixtures', 'contract');
 const { readdirSync, readFileSync } = await import('node:fs');
-const readFixtures = (dir) => readdirSync(dir).filter((f) => f.endsWith('.json')).sort().map((f) => JSON.parse(readFileSync(path.join(dir, f), 'utf8')));
+const readFixtures = (dir) =>
+  readdirSync(dir)
+    .filter((f) => f.endsWith('.json'))
+    .sort()
+    .map((f) => Object.defineProperty(JSON.parse(readFileSync(path.join(dir, f), 'utf8')), 'file', { value: path.join(dir, f), enumerable: false }));
 /** The voice UX build's fixtures (exact events). */
 const contractFixtures = readFixtures(fixtureDir);
 /**
@@ -706,7 +710,7 @@ const CODE_ONLY_TOOLS = ['archive_threads'];
 test('contract fixtures: the ten scenarios, well-formed, every turn ends turn_metrics → turn_done, plans are the server\'s own', () => {
   assert.deepEqual(contractFixtures.map((f) => f.name), ['archive-intro-cached', 'archive-intro-uncached', 'archive-last-email', 'failure-retry', 'read-start-resume', 'skip', 'snooze', 'tapped-archive', 'undo-no-refocus', 'undo-refocus']);
   for (const f of contractFixtures) {
-    assert.deepEqual(f.volatile, ['undoUntil', 'undo.id', 'undo.expiresAt', 'undoId', 'summary', 'metrics'], f.name);
+    assert.deepEqual(f.volatile, ['undoUntil', 'undo.id', 'undo.expiresAt', 'undoId', 'summary', 'metrics', 'callId'], f.name);
     assert.ok(f.turns.length >= 2 && f.turns[0].request.event === 'open', `${f.name} opens the session first`);
     for (const t of f.turns) {
       assert.equal(t.request.mode, 'voice');
@@ -857,7 +861,21 @@ test('turn metrics ring buffer: client timings join their turn; cache-hit ratio'
 
 delete process.env.ANTHROPIC_API_KEY; // intro generation must fall back, never reach the network
 const b64url = (s) => Buffer.from(s, 'utf8').toString('base64url');
-const gmail = { threads: new Map(), drafts: [], calls: [], seq: 0, hook: null, heard: '', fail: null };
+const gmail = { threads: new Map(), drafts: [], calls: [], seq: 0, hook: null, heard: '', fail: null, search: new Map() };
+/** threads.list / messages.list: an exact query from gmail.search (fixtures pin the compiled query), else a naive match. */
+function gmailSearch(q) {
+  if (gmail.search.has(q)) return gmail.search.get(q);
+  const header = (t, name) => (t.messages[t.messages.length - 1].payload.headers.find((h) => h.name === name) || {}).value || '';
+  const terms = q.replace(/\b(from|to):\(([^)]*)\)/g, '$1:$2').split(/\s+/).filter(Boolean);
+  return [...gmail.threads.values()].filter((t) => terms.every((term) => {
+    const [k, v] = term.includes(':') ? term.split(/:(.*)/) : [null, term];
+    if (k === 'from') return v.split(/\s+OR\s+/).some((x) => header(t, 'From').toLowerCase().includes(x.toLowerCase()));
+    if (k === 'in') return v === 'inbox' ? t.messages.some((m) => m.labelIds.includes('INBOX')) : true;
+    if (k) return true;
+    const text = `${header(t, 'Subject')} ${t.messages.map((m) => Buffer.from(m.payload.body?.data || '', 'base64url').toString('utf8')).join(' ')}`.toLowerCase();
+    return text.includes(v.toLowerCase());
+  })).map((t) => t.id);
+}
 function rawMessage(id, threadId, { from, to = `Greg <${me}>`, subject, body, labels = ['INBOX'] }) {
   const headers = [['From', from], ['To', to], ['Subject', subject], ['Date', new Date(T0).toUTCString()], ['Message-ID', `<${id}@mail>`]].map(([name, value]) => ({ name, value }));
   return { id, threadId, labelIds: labels, snippet: body.slice(0, 60), internalDate: String(T0), payload: { mimeType: 'text/plain', headers, body: { data: b64url(body) } } };
@@ -879,6 +897,10 @@ globalThis.fetch = async (url, init = {}) => {
   if (method === 'PUT' && (m = u.match(/\/drafts\/([^/?]+)$/))) return json({ id: m[1], message: { id: `${m[1]}-m` } });
   if (/\/attachments\//.test(u)) return new Response('boom', { status: 500, statusText: 'Server Error' });
   if ((m = u.match(/\/threads\/([^/?]+)\?format=metadata/))) return json(gmail.threads.get(m[1]) || { messages: [] });
+  if (method === 'GET' && (m = u.match(/\/(threads|messages)\?(.*)$/))) {
+    const ids = gmailSearch(new URLSearchParams(m[2]).get('q') || '');
+    return json(m[1] === 'threads' ? { threads: ids.map((id) => ({ id })), resultSizeEstimate: ids.length } : { messages: ids.map((id) => ({ id: `${id}-m1`, threadId: id })), resultSizeEstimate: ids.length });
+  }
   if (/api\.deepgram\.com\/v1\/listen/.test(u)) return json({ results: { channels: [{ alternatives: [{ transcript: gmail.heard }] }] } });
   if (/api\.elevenlabs\.io\/v1\/speech-to-text/.test(u)) return json({ text: 'archive it' });
   if ((m = u.match(/\/threads\/([^/?]+)\?format=full/))) return gmail.threads.has(m[1]) ? json(gmail.threads.get(m[1])) : new Response('not found', { status: 404, statusText: 'Not Found' });
@@ -916,6 +938,8 @@ function scripted(steps) {
       if (!next) throw new Error('the model was called but the script is over');
       if (next.run) await next.run(params);
       if (next.text) params.onText(next.text);
+      // The stream announces each tool block when it starts (T1), before the step's final message.
+      for (const c of next.toolCalls || []) if (!next.silentStart) params.onToolStart?.(c.id, c.name);
       return { text: next.text || '', toolCalls: next.toolCalls || [], stopReason: 'end_turn', usage: { inputTokens: 10, cacheReadTokens: 90, cacheWriteTokens: 0, outputTokens: 5 }, firstTokenMs: 1, carried: [] };
     },
   };
@@ -1074,7 +1098,7 @@ await testAsync('loop · reflex: no model call, same tool + events + history; en
   const t = await turn({ userText: 'Archive it.', voice: { turnId: 'turn-6' } });
   assert.equal(t.calls.length, 0);
   assert.deepEqual(t.types, ['tool_started', 'action', 'speak', 'focus', 'navigate', 'tool_finished', 'speak', 'turn_metrics', 'turn_done']);
-  assert.deepEqual(t.of('tool_started')[0], { type: 'tool_started', name: 'archive_email', label: 'Archiving…', threadId: 't3' });
+  assert.deepEqual({ ...t.of('tool_started')[0], callId: typeof t.of('tool_started')[0].callId }, { type: 'tool_started', name: 'archive_email', label: 'Archiving…', threadId: 't3', callId: 'string' });
   assert.deepEqual(t.of('navigate')[0].target, { kind: 'inbox', folder: 'inbox' });
   assert.deepEqual(t.of('speak').map((e) => [e.kind, e.text]), [['ack', 'Archived.'], ['canned', 'That was the last one.']]);
   assert.deepEqual(t.of('turn_metrics')[0].metrics.path, 'reflex');
@@ -1607,6 +1631,23 @@ function assertFixtureEvents(actual, expected, volatile, where) {
     assert.deepEqual(a[i], ev, `${where}: event ${i} (${ev.type})`);
   });
 }
+/** FX_UPDATE=1: what the server emits now, with volatile values as placeholders (the fixture's own convention). */
+const VOLATILE_PLACEHOLDER = { 'undo.id': 'u-volatile', undoId: 'u-volatile', summary: 'volatile', metrics: { path: 'volatile', totalMs: 0 } };
+function asFixtureEvents(events, volatile) {
+  return JSON.parse(JSON.stringify(events)).map((ev) => {
+    for (const p of volatile) {
+      const parts = p.split('.');
+      const parent = atPath(ev, parts.slice(0, -1));
+      const key = parts[parts.length - 1];
+      if (!parent || typeof parent !== 'object' || !(key in parent)) continue;
+      if (p in VOLATILE_PLACEHOLDER) parent[key] = VOLATILE_PLACEHOLDER[p];
+      else if (p === 'callId' && String(parent[key]).startsWith('toolu_reflex_')) parent[key] = 'toolu_reflex_volatile';
+    }
+    return ev;
+  });
+}
+const { writeFileSync } = await import('node:fs');
+
 async function runFixture(f) {
   const T = Date.parse(f.setup.now);
   for (const key of [...store.keys()]) if (key.startsWith('users/ufx/threadIntros/')) store.delete(key); // each fixture has exactly its own cache
@@ -1625,6 +1666,7 @@ async function runFixture(f) {
       const r = t.request;
       await runTurn({ uid: 'ufx', userEmail: f.setup.userEmail, userName: 'Greg', mode: r.mode, sessionId: r.sessionId, tz: r.tz, sink, provider: model.provider, userText: r.text, event: parseTurnEvent(r.event), focusPatch: http.parseFocusPatch(r.focus), voice: parseVoiceExtras(r.voice), turnId: http.parseTurnId(r) });
       if (process.env.FX_DEBUG) console.error(JSON.stringify(sink.events.filter((e) => e.type === 'speak' || e.type === 'tool_finished')));
+      if (process.env.FX_UPDATE === '1') t.events = asFixtureEvents(sink.events, f.volatile);
       assertFixtureEvents(sink.events, t.events, f.volatile, `${f.name} turn ${i}`);
       requests.push(model.calls);
       for (const ev of sink.events) {
@@ -1636,6 +1678,7 @@ async function runFixture(f) {
     Date.now = realNow;
     gmail.fail = null;
   }
+  if (process.env.FX_UPDATE === '1') writeFileSync(f.file, `${JSON.stringify(f, null, 2)}\n`);
   return requests;
 }
 
@@ -1992,7 +2035,8 @@ await testAsync('review 4 · "Archive it. Archive it." in one step archives ONE 
   assert.match(results[0].content, /^Archived 'First'/);
   assert.match(results[1].content, /^Not run: the email on screen changed after the previous action/);
   assert.match(results[2].content, /^<untrusted_data tool="recall_session">/, 'a tool that does not depend on the focus still runs');
-  assert.equal(t.of('tool_started').length, 2);
+  assert.equal(t.of('tool_started').length, 3, 'all three were announced from the stream (T1)');
+  assert.deepEqual(t.of('tool_finished').map((e) => [e.callId, e.skipped ?? false]), [['toolu_d1', false], ['toolu_d2', true], ['toolu_d3', false]], 'the call that never ran is closed as skipped');
   // with the next intro cached the first call ends the turn: the rest is not run either
   addThread('d3', 'Carol Diaz <carol@legal.com>', 'Third', 'Three.');
   store.set('users/u1/threadIntros/d3', { lastMessageId: 'd3-m1', intro: 'From Carol: three.', at: Date.now() });

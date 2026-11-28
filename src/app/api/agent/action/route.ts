@@ -56,10 +56,11 @@ function parseBatchArgs(body: Record<string, unknown>): BatchArgs {
 async function runTool(ctx: AgentContext, name: string, args: Record<string, unknown>): Promise<ToolResult> {
   const tool = getTool(name);
   if (!tool) throw new HttpError(500, `Tool ${name} is not registered`);
-  ctx.emit({ type: 'tool_started', name, label: typeof tool.statusLabel === 'function' ? tool.statusLabel(args) : tool.statusLabel });
+  const callId = `toolu_action_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+  ctx.emit({ type: 'tool_started', name, label: typeof tool.statusLabel === 'function' ? tool.statusLabel(args) : tool.statusLabel, callId });
   const result = await tool.execute(ctx, args);
   const ok = !result.content.startsWith('ERROR:');
-  ctx.emit({ type: 'tool_finished', name, label: typeof tool.statusLabel === 'function' ? tool.statusLabel(args) : tool.statusLabel, ok, summary: result.content.slice(0, 160) });
+  ctx.emit({ type: 'tool_finished', name, label: typeof tool.statusLabel === 'function' ? tool.statusLabel(args) : tool.statusLabel, ok, summary: result.content.slice(0, 160), callId });
   return result;
 }
 

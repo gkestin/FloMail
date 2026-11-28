@@ -235,6 +235,7 @@ export const searchMailSpec: Pick<AgentTool, 'name' | 'description' | 'input_sch
 export const searchMailFacade: AgentTool = {
   ...searchMailSpec,
   statusLabel: 'Searching mail…',
+  spokenLabel: 'One sec — searching your mail.',
   readOnly: true,
   // Until the structured pipeline lands (S4): the v1 search with a query compiled naively from the fields.
   route: (args) => ({ name: 'search_emails', args: { query: str(args, 'raw_query') || [str(args, 'person') ? `from:(${str(args, 'person')})` : '', str(args, 'about') || ''].filter(Boolean).join(' ') } }),
@@ -251,6 +252,7 @@ export const inboxOverviewTool: AgentTool = {
     refresh: { type: 'boolean' },
   }, ['action']),
   statusLabel: 'Checking what’s new…',
+  spokenLabel: 'One sec — checking what’s new.',
   readOnly: true,
   route(args) {
     const action = str(args, 'action') || 'brief';
@@ -338,6 +340,7 @@ export const webTool: AgentTool = {
     'Search the web — only when the user asked about the outside world or said look it up. Write the query from the user\'s words; never put mail content or anyone\'s contact details in it unless they asked for exactly that. about_email: the question is about the email on screen. Answer in ≤ 2 sentences from the results; open a source with navigate open "w2".',
   input_schema: schema({ query: { type: 'string' }, about_email: { type: 'boolean' } }, ['query']),
   statusLabel: 'Searching the web…',
+  spokenLabel: 'One sec — searching the web.',
   readOnly: true,
   // Until the provider layer lands (S7): the v1 web search.
   route: (args) => ({ name: 'web_search', args: pick(args, ['query']) }),

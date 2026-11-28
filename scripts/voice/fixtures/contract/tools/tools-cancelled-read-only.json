@@ -1,7 +1,7 @@
 {
   "$schema": "FloMail voice contract fixture v2 — tools layer (docs/VOICE-TOOLS.md §14). match \"partial\": types and order exact; given fields must match; others unchecked.",
   "name": "tools-cancelled-read-only",
-  "milestone": "S2",
+  "milestone": "S4",
   "match": "partial",
   "description": "Brief: a search is running when the turn is aborted (an admitted, addressed new turn — here the request's signal, raised while Gmail is listing messages). tool_started carried readOnly: the client did not wait for it; after the abort the server sends NO tool_finished, says nothing, and leaves the session unchanged (no results, no lastList). The turn still ends turn_metrics → turn_done.",
   "volatile": [

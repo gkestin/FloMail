@@ -821,6 +821,10 @@ export interface ToolResult {
   intro?: { threadId: string; text: string };
   /** A failure that may pass on a second try (Gmail refused or timed out); the client may re-send it. */
   retryable?: boolean;
+  /** A failure in words: what was not done ("archive Parth's email") — tool_finished.what. */
+  what?: string;
+  /** T8: the run in human words for the Done list ("Searched all mail: from Maya Chen → 3 results") — tool_finished.trace. */
+  trace?: string;
 }
 
 export interface AgentTool<Args = Record<string, unknown>> {
@@ -829,6 +833,8 @@ export interface AgentTool<Args = Record<string, unknown>> {
   input_schema: JSONSchema;
   /** Shown on screen while running, e.g. "Searching emails…" */
   statusLabel: string | ((args: Args) => string);
+  /** The label while the arguments are still being written (tool_started from the stream); default: a string statusLabel, else "Working…". */
+  startLabel?: string;
   /** Modes in which the tool is offered (default: both). */
   modes?: AgentMode[];
   execute: (ctx: AgentContext, args: Args) => Promise<ToolResult>;

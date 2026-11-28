@@ -265,5 +265,6 @@ export const getDraftContentTool: AgentTool = {
   description: 'Return the exact text of the current draft (as edited on screen) for your own reasoning. To read a draft out loud in voice mode use read_draft_aloud instead.',
   input_schema: { type: 'object', properties: {}, required: [] },
   statusLabel: 'Reading draft…',
+  readOnly: true,
   execute: async (ctx) => getDraftContent(ctx),
 };

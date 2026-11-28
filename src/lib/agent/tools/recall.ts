@@ -107,5 +107,6 @@ export const recallSessionTool: AgentTool = {
     required: ['query'],
   },
   statusLabel: 'Looking back…',
+  readOnly: true,
   execute: recallSession,
 };
