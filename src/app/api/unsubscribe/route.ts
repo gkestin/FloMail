@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireUser, errorResponse, HttpError } from '@/lib/server/auth';
-import { checkPublicHttpUrl } from '@/lib/server/ssrf-guard';
+import { oneClickUnsubscribe } from '@/lib/server/guarded-fetch';
 
 /**
  * RFC 8058 One-Click Unsubscribe API  (auth: Firebase ID token)
@@ -8,6 +8,11 @@ import { checkPublicHttpUrl } from '@/lib/server/ssrf-guard';
  * This endpoint proxies the one-click unsubscribe POST request
  * to avoid CORS issues when unsubscribing from mailing lists.
  * Body: { url, body? }
+ *
+ * The URL comes from an email header: it goes through the ONE guarded door
+ * (lib/server/guarded-fetch.ts) the voice and bulk unsubscribes use — https only,
+ * every hop must resolve to public addresses, redirects followed by hand and
+ * checked again, no credentials, a timeout.
  */
 export async function POST(request: NextRequest) {
   try {
@@ -19,28 +24,12 @@ export async function POST(request: NextRequest) {
 
     if (!url) throw new HttpError(400, 'URL is required');
 
-    // Validate: public HTTPS only (the URL comes from an email header)
-    const check = checkPublicHttpUrl(url);
-    if (!check.ok) throw new HttpError(400, check.reason);
-    if (check.url.protocol !== 'https:') throw new HttpError(400, 'Only HTTPS URLs are allowed');
-
-    // Make the unsubscribe request
-    const response = await fetch(check.url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-        'User-Agent': 'FloMail/1.0 (One-Click Unsubscribe)',
-      },
-      body: postBody,
-      signal: AbortSignal.timeout(15_000),
-    });
-
-    if (!response.ok) {
-      console.error('Unsubscribe failed:', response.status, (await response.text()).slice(0, 300));
-      return NextResponse.json(
-        { error: `Unsubscribe failed: ${response.status}` },
-        { status: response.status }
-      );
+    const result = await oneClickUnsubscribe(url, postBody);
+    if (!result.ok) {
+      console.error('Unsubscribe failed:', result.status ?? '-', result.reason);
+      // The list's own answer keeps its status; a refusal by the guard is the request's fault (400); a blip is 502.
+      const status = result.status ?? (result.permanent ? 400 : 502);
+      return NextResponse.json({ error: result.status ? `Unsubscribe failed: ${result.status}` : `Unsubscribe failed: ${result.reason}` }, { status });
     }
 
     return NextResponse.json({ success: true });
