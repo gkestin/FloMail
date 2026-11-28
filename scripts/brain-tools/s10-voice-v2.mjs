@@ -155,6 +155,8 @@ export async function run(h) {
     assert.deepEqual(spoken.spans.map(([a, b]) => text.slice(a, b)), ['She needs two volunteers by the 14th.', 'It is in SC 304.']);
     assert.equal(spoken.spans[0][0], 'From Maya Chen — '.length);
     assert.equal(loop.spokenSummary('From Maya Chen — something else.', summary), null);
+    const lower = loop.spokenSummary('Two new since Monday: she asks. Fine.', { sentences: [{ text: 'two new since Monday: she asks.' }, { text: 'Fine.' }], scope: 'new', messageId: 'm' });
+    assert.deepEqual([lower.spans, lower.sentences[0].text], [[[0, 31], [32, 37]], 'Two new since Monday: she asks.'], 'the short-intro style capitalizes the first letter: still aligned');
   });
 
   const longBody = 'Hi Greg,\n\nWe need two demo-day volunteers by the 14th — can you help? The run-through is in SC 304 at 4 pm on Thursday, and we will walk through the stations, the timing of each group, and what the judges look for. Bring the rubric if you still have it, and tell me if you cannot make it so I can plan around it. Thanks so much for helping every year.\n\nMaya';
@@ -185,5 +187,52 @@ export async function run(h) {
     const seen = again.of('speak').find((e) => e.kind === 'intro');
     assert.equal(seen.text, 'From Maya Chen — Two demo-day volunteers by the 14th.');
     assert.deepEqual([seen.summary.scope, again.of('item')[0].header.readState.seen], ['seen', true]);
+  });
+
+  // ── 4: "where does it say that?" ──
+  const read = await jiti.import(path.join(root, 'src/lib/agent/tools/read.ts'));
+  const reflex = await jiti.import(path.join(root, 'src/lib/agent/reflex.ts'));
+
+  test('S10 · pickPassage: the model\'s quote (found in a message, else nothing), the sentence asked for or named, the one the client heard, else the last spoken; a sentence without a pointer points at nothing', () => {
+    const thread = { messages: [{ id: 'm1', body: 'Old note: the room is SC 210.' }, { id: 'm2', body: 'We need two demo-day volunteers by the 14th — can you help? The run-through is in SC 304.' }] };
+    const sentences = [{ text: 'She needs two volunteers by the 14th.', quote: 'We need two demo-day volunteers by the 14th', messageId: 'm2' }, { text: 'The run-through is in SC 304.', quote: 'The run-through is in SC 304', messageId: 'm2' }, { text: 'She thanks you.' }];
+    const pick = (ask) => read.pickPassage(thread, sentences, ask);
+    assert.equal(pick({}), null, 'the last sentence spoken has no pointer: say so, never a nearby passage');
+    assert.deepEqual(pick({ heard: 1 }), { quote: 'The run-through is in SC 304', messageId: 'm2', sentence: 1 });
+    assert.deepEqual(pick({ sentence: 0, heard: 1 }), { quote: 'We need two demo-day volunteers by the 14th', messageId: 'm2', sentence: 0 });
+    assert.equal(pick({ about: 'the 14th' }).sentence, 0);
+    assert.equal(pick({ about: 'the run-through room' }).sentence, 1);
+    assert.deepEqual(pick({ quote: 'the room is sc 210' }), { quote: 'the room is SC 210', messageId: 'm1' }, 'the model\'s own quote, as the email has it');
+    assert.equal(pick({ quote: 'demo-day volunteers by the 14th' }).sentence, 0, 'a quote inside a pointer is that sentence');
+    assert.equal(pick({ quote: 'the room moved to SC 500' }), null, 'a quote found nowhere points at nothing');
+    assert.equal(read.pickPassage(thread, [{ text: 'x y', quote: 'not in the email at all', messageId: 'm2' }], {}), null, 'a stale pointer is dropped');
+    assert.equal(read.pickPassage(thread, null, {}), null);
+    assert.equal(read.passageLine('screen', 'x y'), null, 'Brief: the marked passage is the answer');
+    assert.equal(read.passageLine('eyes-free', 'The run-through is in SC 304'), 'It says: “The run-through is in SC 304”');
+  });
+
+  test('S10 · reflex: "where does it say that?" / "show me where" → show_passage when a summary of the email on screen was heard; without one, or "where is that?" (a place), the model', () => {
+    const state = { hasThread: true, hasDraft: false, sendPending: false, batchPending: false, hasSummary: true };
+    for (const x of ['Where does it say that?', 'where did she say that', 'Show me where.', 'Where\'s that from?', 'Where is that in the email?', 'show me the passage']) assert.deepEqual(reflex.matchReflex(x, state), { kind: 'tool', tool: 'show_passage', args: {} }, x);
+    assert.equal(reflex.matchReflex('Where does it say that?', { ...state, hasSummary: false }), null);
+    assert.equal(reflex.matchReflex('Where is that?', state), null);
+    assert.equal(reflex.matchReflex('Where does it say the room changed?', state), null, 'a named claim: the model (it quotes the email)');
+  });
+
+  await testAsync('S10 · "where does it say that?" after the summary: the passage of the last sentence heard (Full reads it out, Brief is silent), the client\'s sentence when it says one; the model path (get_email show=source) by sentence words', async () => {
+    const sid = 'voice:s10-sum';
+    const last = store.get(`users/u1/agentSessions/${sid}`).lastSummary;
+    assert.deepEqual([last.threadId, last.sentences.length], ['v10m', 2], 'the spoken summary is remembered');
+    const full = await turn({ sessionId: sid, toolset: 'v2', userText: 'Where does it say that?', voice: { attention: 'eyes-free', ui: 'v2' } });
+    assert.deepEqual(full.of('passage'), [{ type: 'passage', threadId: 'v10m', messageId: 'v10m-m1', quote: 'The run-through is in SC 304 at 4 pm on Thursday', sentence: 1 }]);
+    assert.deepEqual(full.of('speak').map((e) => e.text), ['It says: “The run-through is in SC 304 at 4 pm on Thursday”']);
+    assert.equal(full.of('turn_metrics')[0].metrics.path, 'reflex');
+    const tapped = await turn({ sessionId: sid, toolset: 'v2', userText: 'Show me where.', voice: { attention: 'screen', ui: 'v2', summarySentence: { threadId: 'v10m', sentence: 0 } } });
+    assert.deepEqual([tapped.of('passage')[0].sentence, tapped.of('passage')[0].quote, tapped.of('speak').length], [0, 'We need two demo-day volunteers by the 14th', 0]);
+    assert.deepEqual(tapped.of('tool_finished').map((e) => e.note), ['Showed where it says that']);
+    const asked = await turn({ sessionId: sid, toolset: 'v2', userText: 'Wait, where does it say they need volunteers by the 14th?', voice: { attention: 'screen', ui: 'v2' } }, [{ toolCalls: [{ id: 'toolu_v10p', name: 'get_email', args: { show: 'source', about: 'volunteers by the 14th' } }] }]);
+    assert.deepEqual([asked.of('passage')[0].sentence, asked.calls.length], [0, 1], 'one model call: the tool ends the turn');
+    const none = await turn({ sessionId: sid, toolset: 'v2', userText: 'Where does it say the room moved?', voice: { attention: 'screen', ui: 'v2' } }, [{ toolCalls: [{ id: 'toolu_v10q', name: 'get_email', args: { show: 'source', quote: 'the room moved to SC 500' } }] }]);
+    assert.deepEqual([none.of('passage').length, none.of('speak').map((e) => e.text)], [0, ['I can’t point to one passage for that.']]);
   });
 }

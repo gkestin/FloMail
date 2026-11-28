@@ -7,7 +7,7 @@ import { INTELLIGENCE_TOOLS } from '@/lib/intelligence/tools';
 import { archiveEmailTool, moveToInboxTool, starEmailTool, undoLastActionTool, unstarEmailTool } from './actions';
 import { discardDraftTool, getDraftContentTool, prepareDraftTool, updateDraftTool } from './draft';
 import { goToInboxTool, goToNextEmailTool, goToPreviousEmailTool, openThreadTool } from './navigate';
-import { getEmailContentTool, getSessionLedgerTool, showSummaryTool } from './read';
+import { getEmailContentTool, getSessionLedgerTool, showPassageTool, showSummaryTool } from './read';
 import { readDraftAloudTool, readEmailAloudTool } from './read-aloud';
 import { setVoicePreferenceTool } from './preference';
 import { recallSessionTool } from './recall';
@@ -67,7 +67,7 @@ function dedupeByName(...lists: AgentTool[][]): AgentTool[] {
 }
 
 /** Code-only tools of the tools layer (reflexes, card actions, offers, v2 routes); never offered as themselves. */
-const INTERNAL_TOOLS: AgentTool[] = [invalidRefTool, invalidActionTool, archiveRowsTool, searchMailRunTool, catchUpTool, openRefTool, goBackTool, resultsMoreTool, closeResultsTool, unsubscribeEmailTool, archiveThreadsTool, labelEmailTool, unlabelEmailTool, markReadTool, markUnreadTool, followUpEmailTool, setVipTool, listVipsTool, webRunTool, openPageTool, readPageTool];
+const INTERNAL_TOOLS: AgentTool[] = [invalidRefTool, invalidActionTool, archiveRowsTool, searchMailRunTool, catchUpTool, openRefTool, goBackTool, resultsMoreTool, closeResultsTool, unsubscribeEmailTool, archiveThreadsTool, labelEmailTool, unlabelEmailTool, markReadTool, markUnreadTool, followUpEmailTool, setVipTool, listVipsTool, webRunTool, openPageTool, readPageTool, showPassageTool];
 
 /** The v1 set, exactly as before the consolidation (the bake-off baseline). */
 export const ALL_TOOLS: AgentTool[] = dedupeByName(BRAIN_TOOLS, INTELLIGENCE_TOOLS);

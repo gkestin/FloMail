@@ -711,7 +711,7 @@ const contractFixtures = readFixtures(fixtureDir);
  * until their milestone lands, then filled with the server's exact events (FX_UPDATE=1).
  */
 const toolsFixtures = readFixtures(path.join(fixtureDir, 'tools'));
-const UI_EVENT_TYPES = new Set(['status', 'tool_started', 'tool_status', 'tool_finished', 'assistant_text', 'draft', 'draft_cleared', 'send_pending', 'send_committed', 'send_cancelled', 'action', 'undone', 'navigate', 'focus', 'summary', 'brief', 'batch_preview', 'batch_done', 'batch_cancelled', 'waiting_on', 'ledger', 'notice', 'error', 'speak', 'item', 'preference_saved', 'attention', 'reading', 'results', 'results_closed', 'web_results', 'page', 'offer', 'pending_action', 'pending_committed', 'pending_cancelled', 'turn_metrics', 'turn_done']);
+const UI_EVENT_TYPES = new Set(['status', 'tool_started', 'tool_status', 'tool_finished', 'assistant_text', 'draft', 'draft_cleared', 'send_pending', 'send_committed', 'send_cancelled', 'action', 'undone', 'navigate', 'focus', 'summary', 'brief', 'batch_preview', 'batch_done', 'batch_cancelled', 'waiting_on', 'ledger', 'notice', 'error', 'speak', 'item', 'preference_saved', 'attention', 'reading', 'passage', 'results', 'results_closed', 'web_results', 'page', 'offer', 'pending_action', 'pending_committed', 'pending_cancelled', 'turn_metrics', 'turn_done']);
 /** The v2 tool set (docs/VOICE-TOOLS.md §13.21 minus answer_from_mail, §14.7) plus code-only tools a reflex or an offer runs. */
 const V2_TOOL_NAMES = ['mail_act', 'unsubscribe', 'undo', 'navigate', 'read_aloud', 'get_email', 'draft', 'send_email', 'search_mail', 'inbox_overview', 'batch', 'contact', 'session_log', 'web', 'set_voice_preference'];
 const CODE_ONLY_TOOLS = ['archive_threads', 'archive_rows'];

@@ -320,7 +320,7 @@ function buildContext(params: ContextParams, session: AgentSession, accessToken:
 }
 
 /** Fields another request may have changed meanwhile: the document wins unless this request set them. */
-const DOC_WINS_UNLESS_DIRTY = ['draft', 'focus', 'segment', 'receipts', 'lastOffer', 'readCursor', 'pendingBatch', 'results', 'lastList', 'previousVoiceSessionAt', 'voiceStartedAt', 'web', 'page'] as const;
+const DOC_WINS_UNLESS_DIRTY = ['draft', 'focus', 'segment', 'receipts', 'lastOffer', 'readCursor', 'pendingBatch', 'results', 'lastList', 'previousVoiceSessionAt', 'voiceStartedAt', 'web', 'page', 'lastSummary'] as const;
 
 /**
  * What to store, given this request's session (`mine`) and the document as it
@@ -757,6 +757,8 @@ function say(state: TurnState, text: string, kind: SpeakKind = 'canned', ref?: S
   if (state.ctx.mode === 'voice') {
     const spoken = summary ? spokenSummary(line, summary) : null;
     state.ctx.emit({ type: 'speak', text: line, kind, ...(ref ? { ref } : {}), ...(earcon ? { earcon } : {}), ...(spoken ? { summary: spoken } : {}) });
+    // "Where does it say that?" on a later turn points at what was heard (tools/read.ts show_passage).
+    if (spoken && ref?.threadId) state.ctx.patchSession({ lastSummary: { threadId: ref.threadId, messageId: spoken.messageId, sentences: spoken.sentences, at: Date.now() } });
   } else if (kind !== 'ack') {
     state.ctx.emit({ type: 'assistant_text', text: line, final: true });
   } else {
@@ -772,14 +774,19 @@ function say(state: TurnState, text: string, kind: SpeakKind = 'canned', ref?: S
  */
 export function spokenSummary(text: string, summary: EmailSummary): SpokenSummary | null {
   const spans: Array<[number, number]> = [];
+  const sentences: EmailSummary['sentences'] = [];
   let from = 0;
   for (const s of summary.sentences) {
-    const at = text.indexOf(s.text, from);
+    let said = s.text;
+    let at = text.indexOf(said, from);
+    // The short-intro style capitalizes the line's first letter (speech-policy introLine).
+    if (at < 0 && !spans.length) at = text.indexOf((said = `${s.text.charAt(0).toUpperCase()}${s.text.slice(1)}`), from);
     if (at < 0) return null;
-    spans.push([at, at + s.text.length]);
-    from = at + s.text.length;
+    spans.push([at, at + said.length]);
+    sentences.push(said === s.text ? s : { ...s, text: said });
+    from = at + said.length;
   }
-  return spans.length ? { ...summary, spans } : null;
+  return spans.length ? { ...summary, sentences, spans } : null;
 }
 
 /** The row of the walked results set that `ref.threadId` is, when there is one. */
@@ -1341,7 +1348,18 @@ function reflexFor(state: TurnState, text: string): ReflexAction | null {
     list: listState(session),
     onPage: session.focus.subject === 'page',
     webJustShown: session.focus.subject !== 'page' && lastListOf(session, Date.now())?.kind === 'web' && Date.now() - (session.lastList?.at ?? 0) < 2 * 60_000,
+    hasSummary: hasSummaryOnScreen(state),
   });
+}
+
+/** A summary of the email on screen was spoken (session.lastSummary) or the client reports one of its sentences. */
+function hasSummaryOnScreen(state: TurnState): boolean {
+  const { session } = state.ctx;
+  const threadId = state.ctx.pronounThreadId || session.focus.threadId;
+  if (!threadId) return false;
+  if (state.params.voice?.summarySentence?.threadId === threadId) return true;
+  const last = session.lastSummary;
+  return !!last && last.threadId === threadId && last.sentences.some((s) => !!s.quote);
 }
 
 /** The most recent list for ordinals: its kind and size (mail results or web sources). */
@@ -1680,6 +1698,7 @@ async function executeTurn(params: RunTurnParams, turnId: string | undefined, ru
         // Brief (looking) or Full (listening only), as the client measured it; absent = Full (VOICE-UX §10).
         ctx.attention = params.voice?.attention;
         ctx.reading = params.voice?.reading;
+        ctx.summarySentence = params.voice?.summarySentence;
         ctx.voiceStyle = await style;
         // "It" / "this" = the email whose card the user saw when they started speaking (VOICE-UX §16.6b).
         const shown = params.voice?.displayedThreadId;

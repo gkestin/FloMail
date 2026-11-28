@@ -200,16 +200,22 @@ export const readAloudTool: AgentTool = {
 
 export const getEmailTool: AgentTool = {
   name: 'get_email',
-  description: 'The text of the email on screen, for your own answer (quotes and signatures removed). message: "last" (default), "all", 1-based index or id. show "summary" with your 2–4 sentence summary puts it on the card.',
+  description:
+    'The text of the email on screen, for your own answer (quotes and signatures removed). message: "last" (default), "all", 1-based index or id. show "summary" with your 2–4 sentence summary puts it on the card. show "source" ("where does it say that?") shows the email marked at the passage (ends your turn; the app speaks): sentence = which sentence of the AI summary last spoken (1-based), or about = its words, or quote = exact words of the email.',
   input_schema: schema({
     message: { type: 'string' },
-    show: { type: 'string', enum: ['summary'] },
+    show: { type: 'string', enum: ['summary', 'source'] },
     summary: { type: 'string' },
+    sentence: { type: 'integer' },
+    about: { type: 'string' },
+    quote: { type: 'string' },
   }),
-  statusLabel: 'Reading the thread…',
+  statusLabel: (args) => (args.show === 'source' ? 'Finding it…' : 'Reading the thread…'),
+  startLabel: 'Reading the thread…',
   readOnly: true,
   route(args) {
     if (str(args, 'show') === 'summary') return { name: 'show_summary', args: { summary: str(args, 'summary') || '', ...pick(args, ['source_message_ids']) } };
+    if (str(args, 'show') === 'source') return { name: 'show_passage', args: pick(args, ['sentence', 'about', 'quote']) };
     return { name: 'get_email_content', args: str(args, 'message') ? { message_number: str(args, 'message') } : {} };
   },
   execute: routedOnly,
@@ -477,6 +483,7 @@ export const V1_TO_V2: Readonly<Record<string, Alias>> = {
   read_page: (a) => ({ name: 'read_aloud', args: { what: a.resume === true ? 'resume' : 'page' } }),
   get_email_content: (a) => ({ name: 'get_email', args: str(a, 'message_number') ? { message: str(a, 'message_number') } : {} }),
   show_summary: (a) => ({ name: 'get_email', args: { show: 'summary', summary: str(a, 'summary') || '' } }),
+  show_passage: (a) => ({ name: 'get_email', args: { show: 'source', ...pick(a, ['sentence', 'about', 'quote']) } }),
   prepare_draft: (a) => ({ name: 'draft', args: { action: str(a, 'type') === 'new' ? 'new' : str(a, 'type') === 'forward' ? 'forward' : 'reply', ...pick(a, ['to', 'cc', 'bcc', 'subject', 'body']) } }),
   update_draft: (a) => ({ name: 'draft', args: { action: 'revise', ...pick(a, ['to', 'cc', 'bcc', 'subject', 'body']) } }),
   discard_draft: () => ({ name: 'draft', args: { action: 'discard' } }),
