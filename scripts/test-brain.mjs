@@ -1648,6 +1648,37 @@ await testAsync('S5 · the whole thread reads oldest → newest; images only say
   assert.match(texts(nothing.calls[0].messages[nothing.calls[0].messages.length - 1]).find((x) => x.startsWith('<state>')), /No read-aloud of this email is in progress\./, 'edge case 13: the model is told nothing is being read');
 });
 
+// ---------------------------------------------------------------------------
+// S6 · native, pitch-preserving vendor speed in the TTS grants (docs/VOICE-V3.md §9.8, VOICE-UX §8.5)
+// ---------------------------------------------------------------------------
+await testAsync('S6 · Aura grants carry speed (0.7–1.5), ElevenLabs grants voice_settings speed (0.7–1.2); always present, clamped with a note', async () => {
+  assert.deepEqual(grants.nativeSpeed('deepgram-aura', 1.4), { speed: 1.4, clamped: false });
+  assert.deepEqual(grants.nativeSpeed('elevenlabs', 1.4), { speed: 1.2, clamped: true });
+  assert.deepEqual(grants.nativeSpeed('elevenlabs', undefined), { speed: 1, clamped: false });
+  assert.deepEqual(grants.nativeSpeed('deepgram-aura', 0.5), { speed: 0.7, clamped: true });
+  assert.equal(grants.parseTokenRequest({ prefer: { ttsSpeed: 3 } }, 'voice:1').prefer.ttsSpeed, 1.5, 'the setting itself is bounded');
+  const saved = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u === 'https://api.deepgram.com/v1/auth/grant') return json({ access_token: 'jwt', expires_in: 120 });
+    if (u === 'https://api.elevenlabs.io/v1/single-use-token/tts_websocket') return json({ token: 'sutkn_x' });
+    return new Response('no', { status: 500 });
+  };
+  try {
+    const env = { deepgramKey: 'dg', elevenLabsKey: 'el' };
+    const mint = (tts, ttsSpeed) => grants.mintGrants({ request: { sessionId: 'voice:1', want: ['tts'], prefer: { tts, ttsSpeed } }, env, keyterms: async () => [] });
+    const aura = await mint('deepgram-aura', 1.2);
+    assert.deepEqual([aura.tts.provider, aura.tts.speed, aura.notes], ['deepgram-aura', 1.2, undefined]);
+    assert.equal((await mint('deepgram-aura', undefined)).tts.speed, 1, 'always present: the client never makes speed up with playbackRate');
+    const eleven = await mint('elevenlabs', 1.4);
+    assert.deepEqual([eleven.tts.provider, eleven.tts.speed], ['elevenlabs', 1.2]);
+    assert.deepEqual(eleven.notes, ['ElevenLabs speaks at 1.2× at most here (asked for 1.4×).']);
+    assert.equal((await mint('elevenlabs', 0.8)).tts.speed, 0.8);
+  } finally {
+    globalThis.fetch = saved;
+  }
+});
+
 await testAsync('review 1+3+12+A · undo windows start when the action happens; "undo" after commitAt still cancels; the draft comes back', async () => {
   addThread('s1', 'Sarah Chen <sarah@corp.com>', 'Plans', 'Does Thursday work?');
   const sid = 'voice:send';
