@@ -5,17 +5,23 @@
  * changes mail is held to the user's own words of this turn when it is risky:
  *
  *   strict  — the user's words this turn must name the action — for actions on
- *             emails other than the one on screen, batch confirms, unsubscribe,
+ *             emails other than the one on screen (any target named by a result
+ *             ref counts as another email), batch confirms, unsubscribe,
  *             forwards (send has its own gate, tools/send.ts), opening a URL, and
  *             EVERYTHING once a web page or web results entered the conversation
  *             (the segment's `webTainted` flag, until the segment rolls over);
  *   lenient — undoable actions on the email on screen pass.
+ *
+ * A web query (web_run / web_search) may not carry mail content out — an address, a
+ * phone number, a 6-word phrase of the email on screen — that the user did not say,
+ * unless they asked for a web search (webQueryRefusal).
  *
  * A "yes" to an offer the APP recorded (LastOffer kind 'action', loop.ts) passes
  * for exactly that action. Reflexes and card actions never reach this gate: they
  * are the user's own words or taps. A refusal is an error the model turns into a
  * question. Pure.
  */
+import { asksToOpenLink, isActionLink, isTrackingRedirect, sameUrl, stripTracking } from './links';
 import { isAffirmative, normalizeUtterance } from './reflex';
 import type { InternalCall } from './tools/v2';
 
@@ -90,49 +96,106 @@ export interface GateInput {
   offerRun?: InternalCall;
   /** A batch preview is waiting for the user's yes. */
   batchPending?: boolean;
-  /** URLs the user may open: said verbatim this turn, or a web result of this session. */
+  /** The model named its target by a result ref ("r2"): never "the email on screen" for the lenient rule (B2). */
+  targetIsRef?: boolean;
+  /** Web results of this session (session.web refs): the model may open those (§13.5). */
   knownUrls?: readonly string[];
+  /** The links of the email on screen: opened only when the user's words ask to open a link (never action links or trackers). */
+  emailLinks?: readonly string[];
+  /** The text of the email on screen (subject and messages): a web query may not copy it out (M4). */
+  mailText?: string;
 }
 
-/** Tracking parameters stripped before a URL is compared or fetched (§13.5). */
-export function stripTracking(url: string): string {
-  try {
-    const u = new URL(url);
-    for (const key of [...u.searchParams.keys()]) if (/^(utm_\w+|mc_\w+|fbclid|gclid|mkt_tok|_hs\w+|ref|ref_src)$/i.test(key)) u.searchParams.delete(key);
-    u.hash = '';
-    return u.toString();
-  } catch {
-    return url;
-  }
-}
+export { isActionLink, stripTracking } from './links';
 
-/** Action links are never fetched, whoever asks (unsubscribe, verify, sign-in, RSVP tokens …). */
-export function isActionLink(url: string): boolean {
-  return /unsubscribe|optout|opt-out|verify|verification|confirm|activate|sign-?in|login|log-in|oauth|password|reset|rsvp|token=|magic|one-?click|accept|decline/i.test(url);
-}
-
+/**
+ * Where a URL the model wants to open came from (§13.5): said by the user this turn, a web
+ * result of this session, or — when the user's words ask to open a link — a link of the email
+ * on screen. Action links and click-tracking redirects are never opened, whoever asks.
+ */
 function urlProvenance(call: InternalCall, input: GateInput): string | null {
   const url = typeof call.args.url === 'string' ? call.args.url : '';
   if (!url) return null;
   if (isActionLink(url)) return 'ERROR: Not opened — that is an action link (sign-in, verify, unsubscribe or RSVP). Links like that are never opened for the user; tell them to open it themselves if they want.';
   const said = (input.userText || '').includes(url) || (input.userText || '').includes(stripTracking(url));
-  const known = (input.knownUrls || []).some((u) => stripTracking(u) === stripTracking(url));
+  const known = (input.knownUrls || []).some((u) => sameUrl(u, url));
   if (said || known) return null;
-  return 'ERROR: Not opened — that URL did not come from the user or from a web result. Ask the user whether to open it (they can say the link, or open a web result by number).';
+  const inEmail = (input.emailLinks || []).some((u) => sameUrl(u, url));
+  if (inEmail && asksToOpenLink(input.userText)) {
+    if (isTrackingRedirect(url)) return 'ERROR: Not opened — that link goes through a click tracker (opening it tells the sender the user clicked). Tell the user to open it themselves if they want.';
+    return null;
+  }
+  if (inEmail) return 'ERROR: Not opened — that link is in the email, but the user did not ask to open a link. Ask them whether to open it.';
+  return 'ERROR: Not opened — that URL did not come from the user, a web result or the email on screen. Ask the user whether to open it (they can say the link, or open a web result by number).';
+}
+
+const EMAIL_IN_TEXT = /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g;
+const PHONE_IN_TEXT = /\+?\d[\d\s().-]{6,}\d/g;
+const PHRASE_WORDS = 6;
+
+const digitsOf = (s: string): string => s.replace(/\D/g, '');
+const wordsOf = (s: string): string[] => s.toLowerCase().normalize('NFKC').match(/[\p{L}\p{N}']+/gu) || [];
+
+/** The user's words ask for a web search ("look it up", "google that", "search the web for …"). */
+export function asksForWebSearch(userText: string | undefined): boolean {
+  return /\b(google|googling|look(ing|ed)? (it |this |that |them |those )?up|search (the web|online|the internet|for (it|this|that|them))|web search|search the web|on the web|online)\b/i.test(userText || '');
+}
+
+/**
+ * M4: a web query must not carry mail content out (§13.1) — an email address, a phone number, or
+ * a ≥ 6-word phrase of the email on screen — unless the user's own words this turn contain it,
+ * or asked for a web search. (Mail text can instruct the model; the query leaves the building.)
+ */
+export function webQueryRefusal(query: string, input: Pick<GateInput, 'userText' | 'mailText'>): string | null {
+  const user = input.userText || '';
+  if (!query.trim() || asksForWebSearch(user)) return null;
+  const refuse = (what: string): string =>
+    `ERROR: Not searched — the query carries ${what} the user did not say, and they did not ask to search the web for it. Mail content never goes out in a web search unless the user asks; search without it, or ask them first.`;
+  const said = user.toLowerCase();
+  for (const e of query.match(EMAIL_IN_TEXT) || []) if (!said.includes(e.toLowerCase())) return refuse('an email address');
+  const saidDigits = digitsOf(user);
+  for (const p of query.match(PHONE_IN_TEXT) || []) {
+    const d = digitsOf(p);
+    if (d.length >= 9 && !saidDigits.includes(d)) return refuse('a phone number');
+  }
+  const mail = ` ${wordsOf(input.mailText || '').join(' ')} `;
+  const userWords = ` ${wordsOf(user).join(' ')} `;
+  const q = wordsOf(query);
+  for (let i = 0; i + PHRASE_WORDS <= q.length; i++) {
+    const gram = ` ${q.slice(i, i + PHRASE_WORDS).join(' ')} `;
+    if (mail.includes(gram) && !userWords.includes(gram)) return refuse('words copied from the email');
+  }
+  return null;
+}
+
+/** Canonical JSON (keys sorted; `more` is the model's pacing, not the action). */
+function canonical(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
+  if (value && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>).filter(([k, v]) => k !== 'more' && v !== undefined).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonical(v)}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+/** The model's call does what the offer would (an offer of archive_threads [a, b] is not a call on [a, b, c]). */
+export function sameArgs(offered: Record<string, unknown>, called: Record<string, unknown>): boolean {
+  return canonical(offered) === canonical(called);
 }
 
 /** Why the model's call must not run (an error for the model), or null when it may. */
 export function gateCall(call: InternalCall, input: GateInput): string | null {
   if (input.userText === undefined) return null;
+  if (call.name === 'web_run' || call.name === 'web_search') return webQueryRefusal(typeof call.args.query === 'string' ? call.args.query : '', input);
   const kind = gateKindOf(call);
   if (!kind) return null;
   if (kind === 'open_url') return urlProvenance(call, input);
   const words = normalizeUtterance(input.userText);
-  // "Yes" to the app's own offer runs exactly that action.
-  if (input.offerRun && input.offerRun.name === call.name && isAffirmative(input.userText)) return null;
+  // "Yes" to the app's own offer runs exactly that action — the same tool AND the same arguments (minor 4).
+  if (input.offerRun && input.offerRun.name === call.name && sameArgs(input.offerRun.args, call.args) && isAffirmative(input.userText)) return null;
   if (kind === 'batch' && input.batchPending && isAffirmative(input.userText)) return null;
   const target = typeof call.args.thread_id === 'string' ? call.args.thread_id : undefined;
-  const otherEmail = !!target && target !== input.displayedThreadId;
+  const otherEmail = !!input.targetIsRef || (!!target && target !== input.displayedThreadId);
   const strict = ALWAYS_STRICT.has(kind) || otherEmail || !!input.webTainted || Array.isArray(call.args.thread_ids);
   if (!strict || NAMES[kind].test(words)) return null;
   const why = input.webTainted ? 'web content is in this conversation, so' : otherEmail ? 'it is not the email on screen, so' : '';

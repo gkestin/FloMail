@@ -8,6 +8,11 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+// The legacy checks and contract fixtures are written for the v1 tool set; production voice
+// defaults to v2 (TOOLSET_VOICE, M5) — tests that mean v2 say so with `toolset: 'v2'`.
+process.env.TOOLSET_VOICE = 'v1';
+delete process.env.TOOLSET_TEXT;
+delete process.env.TOOLSET;
 // Firestore and the Google token mint are replaced by in-memory stand-ins so the REAL loop,
 // session persistence and tools can run here; Gmail is a fetch mock (see the voice v3 section).
 const stubs = path.join(root, 'scripts', 'stubs');
@@ -741,10 +746,10 @@ test('contract fixtures: the ten scenarios, well-formed, every turn ends turn_me
 });
 
 test('tools contract fixtures (C0): one per new flow, well-formed partial contracts on the v2 tool set', () => {
-  assert.deepEqual(toolsFixtures.map((f) => f.name), ['tools-back-stack', 'tools-cancelled-read-only', 'tools-catch-up-archive-fyi', 'tools-catch-up', 'tools-follow-up', 'tools-label', 'tools-offer-accept', 'tools-ordinal-open', 'tools-search-card', 'tools-search-queue', 'tools-send-remind-undo', 'tools-unsubscribe-archive-undo', 'tools-unsubscribe-cancel', 'tools-unsubscribe-commit', 'tools-web-page']);
+  assert.deepEqual(toolsFixtures.map((f) => f.name), ['tools-back-stack', 'tools-cancelled-read-only', 'tools-catch-up-archive-fyi', 'tools-catch-up', 'tools-commit-busy-gone', 'tools-follow-up', 'tools-label', 'tools-offer-accept', 'tools-ordinal-open', 'tools-search-card', 'tools-search-queue', 'tools-send-and-unsubscribe-pending', 'tools-send-remind-undo', 'tools-unresolvable-ref', 'tools-unsubscribe-archive-undo', 'tools-unsubscribe-cancel', 'tools-unsubscribe-commit', 'tools-web-page']);
   const seen = new Set();
   for (const f of toolsFixtures) {
-    assert.match(f.milestone, /^S[1-8]$/, f.name); // S8: the integration follow-ups (C0.1)
+    assert.match(f.milestone, /^S[1-9]$/, f.name); // S8: the integration follow-ups (C0.1); S9: the review fix round (C0.2)
     assert.ok(f.match === 'partial' || f.match === 'exact', 'partial until its milestone fills it with the exact events (FX_UPDATE=1)');
     assert.equal(f.setup.toolset, 'v2');
     assert.ok(f.volatile.includes('callId') && f.volatile.includes('metrics'));
@@ -756,7 +761,8 @@ test('tools contract fixtures (C0): one per new flow, well-formed partial contra
       types.forEach((x) => seen.add(x));
       assert.ok(types.every((x) => UI_EVENT_TYPES.has(x)), `${where}: ${types}`);
       if (t.commit) {
-        assert.ok(t.advanceMs >= 10_000 && t.commit.kind === 'unsubscribe');
+        // C0.2: the commit names its pending item ('$last' = the newest pending_action id so far); a retry may come sooner than commitAt.
+        assert.ok(t.advanceMs >= 0 && t.commit.kind === 'unsubscribe' && typeof t.commit.id === 'string', `${where}: a commit names its item`);
         continue;
       }
       assert.equal(t.request.mode, 'voice');

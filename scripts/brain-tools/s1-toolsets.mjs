@@ -10,15 +10,15 @@ export async function run({ test, testAsync, assert, jiti, root, turn, doc, addT
   const V1_NAMES = tools.toolsForMode('voice', 'v1').map((x) => x.name);
 
   test('S1 · two tool sets: v1 unchanged (37); v2 = 15 consolidated tools, strict exactly on the mutating ones, ≤ 3.5k tokens', () => {
-    assert.equal(v2.toolsetFromEnv(undefined), 'v1', 'default v1 until the bake-off passes');
-    assert.equal(v2.toolsetFromEnv('v2'), 'v2');
+    assert.deepEqual([v2.toolsetFromEnv('voice', {}), v2.toolsetFromEnv('text', {})], ['v2', 'v1'], 'per mode (M5): voice v2, text v1');
+    assert.equal(v2.toolsetFromEnv('text', { TOOLSET: 'v2' }), 'v2');
     assert.equal(V1_NAMES.length, 37);
     assert.ok(tools.toAnthropicTools(tools.toolsForMode('voice', 'v1')).every((x) => !('strict' in x)));
     const specs = tools.toAnthropicTools(tools.toolsForMode('voice', 'v2'));
     assert.deepEqual(specs.map((x) => x.name), ['mail_act', 'unsubscribe', 'undo', 'navigate', 'read_aloud', 'get_email', 'draft', 'send_email', 'search_mail', 'inbox_overview', 'batch', 'contact', 'session_log', 'web', 'set_voice_preference']);
     assert.deepEqual(specs.filter((x) => x.strict).map((x) => x.name), ['mail_act', 'unsubscribe', 'undo', 'draft', 'send_email', 'batch', 'contact']);
     assert.deepEqual(tools.toolsForMode('text', 'v2').map((x) => x.name).filter((n) => !specs.some((s) => s.name === n)), []);
-    assert.ok(!tools.toolsForMode('text', 'v2').some((x) => x.name === 'read_aloud' || x.name === 'set_voice_preference'), 'voice-only tools stay voice-only');
+    assert.ok(!tools.toolsForMode('text', 'v2').some((x) => x.name === 'read_aloud' || x.name === 'set_voice_preference' || x.name === 'unsubscribe'), 'voice-only tools stay voice-only');
     const tokens = JSON.stringify(specs).length / 4;
     assert.ok(tokens <= 3500, `v2 definitions ≈ ${Math.round(tokens)} tokens (chars/4; count_tokens on the Mac)`);
     const noConstraints = (node) => !node || typeof node !== 'object' || (Object.keys(node).every((k) => !['minimum', 'maximum', 'minLength', 'maxLength', 'pattern'].includes(k)) && Object.values(node).every(noConstraints));
@@ -88,15 +88,32 @@ export async function run({ test, testAsync, assert, jiti, root, turn, doc, addT
     };
     const offeredV2 = new Set(tools.toolsForMode('voice', 'v2').map((x) => x.name));
     assert.equal(rewrite.rewriteSegmentTools(seg, 'v2', offeredV2), 3);
-    assert.deepEqual(seg.messages[1].content[0], { type: 'tool_use', id: 'a', name: 'mail_act', input: { action: 'archive', more: true } });
-    assert.match(seg.messages[1].content[1].text, /^\[Earlier tool call learn_my_style \{"sample_size":20\}\]$/);
+    // The note goes before the calls that remain (text, then tool_use: the shape a model writes).
+    assert.match(seg.messages[1].content[0].text, /^\[Earlier tool call learn_my_style \{"sample_size":20\}\]$/);
+    assert.deepEqual(seg.messages[1].content[1], { type: 'tool_use', id: 'a', name: 'mail_act', input: { action: 'archive', more: true } });
     assert.deepEqual(seg.messages[2].content, [{ type: 'tool_result', tool_use_id: 'a', content: 'Archived.' }, { type: 'text', text: '[Its result (learn_my_style): Learned.]' }]);
     assert.deepEqual(seg.messages[3].content[0].input, { action: 'snooze', until: 'tomorrow' });
     assert.equal(rewrite.rewriteSegmentTools(seg, 'v2', offeredV2), 0, 'idempotent');
     // rollback: v2 names → the v1 tools behind them
     assert.equal(rewrite.rewriteSegmentTools(seg, 'v1', new Set(V1_NAMES)), 2);
-    assert.deepEqual(seg.messages[1].content[0], { type: 'tool_use', id: 'a', name: 'archive_email', input: { more: true } });
+    assert.deepEqual(seg.messages[1].content[1], { type: 'tool_use', id: 'a', name: 'archive_email', input: { more: true } });
     assert.deepEqual(seg.messages[3].content[0].input, { snooze_until: 'tomorrow' });
+  });
+
+  test('S1 / minor 5: a call that became text never leaves text before a tool_result (the API would answer 400)', () => {
+    const seg = {
+      openedAt: 1,
+      messages: [
+        { role: 'user', content: [{ type: 'text', text: 'Learn my style and archive it.' }] },
+        { role: 'assistant', content: [{ type: 'text', text: 'On it.' }, { type: 'tool_use', id: 'b', name: 'learn_my_style', input: {} }, { type: 'tool_use', id: 'a', name: 'archive_email', input: {} }] },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'b', content: 'Learned.' }, { type: 'tool_result', tool_use_id: 'a', content: 'Archived.' }, { type: 'text', text: 'Thanks.' }] },
+      ],
+    };
+    rewrite.rewriteSegmentTools(seg, 'v2', new Set(tools.toolsForMode('voice', 'v2').map((x) => x.name)));
+    assert.deepEqual(seg.messages[1].content.map((b) => b.type), ['text', 'text', 'tool_use']);
+    assert.deepEqual(seg.messages[2].content.map((b) => b.type), ['tool_result', 'text', 'text'], 'the remaining tool_result opens the message');
+    assert.equal(seg.messages[2].content[0].tool_use_id, 'a');
+    assert.deepEqual(seg.messages[2].content.slice(1).map((b) => b.text), ['[Its result (learn_my_style): Learned.]', 'Thanks.']);
   });
 
   test('S1 · the v2 prompt names only v2 tools', () => {

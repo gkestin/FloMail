@@ -18,7 +18,8 @@ import { deleteFollowUp, dueWords, followUpDue, readFollowUp, writeFollowUp, typ
 import { mailOf, type MailLabel } from '../mail-backend';
 import { forgetPeople, loadPeople, resolvePerson } from '../people';
 import { editDistance } from '../people';
-import { getSession, replaceSessionFields } from '../session';
+import { getSession } from '../session';
+import { setPendingSendFollowUp } from '../send-commit';
 import { isBrief, numberWord } from '../speech-policy';
 import { plainLabel } from '../text';
 import { sendIsPending, type AgentContext, type AgentTool, type LastAction } from '../types';
@@ -62,14 +63,31 @@ function orList(names: string[]): string {
   return names.length <= 2 ? names.join(' or ') : `${names.slice(0, -1).join(', ')} or ${names[names.length - 1]}`;
 }
 
+/** The label list, once per session for a few minutes (minor 6: "file it", "and that one too" — one labels.list). */
+const LABELS_FRESH_MS = 5 * 60_000;
+const labelCache = new Map<string, { at: number; labels: MailLabel[] }>();
+
+async function sessionLabels(ctx: AgentContext): Promise<MailLabel[]> {
+  const key = `${ctx.uid}|${ctx.session.id}`;
+  const now = Date.now();
+  const hit = labelCache.get(key);
+  if (hit && now - hit.at < LABELS_FRESH_MS) return hit.labels;
+  const labels = await mailOf(ctx).labels(ctx.signal);
+  if (labelCache.size > 200) labelCache.delete(labelCache.keys().next().value as string);
+  labelCache.set(key, { at: now, labels });
+  return labels;
+}
+
 async function labelEmail(ctx: AgentContext, args: Record<string, unknown>, remove: boolean): Promise<import('../types').ToolResult> {
-  const thread = await requireTargetThread(ctx, args);
+  // The thread and the label list are independent: fetched together.
+  const [thread, listed] = await Promise.all([requireTargetThread(ctx, args), sessionLabels(ctx).then((l) => ({ l }), (e: unknown) => ({ e }))]);
   if (isToolResult(thread)) return thread;
   const said = stringArg(args, 'label')?.trim();
   if (!said) return fail('Which label?');
   let labels: MailLabel[];
   try {
-    labels = userLabels(await mailOf(ctx).labels(ctx.signal));
+    if ('e' in listed) throw listed.e;
+    labels = userLabels(listed.l);
   } catch (e) {
     return { ...fail(`Could not read your labels: ${errorText(e)}.`), retryable: true };
   }
@@ -143,25 +161,34 @@ async function followUpEmail(ctx: AgentContext, args: Record<string, unknown>): 
   const { day, time } = dueWords(dueAt, ctx.tz);
   const label = reminderLabel(dueAt, ctx.tz);
   // A send is pending: the reminder rides on it, the committer writes it once the email is out (§14.10).
+  // Read live (never this turn's copy) and written by transaction: only `pendingSend.followUp`, never over a committer's claim.
   const live = await getSession(ctx.uid, ctx.session.id).catch(() => null);
-  const pending = live?.pendingSend ?? ctx.session.pendingSend;
-  if (sendIsPending(pending) && !stringArg(args, 'thread_id')) {
-    const next = { ...pending, followUp: { dueAt, label, ...(ctx.tz ? { tz: ctx.tz } : {}) } };
-    try {
-      await replaceSessionFields(ctx.uid, ctx.session.id, { pendingSend: next });
-    } catch (e) {
-      return fail(`Could not add the reminder: ${errorText(e)}.`);
+  const pending = live?.pendingSend;
+  let target = args;
+  if (pending && !stringArg(args, 'thread_id')) {
+    let set: Awaited<ReturnType<typeof setPendingSendFollowUp>> = { outcome: 'committing' };
+    if (sendIsPending(pending))
+      try {
+        set = await setPendingSendFollowUp(ctx.uid, ctx.session.id, pending.draftId, { dueAt, label, ...(ctx.tz ? { tz: ctx.tz } : {}) });
+      } catch (e) {
+        return fail(`Could not add the reminder: ${errorText(e)}.`);
+      }
+    if (set.outcome === 'set' && set.pending) {
+      const next = set.pending;
+      ctx.session.pendingSend = next;
+      ctx.emit({ type: 'send_pending', pending: next });
+      const thread = next.threadId ? await ctx.getThread(next.threadId).catch(() => null) : null;
+      const who = thread ? spokenFirstName(thread) : next.to[0]?.split('@')[0] || 'they';
+      const line = isBrief(ctx.attention) ? `${day}, if no reply.` : `I'll check ${day} at ${time} if ${who} hasn't replied.`;
+      speakAck(ctx, next.threadId || ctx.session.focus.threadId || '', { text: line, earcon: 'snooze' });
+      ctx.log({ kind: 'follow_up', label: `${label} (on the send to ${next.to.join(', ')})`, threadId: next.threadId });
+      return { content: `Added to the pending send: ${label}. "Undo" removes the reminder first, then stops the send.`, endTurn: true, trace: `${label} (with the send)` };
     }
-    ctx.session.pendingSend = next;
-    ctx.emit({ type: 'send_pending', pending: next });
-    const thread = pending.threadId ? await ctx.getThread(pending.threadId).catch(() => null) : null;
-    const who = thread ? spokenFirstName(thread) : pending.to[0]?.split('@')[0] || 'they';
-    const line = isBrief(ctx.attention) ? `${day}, if no reply.` : `I'll check ${day} at ${time} if ${who} hasn't replied.`;
-    speakAck(ctx, pending.threadId || ctx.session.focus.threadId || '', { text: line, earcon: 'snooze' });
-    ctx.log({ kind: 'follow_up', label: `${label} (on the send to ${pending.to.join(', ')})`, threadId: pending.threadId });
-    return { content: `Added to the pending send: ${label}. "Undo" removes the reminder first, then stops the send.`, endTurn: true, trace: `${label} (with the send)` };
+    // The email is going out right now (claimed by a committer, or it just went / was stopped): the reminder goes on its thread directly.
+    if (!pending.threadId) return { content: 'ERROR: The email is being sent right now, so the reminder could not ride on it. Nothing was set.', spoken: "It's going out right now — ask me again in a moment and I'll set the reminder.", endTurn: true };
+    target = { ...args, thread_id: pending.threadId };
   }
-  const thread = await requireTargetThread(ctx, args);
+  const thread = await requireTargetThread(ctx, target);
   if (isToolResult(thread)) return thread;
   const mine = [...thread.messages].reverse().find((m) => m.from.email.toLowerCase() === ctx.userEmail.toLowerCase());
   const lastMsg = thread.messages[thread.messages.length - 1];
@@ -206,14 +233,24 @@ export async function reverseFiling(ctx: AgentContext, last: Pick<LastAction, 'k
   else await mailOf(ctx).modify(id, { add: [labelId] });
 }
 
-/** "Undo" while the pending send carries a reminder: the reminder goes first (§14.1). */
+/**
+ * "Undo" while the pending send carries a reminder: the reminder goes first (§14.1). A transaction
+ * removes only `pendingSend.followUp` — never over a committer's claim (then it is too late: the
+ * email is going out with its reminder).
+ */
 export async function removeSendReminder(ctx: AgentContext): Promise<import('../types').ToolResult> {
   const live = await getSession(ctx.uid, ctx.session.id).catch(() => null);
-  const pending = live?.pendingSend ?? ctx.session.pendingSend;
+  const pending = live?.pendingSend;
   if (!sendIsPending(pending) || !pending.followUp) return { content: 'No reminder to remove.' };
-  const { followUp: _f, ...rest } = pending;
-  void _f;
-  await replaceSessionFields(ctx.uid, ctx.session.id, { pendingSend: rest });
+  let removed: Awaited<ReturnType<typeof setPendingSendFollowUp>>;
+  try {
+    removed = await setPendingSendFollowUp(ctx.uid, ctx.session.id, pending.draftId, null);
+  } catch (e) {
+    return fail(`Could not remove the reminder: ${errorText(e)}.`);
+  }
+  if (removed.outcome === 'committing') return { content: 'ERROR: Too late — the email is being sent right now, with its reminder.', spoken: "Too late — it's going out now, reminder and all.", endTurn: true };
+  if (removed.outcome === 'gone' || !removed.pending) return { content: 'Nothing is waiting to send any more (it went out or was stopped).', spoken: 'Nothing is waiting to send any more.', endTurn: true };
+  const rest = removed.pending;
   ctx.session.pendingSend = rest;
   ctx.emit({ type: 'send_pending', pending: rest });
   speakAck(ctx, rest.threadId || ctx.session.focus.threadId || '', { text: 'Removed the reminder — say undo again to stop the send.', earcon: 'undo' });

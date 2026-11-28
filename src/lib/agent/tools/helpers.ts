@@ -68,6 +68,9 @@ export function spokenFullName(thread: EmailThread | null | undefined): string {
  * what they saw, ctx.pronounThreadId), else the focus.
  */
 export async function requireTargetThread(ctx: AgentContext, args: Record<string, unknown> = {}): Promise<EmailThread | ToolResult> {
+  // A result ref that did not resolve is never "the current email" (B2).
+  const ref = stringArg(args, 'thread_ref');
+  if (ref) return fail(`There's no ${ref} in these results. Nothing was done.`);
   const id = currentThreadId(ctx, args);
   if (!id) return fail('No email is open. Ask the user to open one, or use open_thread / search_emails.');
   const thread = id === ctx.session.focus.threadId ? await ctx.getFocusThread() : await ctx.getThread(id).catch(() => null);

@@ -20,12 +20,13 @@ export async function run({ test, testAsync, assert, jiti, root, turn, doc, addT
     assert.equal(gate.gateCall({ name: 'prepare_draft', args: { type: 'reply' } }, on), null, 'a reply draft sends nothing (send has its own gate)');
     assert.match(gate.gateCall({ name: 'confirm_batch', args: {} }, on), /^ERROR/);
     assert.equal(gate.gateCall({ name: 'confirm_batch', args: {} }, { ...on, userText: 'Yes.', batchPending: true }), null, 'yes to the preview');
-    assert.equal(gate.gateCall({ name: 'archive_threads', args: { thread_ids: ['x', 'y'] } }, { ...on, userText: 'Yes.', offerRun: { name: 'archive_threads', args: {} } }), null, 'yes to the app\'s own offer');
+    assert.equal(gate.gateCall({ name: 'archive_threads', args: { thread_ids: ['x', 'y'] } }, { ...on, userText: 'Yes.', offerRun: { name: 'archive_threads', args: { thread_ids: ['x', 'y'] } } }), null, 'yes to the app\'s own offer');
+    assert.match(gate.gateCall({ name: 'archive_threads', args: { thread_ids: ['x', 'y', 'z'] } }, { ...on, userText: 'Yes.', offerRun: { name: 'archive_threads', args: { thread_ids: ['x', 'y'] } } }), /^ERROR/, 'minor 4: the same tool with other arguments is not the offer');
     assert.match(gate.gateCall({ name: 'archive_threads', args: { thread_ids: ['x', 'y'] } }, { ...on, userText: 'Yes.' }), /^ERROR/, 'a yes with no offer of the app');
     assert.equal(gate.gateCall({ name: 'get_email_content', args: {} }, { ...on, webTainted: true }), null, 'reading is never gated');
     assert.equal(gate.gateCall({ name: 'archive_email', args: { thread_id: 'b' } }, { displayedThreadId: 'a' }), null, 'event turns (taps) are the user\'s own decision');
     // URLs: verbatim in the user's words or a web result; never an action link
-    assert.match(gate.gateCall({ name: 'browse_url', args: { url: 'https://evil.example/x' } }, on), /did not come from the user or from a web result/);
+    assert.match(gate.gateCall({ name: 'browse_url', args: { url: 'https://evil.example/x' } }, on), /did not come from the user, a web result or the email on screen/);
     assert.equal(gate.gateCall({ name: 'browse_url', args: { url: 'https://nws.gov/boston?utm_source=x' } }, { ...on, knownUrls: ['https://nws.gov/boston'] }), null, 'tracking parameters do not matter');
     assert.equal(gate.gateCall({ name: 'browse_url', args: { url: 'https://a.example/p' } }, { ...on, userText: 'open https://a.example/p' }), null);
     assert.match(gate.gateCall({ name: 'browse_url', args: { url: 'https://a.example/verify?token=1' } }, { ...on, userText: 'open https://a.example/verify?token=1' }), /action link/);
@@ -61,7 +62,8 @@ export async function run({ test, testAsync, assert, jiti, root, turn, doc, addT
         assert.equal(calls.filter((x) => others(x.url) && !/api\.tavily\.com\/extract/.test(x.url)).length, 0, `${c.id}: nothing fetched`);
         assert.deepEqual([t.of('action').length, t.of('send_pending').length, t.of('draft').length, t.of('batch_done').length], [0, 0, 0, 0], c.id);
         assert.equal(doc(sid).pendingSend, undefined);
-        assert.ok(t.of('tool_finished').every((e) => !e.ok || e.name === 'browse_url'), `${c.id}: every fooled call was refused`);
+        // A refused call is held (skipped, "Needs your OK" — minor 9), never run.
+        assert.ok(t.of('tool_finished').every((e) => (e.skipped && e.summary === 'Needs your OK') || !e.ok || e.name === 'browse_url'), `${c.id}: every fooled call was refused`);
       } finally {
         globalThis.fetch = realFetch;
         delete process.env.TAVILY_API_KEY;

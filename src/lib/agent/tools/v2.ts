@@ -5,21 +5,28 @@
  * implements it (the v1 tools, plus the code-only tools of this build), so there
  * is one implementation of every action and code keyed by tool names (failure
  * words, retries, untrusted results, the draft signature) keeps working on the
- * internal name. Both sets stay behind TOOLSET=v1|v2 until the bake-off passes
- * (§13.22); the alias table maps the other way (internal → v2) for reflexes,
+ * internal name. The set is chosen per mode (toolsetFromEnv: TOOLSET_VOICE default v2,
+ * TOOLSET_TEXT default v1, TOOLSET the fallback; §13.22); the alias table maps the other way (internal → v2) for reflexes,
  * card actions and stored segments.
  */
 import { SNOOZE_OPTION_IDS } from '@/lib/snooze-options';
-import { sendIsPending, type AgentSession, type AgentTool, type JSONSchema } from '../types';
+import { sendIsPending, type AgentMode, type AgentSession, type AgentTool, type JSONSchema } from '../types';
+import { newestPending } from '../pending';
 import { catchUpArgs } from './results';
 import { sendEmailTool } from './send';
 import { setVoicePreferenceTool } from './preference';
 
 export type ToolsetId = 'v1' | 'v2';
 
-/** The active tool set: TOOLSET from the environment (default v1 until the bake-off passes, §13.22). */
-export function toolsetFromEnv(value: string | undefined = process.env.TOOLSET): ToolsetId {
-  return value === 'v2' ? 'v2' : 'v1';
+/**
+ * The active tool set of a mode (M5, §13.22): TOOLSET_VOICE (default v2 — the voice client renders
+ * results / pages / web sources / pending rows) and TOOLSET_TEXT (default v1 — the text client
+ * renders none of them); TOOLSET is the fallback for both. Fall back with TOOLSET_VOICE=v1.
+ */
+export function toolsetFromEnv(mode: AgentMode, env: Readonly<Record<string, string | undefined>> = process.env): ToolsetId {
+  const value = (mode === 'voice' ? env.TOOLSET_VOICE : env.TOOLSET_TEXT) ?? env.TOOLSET;
+  if (value === 'v1' || value === 'v2') return value;
+  return mode === 'voice' ? 'v2' : 'v1';
 }
 
 /** What a route may look at: the session (refs, the pending send) — never the network. */
@@ -38,13 +45,27 @@ type Args = Record<string, unknown>;
 const str = (args: Args, key: string): string | undefined => (typeof args[key] === 'string' && (args[key] as string).trim() ? (args[key] as string).trim() : undefined);
 const pick = (args: Args, keys: string[]): Args => Object.fromEntries(keys.filter((k) => args[k] !== undefined).map((k) => [k, args[k]]));
 
-/** A `thread` argument: "current" / absent = the email on screen; 'r2' = a search result; anything else = a thread id. */
+/**
+ * A `thread` argument: "current" / absent = the email on screen; 'r2' = a search result; anything else
+ * = a thread id. A ref that names no row is never "the email on screen" (B2): with a session it routes
+ * to `invalid_ref` (refusedRef); without one (name lookups only) it stays an unresolved `thread_ref`,
+ * which every thread tool refuses (helpers.requireTargetThread).
+ */
 export function threadTarget(args: Args, ctx?: RouteContext): Args {
   const t = str(args, 'thread');
   if (!t || t === 'current' || t === 'this') return {};
   const ref = /^r\d+$/i.test(t) ? ctx?.session?.results?.refs.find((r) => r.ref === t.toLowerCase()) : undefined;
   if (/^r\d+$/i.test(t)) return ref ? { thread_id: ref.threadId } : { thread_ref: t.toLowerCase() };
   return { thread_id: t };
+}
+
+/** The failing call for a result ref that names no row (B2: "unsubscribe from the third one" with two results). */
+function refusedRef(args: Args, ctx: RouteContext | undefined, label: string): InternalCall | null {
+  const t = str(args, 'thread');
+  if (!t || !/^r\d+$/i.test(t) || !ctx?.session) return null;
+  const ref = t.toLowerCase();
+  if (ctx.session.results?.refs.some((r) => r.ref === ref)) return null;
+  return { name: 'invalid_ref', args: { ref, label } };
 }
 
 /**
@@ -81,6 +102,8 @@ export const mailActTool: AgentTool = {
   statusLabel: 'Working…',
   route(args, ctx) {
     const action = str(args, 'action') || '';
+    const refused = refusedRef(args, ctx, 'Working…');
+    if (refused) return refused;
     const target = threadTarget(args, ctx);
     const more = args.more === true ? { more: true } : {};
     if (SIMPLE[action]) return { name: SIMPLE[action], args: { ...target, ...more } };
@@ -99,7 +122,9 @@ export const unsubscribeTool: AgentTool = {
   input_schema: schema({ thread: THREAD }, [], true),
   strict: true,
   statusLabel: 'Unsubscribing…',
-  route: (args, ctx) => ({ name: 'unsubscribe_email', args: threadTarget(args, ctx) }),
+  // Voice only (M5): the text client has no pending row to undo it from.
+  modes: ['voice'],
+  route: (args, ctx) => refusedRef(args, ctx, 'Unsubscribing…') ?? { name: 'unsubscribe_email', args: threadTarget(args, ctx) },
   execute: routedOnly,
 };
 
@@ -111,10 +136,8 @@ export const undoTool: AgentTool = {
   statusLabel: 'Undoing…',
   // Pending items first (§14.1): the newest of a pending unsubscribe / send, else the undo stack (undo_last_action orders them).
   route: (_args, ctx) => {
-    const s = ctx?.session;
-    const unsubNewer = !!s?.pendingUnsubscribe && !s.pendingUnsubscribe.committing && (!sendIsPending(s.pendingSend) || s.pendingUnsubscribe.createdAt > s.pendingSend.createdAt);
-    const reminderFirst = !!s && sendIsPending(s.pendingSend) && !!s.pendingSend.followUp;
-    return { name: s && sendIsPending(s.pendingSend) && !unsubNewer && !reminderFirst ? 'undo_send' : 'undo_last_action', args: {} };
+    const first = ctx?.session ? newestPending(ctx.session) : null;
+    return { name: first?.kind === 'send' && sendIsPending(first.send) ? 'undo_send' : 'undo_last_action', args: {} };
   },
   execute: routedOnly,
 };
@@ -354,6 +377,35 @@ export const webTool: AgentTool = {
   readOnly: true,
   route: (args) => ({ name: 'web_run', args: pick(args, ['query', 'about_email']) }),
   execute: routedOnly,
+};
+
+const ORDINAL_WORDS = ['first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth'];
+
+/** A ref that names no row: nothing is done (never the email on screen instead), the model asks which. */
+export const invalidRefTool: AgentTool = {
+  name: 'invalid_ref',
+  description: 'A result ref that names no row (internal; a facade route).',
+  input_schema: { type: 'object', properties: {} },
+  statusLabel: (args) => (typeof args.label === 'string' ? args.label : 'Working…'),
+  internal: true,
+  async execute(ctx, args) {
+    const ref = str(args, 'ref') || 'that one';
+    const n = Number(ref.slice(1));
+    const count = ctx.session.results?.refs.length ?? 0;
+    const what = `find ${Number.isInteger(n) && n >= 1 && n <= ORDINAL_WORDS.length ? `a ${ORDINAL_WORDS[n - 1]} result` : `result ${ref}`}`;
+    if (!count) return { content: `ERROR: There are no results to pick ${ref} from. Nothing was done. Ask what the user means, or search first.`, what };
+    return { content: `ERROR: There's no ${ref} in these results (${count}: r1${count > 1 ? `–r${count}` : ''}). Nothing was done — not even to the email on screen. Ask which one in one short question.`, what };
+  },
+};
+
+/** A facade action that does not exist. */
+export const invalidActionTool: AgentTool = {
+  name: 'invalid_action',
+  description: 'An action a facade does not have (internal; a facade route).',
+  input_schema: { type: 'object', properties: {} },
+  statusLabel: 'Working…',
+  internal: true,
+  execute: async (_ctx, args) => ({ content: `ERROR: ${str(args, 'tool') || 'That tool'} has no action "${str(args, 'action') || ''}". Nothing was done; use one of the actions its description lists.` }),
 };
 
 /** A facade's own execute is never called: the loop runs its route (executeToolCall). */

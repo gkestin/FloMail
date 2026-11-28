@@ -144,6 +144,36 @@ export async function cancelPendingSendTx(uid: string, sessionId: string, now: n
   });
 }
 
+export type FollowUpOnSendOutcome = 'set' | 'gone' | 'committing';
+
+/**
+ * Transaction: sets (null = removes) the reminder riding on the pending send (§14.10). It
+ * writes ONLY the `pendingSend.followUp` field, and only while that same send (`draftId`)
+ * is pending and no committer holds it: a commit reads the reminder from its claim, so one
+ * added after the claim would be lost — and writing the whole field back would wipe the
+ * claim (an "undo" would then say "Stopped" while Gmail sends).
+ */
+export async function setPendingSendFollowUp(
+  uid: string,
+  sessionId: string,
+  draftId: string,
+  followUp: PendingSend['followUp'] | null,
+  now: number = Date.now(),
+): Promise<{ outcome: FollowUpOnSendOutcome; pending?: PendingSend }> {
+  const ref = sessionRef(uid, sessionId);
+  return ref.firestore.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const pending = snap.get('pendingSend') as PendingSend | undefined;
+    if (!snap.exists || !pending || pending.draftId !== draftId) return { outcome: 'gone' as const };
+    if (pending.committing && now - (pending.committingAt || 0) < CLAIM_STALE_MS) return { outcome: 'committing' as const, pending };
+    tx.update(ref, { 'pendingSend.followUp': followUp ? JSON.parse(JSON.stringify(followUp)) : FieldValue.delete(), updatedAt: now });
+    const next: PendingSend = { ...pending };
+    if (followUp) next.followUp = followUp;
+    else delete next.followUp;
+    return { outcome: 'set' as const, pending: next };
+  });
+}
+
 export interface UndoSendResult {
   /** 'sent' = there was nothing to cancel and the mail is verifiably out. */
   outcome: CancelOutcome | 'sent';

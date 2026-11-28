@@ -79,6 +79,13 @@ export function fixtureThread(t, T, b64url) {
   return { id: t.id, messages };
 }
 
+/** A commit step's item: its own id, or '$last' = the newest pending_action id among the turns so far. */
+export function commitId(t, outputs) {
+  if (t.commit.id !== '$last') return t.commit.id;
+  const seen = outputs.flat().filter((e) => e.type === 'pending_action');
+  return seen.length ? seen[seen.length - 1].pending.id : undefined;
+}
+
 export function makeRunner(h) {
   const { assert, store, gmail, runTurn, CollectSink, scripted, http, parseVoiceExtras, parseTurnEvent, b64url, extra = {} } = h;
   return async function runToolsFixture(f, { file } = {}) {
@@ -107,7 +114,7 @@ export function makeRunner(h) {
         const where = `${f.name} turn ${i}`;
         const sink = new CollectSink();
         if (t.commit) {
-          const events = await extra.commit(f, t, uid);
+          const events = await extra.commit(f, t, uid, outputs);
           for (const e of events) sink.emit(e);
         } else {
           const r = t.request;

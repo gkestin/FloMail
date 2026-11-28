@@ -47,12 +47,27 @@ export function rewriteSegmentTools(segment: SessionSegment, toolset: ToolsetId,
         textual.set(b.id, b.name);
         return noteOfCall(b.name, b.input);
       });
+      message.content = validOrder(message.content, 'tool_use', 'last');
     } else if (textual.size) {
       message.content = message.content.map((b) => {
         if (b.type !== 'tool_result' || !textual.has(b.tool_use_id)) return b;
         return { type: 'text', text: `[Its result (${textual.get(b.tool_use_id)}): ${b.content.slice(0, MAX_NOTE_RESULT)}]` };
       });
+      // A tool_result must open its user message (the API answers 400 to text before one) (minor 5).
+      message.content = validOrder(message.content, 'tool_result', 'first');
     }
   }
   return changed;
+}
+
+/**
+ * The blocks of `type` moved to the front (user: tool_results first) or the back (assistant:
+ * tool_uses after its text), each group in its own order — the shape the API accepts once a
+ * call has become a text note.
+ */
+function validOrder(blocks: SegmentBlock[], type: SegmentBlock['type'], where: 'first' | 'last'): SegmentBlock[] {
+  const these = blocks.filter((b) => b.type === type);
+  if (!these.length || these.length === blocks.length) return blocks;
+  const rest = blocks.filter((b) => b.type !== type);
+  return where === 'first' ? [...these, ...rest] : [...rest, ...these];
 }

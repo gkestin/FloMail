@@ -306,10 +306,20 @@ export interface AgentSession {
   /** Short notes the client or background jobs inject before the next turn ("new mail from X"). */
   pendingContext?: string[];
   /**
-   * A one-click unsubscribe waiting its 10 s (docs/VOICE-TOOLS.md §13.2, §14.9). Written through
-   * like pendingSend; the client commits it, a cron job is the backstop, "undo" cancels it first.
+   * One-click unsubscribes waiting their 10 s (docs/VOICE-TOOLS.md §13.2, §14.9), by id — several
+   * may wait at once (newsletter triage). Written ONLY by transaction, guarded by id
+   * (pending-unsubscribes.ts); the client commits each (POST /api/agent/commit-pending with its
+   * id), a cron job is the backstop, "undo" cancels the newest pending item first.
    */
+  pendingUnsubscribes?: Record<string, import('./tools/unsubscribe').PendingUnsubscribe>;
+  /** The earliest commitAt among pendingUnsubscribes (the cron job's collection-group query). */
+  pendingUnsubscribeDueAt?: number;
+  /** What became of recent pending ids (a late commit or undo is answered truthfully: committed / cancelled / failed). */
+  unsubscribeOutcomes?: Record<string, { status: 'committed' | 'cancelled' | 'failed'; at: number }>;
+  /** @deprecated before C0.2: ONE pending unsubscribe (read as a one-entry map; moved into the map on the next write). */
   pendingUnsubscribe?: import('./tools/unsubscribe').PendingUnsubscribe;
+  /** When this voice session first opened (a re-open of the same session is not a new session, §14.8). */
+  voiceStartedAt?: number;
   /** The most recent mail results (docs/VOICE-TOOLS.md §3.3): refs for "the second one", "more", "back". */
   results?: import('./tools/results').StoredResults;
   /** The most recent web results (docs/VOICE-TOOLS.md §14.15): refs w1… kept in the session, not only the instance cache. */
@@ -412,7 +422,11 @@ export type UIEvent =
       what?: string;
       /** T8: the run in human words for the Done list / Transcript ("Searched all mail: from Maya Chen, about “lab” → 3 results"). */
       trace?: string;
-      /** The call was started (tool_started went out) but never ran: an earlier call of the step ended the turn or moved the focus. */
+      /**
+       * The call never ran and that is no failure: an earlier call of the step ended the turn or moved
+       * the focus ("Not run"), or the T5 gate held it for the user's OK (summary "Needs your OK";
+       * the model asks). With `ok: true` — the client shows no "Couldn't …" line for it.
+       */
       skipped?: true;
     }
   /** `webId`: the answer is about that `web_results` set (the client shows it in the answer sheet with its sources). */
@@ -520,6 +534,7 @@ export type UIEvent =
    * {kind:'undo', undoId: pending.id} (or voice "undo": pending items first, §14.1).
    * The send_* events stay as they are for sends.
    */
+  /** A pending item, or the same id again with a new commitAt (a commit that will be retried); several may be pending at once. */
   | { type: 'pending_action'; pending: PendingActionView }
   /** It went through (silently: no speech, §14.9). */
   | { type: 'pending_committed'; id: string; kind: PendingActionKind }

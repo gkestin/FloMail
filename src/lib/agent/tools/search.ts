@@ -7,6 +7,8 @@ import type { EmailThread } from '@/types';
 import { BrowseError, browseUrl as browsePublicUrl, type BrowseResult } from '@/lib/server/browse';
 import { searchWeb } from '@/lib/server/web-search';
 import { messageBodyText } from '../prompt';
+import { isActionLink, isTrackingRedirect, stripTracking } from '../links';
+import { plainLabel } from '../text';
 import type { AgentContext, AgentTool, ToolResult } from '../types';
 import { errorText, fail, ok, stringArg } from './helpers';
 
@@ -88,6 +90,9 @@ async function webSearch(ctx: AgentContext, args: Record<string, unknown>): Prom
     return fail(`Web search failed: ${errorText(e)}`);
   }
   const lines = hits.map((r, i) => `${i + 1}. ${r.title}\n   URL: ${r.url}\n   ${r.content}`);
+  // The sources are this session's web results (session.web): the only URLs the model may open unasked (gate.ts, §13.5).
+  const at = ctx.now.getTime();
+  ctx.patchSession({ web: { id: `web-v1-${at.toString(36)}`, query, aboutThreadId: null, refs: hits.map((h, i) => ({ ref: `w${i + 1}`, title: plainLabel(h.title), host: h.host, url: h.url, ...(h.date ? { date: h.date } : {}), content: h.content })), at } });
   ctx.log({ kind: 'search', label: `Searched the web for "${query}"` });
   return ok(`Web search results for "${query}":\n\n${lines.length ? `Sources:\n${lines.join('\n\n')}` : 'No results found.'}`);
 }
@@ -98,8 +103,10 @@ async function webSearch(ctx: AgentContext, args: Record<string, unknown>): Prom
 // ---------------------------------------------------------------------------
 
 async function browseUrl(ctx: AgentContext, args: Record<string, unknown>): Promise<ToolResult> {
-  const raw = stringArg(args, 'url')?.trim();
-  if (!raw) return fail('url is required.');
+  const said = stringArg(args, 'url')?.trim();
+  if (!said) return fail('url is required.');
+  if (isActionLink(said) || isTrackingRedirect(said)) return fail('That link is not opened for the user (a sign-in / unsubscribe / RSVP link or a click tracker) — they can open it themselves.');
+  const raw = stripTracking(said);
   let page: BrowseResult;
   try {
     page = await browsePublicUrl(raw);

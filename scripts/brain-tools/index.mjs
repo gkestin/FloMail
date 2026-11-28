@@ -11,6 +11,7 @@ import * as s5 from './s5-unsubscribe.mjs';
 import * as s6 from './s6-filing.mjs';
 import * as s7 from './s7-web.mjs';
 import * as s8 from './s8-integration.mjs';
+import * as s9 from './s9-review.mjs';
 
 export async function run(t) {
   await s1.run(t);
@@ -21,4 +22,5 @@ export async function run(t) {
   await s6.run(t);
   await s7.run(t);
   await s8.run(t);
+  await s9.run(t);
 }

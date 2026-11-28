@@ -6,12 +6,13 @@
 import { mailOf, type MailBackend } from '../mail-backend';
 import { undoBatch } from '@/lib/intelligence/batch';
 import type { EmailThread } from '@/types';
-import { ACTION_UNDO_WINDOW_MS, UNDO_STACK_MAX, UNDO_STACK_MAX_AGE_MS, sendIsPending, type SessionFocus, type UndoEntry, type AgentContext, type AgentTool, type JSONSchema, type LastAction, type ToolResult, type UndoableActionKind } from '../types';
+import { ACTION_UNDO_WINDOW_MS, UNDO_STACK_MAX, UNDO_STACK_MAX_AGE_MS, sendIsPending, type SessionFocus, type UndoEntry, type AgentContext, type AgentTool, type JSONSchema, type LastAction, type ToolResult, type UndoableActionKind, type AgentSession } from '../types';
 import { actionAck, spokenDuration, undoAck } from '../speech-policy';
 import { MORE_PROPERTY, alreadyDone, boolArg, clockOf, describeThread, errorText, fail, isToolResult, ok, requireTargetThread, spokenFirstName, spokenOtherName, stringArg, undoableText, voiceResult } from './helpers';
 import { NO_ADVANCE, advanceAfterRemoval, advanceTarget, arriveAt, continueInVoice, isVoiceQueue, reinsertAfterCurrent, setFocus, unflag } from './focus';
 import { persistLastAction, persistUndoState, pruneUndoStack, recordAction, speakAck } from './record';
 import { getSession } from '../session';
+import { newestPending, pendingUnsubscribesOf } from '../pending';
 import { undoSnooze, undoUnsnooze } from './snooze';
 import { cancelSend } from './send';
 
@@ -161,28 +162,14 @@ export function isJustLeft(entry: UndoEntry, focus: SessionFocus, newest: boolea
  * the current email and the focus does not move.
  */
 async function undoFromStack(ctx: AgentContext, args: Record<string, unknown>): Promise<ToolResult> {
-  // The stack is written through, so the live document is the source of truth.
+  // The stack and the pending items are written through, so the live document is the only source of truth.
   const live = await getSession(ctx.uid, ctx.session.id).catch(() => null);
+  if (!live) return { ...fail("Couldn't check what is waiting — nothing was undone. Say undo again."), retryable: true };
   const now = Date.now();
-  const stack = pruneUndoStack(live?.undoStack ?? ctx.session.undoStack, now);
+  const stack = pruneUndoStack(live.undoStack, now);
   const undoId = stringArg(args, 'undo_id');
-  // Pending items first (docs/VOICE-TOOLS.md §14.1): the newest of a pending unsubscribe and a pending send.
-  const unsub = live?.pendingUnsubscribe ?? ctx.session.pendingUnsubscribe;
-  const send = live?.pendingSend ?? ctx.session.pendingSend;
-  // (One a committer holds is answered truthfully: "too late".)
-  if (unsub && (undoId === unsub.id || (!undoId && (!sendIsPending(send) || unsub.createdAt > send.createdAt)))) {
-    const { cancelUnsubscribe } = await import('./unsubscribe');
-    return cancelUnsubscribe(ctx, unsub, stack);
-  }
-  // A reminder riding on the pending send is undone before the send (§14.1).
-  if (!undoId && sendIsPending(send) && send.followUp) {
-    const { removeSendReminder } = await import('./filing');
-    return removeSendReminder(ctx);
-  }
-  // While a send is pending, a bare "undo" — spoken, typed, the model's, or a tap that names no
-  // action — always cancels the SEND, never another action (VOICE-UX §7.7, §11). A claimed send
-  // still goes to cancelSend, which answers truthfully ("too late").
-  if (!undoId && (live?.pendingSend ?? ctx.session.pendingSend)) return { ...(await cancelSend(ctx)), endTurn: true };
+  const pendingFirst = await undoPending(ctx, live, stack, undoId);
+  if (pendingFirst) return pendingFirst;
   const entry = undoId ? stack.find((e) => e.id === undoId) : stack[stack.length - 1];
   if (!entry) {
     // A receipt's Undo the server refuses is a failure the screen keeps (L7); a bare "undo" with nothing left is an answer.
@@ -223,13 +210,45 @@ async function undoFromStack(ctx: AgentContext, args: Record<string, unknown>): 
   return { content: `Undone: ${entry.label}.${where}`, endTurn: true };
 }
 
-/** Text mode (and the undo banner): the last action, within ACTION_UNDO_WINDOW_MS. Voice walks the undo stack. */
+/**
+ * Pending items first (docs/VOICE-TOOLS.md §14.1), in both modes: an undo naming a pending item
+ * (`undo_id`) stops that one; a bare undo stops the NEWEST pending item — an unsubscribe, the
+ * reminder riding on the send, or the send. One a committer holds is answered truthfully ("too
+ * late"). Null when nothing pending is meant (the undo stack / lastAction is next).
+ */
+async function undoPending(ctx: AgentContext, live: AgentSession, stack: UndoEntry[], undoId: string | undefined): Promise<ToolResult | null> {
+  if (undoId) {
+    const named = pendingUnsubscribesOf(live).find((p) => p.id === undoId);
+    if (named) return (await import('./unsubscribe')).cancelUnsubscribe(ctx, named, stack, live);
+    if (!/^unsub-/.test(undoId)) return null;
+    // Not pending any more: what became of it.
+    const was = live.unsubscribeOutcomes?.[undoId]?.status;
+    const line = was === 'cancelled' ? 'That one is already stopped.' : was === 'failed' ? "That one didn't go through — the email is back in your inbox." : 'Too late — you are already unsubscribed.';
+    return { content: `Nothing to undo: ${line}`, spoken: line, endTurn: true };
+  }
+  const first = newestPending(live);
+  if (first?.kind === 'unsubscribe') return (await import('./unsubscribe')).cancelUnsubscribe(ctx, first.item, stack, live);
+  if (first?.kind === 'reminder') return (await import('./filing')).removeSendReminder(ctx);
+  // A send (one a committer holds goes to cancelSend too, which answers "too late"): never another action meanwhile (VOICE-UX §7.7, §11).
+  if (first?.kind === 'send') return { ...(await cancelSend(ctx)), endTurn: true };
+  return null;
+}
+
+/** Text mode (and the undo banner): pending items first, then the last action, within ACTION_UNDO_WINDOW_MS. Voice walks the undo stack. */
 export async function undoLastAction(ctx: AgentContext, args: Record<string, unknown> = {}): Promise<ToolResult> {
   if (ctx.mode === 'voice') return undoFromStack(ctx, args);
-  // lastAction is written through, so the live document is the source of truth
+  // lastAction and the pending items are written through, so the live document is the only source of truth
   // (an action recorded by a still-running turn is visible here).
   const live = await getSession(ctx.uid, ctx.session.id).catch(() => null);
-  const last = live?.lastAction ?? ctx.session.lastAction;
+  if (!live) return fail("Couldn't check what can be undone — nothing was changed. Try again.");
+  const pendingFirst = await undoPending(ctx, live, [], stringArg(args, 'undo_id'));
+  if (pendingFirst) {
+    const { endTurn: _e, spoken: _s, ...rest } = pendingFirst;
+    void _e;
+    void _s;
+    return rest;
+  }
+  const last = live.lastAction;
   // Nothing to undo is an answer, not an error.
   if (!last) return { content: 'Nothing to undo: there is no recent action.' };
   if (last.undoUntil < Date.now()) {
@@ -244,7 +263,7 @@ export async function undoLastAction(ctx: AgentContext, args: Record<string, unk
   ctx.emit({ type: 'undone', label: last.label, kind: last.kind, threadIds: last.threadIds });
   ctx.log({ kind: 'undo', label: `Undid: ${last.label}`, threadId: last.threadIds[0] });
   // Say which of the two undoable things this was: a send may still be on its way out.
-  const pending = live?.pendingSend;
+  const pending = live.pendingSend;
   const stillSending = sendIsPending(pending) ? ` The email to ${pending.to.join(', ')} is still going out — say "undo send" to stop it.` : '';
   return { content: `Undone: ${last.label}.${stillSending}` };
 }

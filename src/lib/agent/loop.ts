@@ -25,6 +25,7 @@ import { adminDb } from '@/lib/server/firebase-admin';
 import { topUpPeople } from './people';
 import { lastListOf, listLines } from './tools/results';
 import { pendingView } from './tools/unsubscribe';
+import { isClaimed, newestPending, pendingUnsubscribesOf } from './pending';
 import { buildPagePlan } from './read-plan';
 import { getCachedBrief } from '@/lib/intelligence/brief';
 import { briefToSpoken } from '@/lib/intelligence/brief-text';
@@ -63,7 +64,8 @@ import type { CarriedBlock } from './request';
 import { claimTurn, getSession, loadOrCreateSession, saveSessionMerged } from './session';
 import { appendSessionLog } from './session-log';
 import { cardCall, cardNote, failureWords, retryFor } from './card-actions';
-import { gateCall } from './gate';
+import { gateCall, gateKindOf } from './gate';
+import { emailLinks } from './links';
 import { offerRun } from './offers';
 import { failureLine } from './speech-policy';
 import { asData, plainLabel } from './text';
@@ -109,6 +111,8 @@ const SESSION_LOCK_WAIT_MS = 45_000;
 export const STILL_WORKING_LINE = "I'm still working on the previous request — give me a moment.";
 /** An offer stands this long after the user can have heard it. */
 const OFFER_TTL_MS = 60_000;
+/** The web sources row shows this many (tools/web.ts SOURCES_SHOWN). */
+const WEB_SOURCES_SHOWN = 3;
 /** What a turn said, as kept with its id for a duplicate request. */
 const MAX_STORED_SPOKEN_CHARS = 600;
 /** How long a duplicate waits for a turn that is still running on another instance. */
@@ -169,7 +173,7 @@ export interface RunTurnParams extends ContextParams {
   duplicateWaitMs?: number;
   /** @deprecated v2 ElevenLabs transport: receives the model's text deltas. */
   onSpokenDelta?: (delta: string) => void;
-  /** The tool set offered to the model (default: TOOLSET from the environment, v1 until the bake-off passes). */
+  /** The tool set offered to the model (default: the mode's from the environment — TOOLSET_VOICE v2, TOOLSET_TEXT v1, TOOLSET fallback). */
   toolset?: ToolsetId;
 }
 
@@ -215,6 +219,10 @@ export function mergeFocus(current: SessionFocus, patch: Partial<SessionFocus>, 
   void _subject;
   void _resultsId;
   patch = clientPatch;
+  // `open` (M7): the client's list becomes the queue — a results set or a page card from before is gone, with its levels.
+  if (options.acceptQueue && (current.queueSource === 'results' || current.subject === 'results' || current.subject === 'page' || current.stack?.length)) {
+    current = { folder: current.folder, queue: [], index: -1, queueSource: 'folder' };
+  }
   if (current.queueSource === 'results' || current.subject === 'results' || current.subject === 'page') {
     // Opening an email by hand that is not in the results leaves them for the queue under them.
     const leaving = !!patch.threadId && patch.threadId !== current.threadId && !current.queue.includes(patch.threadId);
@@ -309,7 +317,7 @@ function buildContext(params: ContextParams, session: AgentSession, accessToken:
 }
 
 /** Fields another request may have changed meanwhile: the document wins unless this request set them. */
-const DOC_WINS_UNLESS_DIRTY = ['draft', 'focus', 'segment', 'receipts', 'lastOffer', 'readCursor', 'pendingBatch', 'results', 'lastList', 'previousVoiceSessionAt', 'web', 'page'] as const;
+const DOC_WINS_UNLESS_DIRTY = ['draft', 'focus', 'segment', 'receipts', 'lastOffer', 'readCursor', 'pendingBatch', 'results', 'lastList', 'previousVoiceSessionAt', 'voiceStartedAt', 'web', 'page'] as const;
 
 /**
  * What to store, given this request's session (`mine`) and the document as it
@@ -337,6 +345,10 @@ export function mergeForSave(mine: AgentSession, fresh: AgentSession | null, liv
   // The turn-id list is claimed by transaction (session.ts claimTurn): the document is the truth; this turn only closes its own entry.
   next.recentTurns = (fresh.recentTurns || []).map((t) => (t.turnId === live.turnId ? { ...t, status: 'done' as const, spoken: (live.turnSpoken || '').slice(0, MAX_STORED_SPOKEN_CHARS) } : t));
   next.pendingSend = fresh.pendingSend;
+  // Pending unsubscribes are written only by their own transactions (pending-unsubscribes.ts): the document is the truth.
+  next.pendingUnsubscribes = fresh.pendingUnsubscribes;
+  next.pendingUnsubscribeDueAt = fresh.pendingUnsubscribeDueAt;
+  next.unsubscribeOutcomes = fresh.unsubscribeOutcomes;
   next.pendingUnsubscribe = fresh.pendingUnsubscribe;
   next.lastAction = fresh.lastAction;
   next.undoStack = fresh.undoStack;
@@ -589,14 +601,25 @@ async function failureWhat(ctx: AgentContext, internal: InternalCall, result: To
  */
 function bufferedContext(ctx: AgentContext): { child: AgentContext; flush: () => void } {
   const ops: Array<() => void> = [];
+  // Its own session copy (minor 1): a read-only run may still move the focus (a search shows its results) — those
+  // writes land in the copy and reach the real session only at flush, so an aborted or parallel run stays whole.
+  const session: AgentSession = { ...ctx.session };
   const child: AgentContext = {
     ...ctx,
+    session,
     // Status goes out at once (T1); what the run produced waits for its turn in call order.
     emit: (event) => (event.type === 'tool_started' || event.type === 'tool_status' ? ctx.emit(event) : ops.push(() => ctx.emit(event))),
-    patchSession: (patch) => ops.push(() => ctx.patchSession(patch)),
+    patchSession: (patch) => {
+      Object.assign(session, patch);
+      ops.push(() => ctx.patchSession(patch));
+    },
     log: (entry) => ops.push(() => ctx.log(entry)),
     say: ctx.say ? (line) => ops.push(() => ctx.say?.(line)) : undefined,
+    getFocusThread: () => (session.focus.threadId ? ctx.getThread(session.focus.threadId) : Promise.resolve(null)),
   };
+  BUFFERED.add(child);
+  const toolset = TOOLSETS.get(ctx);
+  if (toolset) TOOLSETS.set(child, toolset);
   return {
     child,
     flush: () => {
@@ -607,6 +630,9 @@ function bufferedContext(ctx: AgentContext): { child: AgentContext; flush: () =>
     },
   };
 }
+
+/** Contexts that already hold their run's writes back (bufferedContext). */
+const BUFFERED = new WeakSet<AgentContext>();
 
 /**
  * Runs one call as the model (or a reflex, recorded under the active set's names) made it.
@@ -625,7 +651,17 @@ async function executeToolCall(ctx: AgentContext, call: HistoryToolCall, run?: I
   };
   if (!resolved) return unknown(`ERROR: Unknown tool "${plainLabel(call.name).slice(0, 60)}".`);
   const { tool, args } = resolved;
+  // The model names only the tools it is offered: a code-only tool (an offer's archive_threads, a route's
+  // search_mail_run …) is never the model's to call (minor 4). Reflexes, taps and offers pass `run`.
+  if (!run && getTool(call.name)?.internal) return unknown(`ERROR: Unknown tool "${plainLabel(call.name).slice(0, 60)}".`);
   if (tool.modes && !tool.modes.includes(ctx.mode)) return unknown(`ERROR: "${call.name}" is not available in ${ctx.mode} mode.`);
+  // A read-only run holds its session writes back until it ends (minor 1): one the user cancels leaves nothing behind.
+  if (tool.readOnly && !BUFFERED.has(ctx)) {
+    const buffer = bufferedContext(ctx);
+    const out = await executeToolCall(buffer.child, call, run, early);
+    if (!out.aborted) buffer.flush();
+    return out;
+  }
   const label = statusLabelFor(tool, args);
   const threadId = aboutThread(ctx, args);
   const focusBefore = ctx.session.focus.threadId;
@@ -753,6 +789,13 @@ export function standingOffer(session: Pick<AgentSession, 'lastOffer' | 'focus' 
   return offer;
 }
 
+/** The offer a tap on its button accepts: the app's action offer with that id, within the time limit (M8). */
+export function tappedOffer(offer: LastOffer | undefined, ref: string | undefined, now: number): LastOffer | undefined {
+  if (!offer || offer.kind !== 'action') return undefined;
+  if (ref && ref !== offer.id) return undefined;
+  return now - offer.at > OFFER_TTL_MS ? undefined : offer;
+}
+
 /** The state block's line about a read of the page on screen (the email's own reading line does not cover it). */
 function pageReadingLines(session: AgentSession): string[] {
   const id = openPageId(session);
@@ -808,7 +851,10 @@ function beginTurn(state: TurnState): void {
   live.dirty.add('segment');
   live.dirty.add('receipts');
   if (session.lastOffer) {
-    state.offer = standingOffer(session, !!params.voice?.interrupted, now);
+    // The offer's own button (M8) is the user's explicit choice: only its id and the time limit count —
+    // a tap while the offer is still being spoken (the reply then counts as interrupted) still runs it.
+    const tap = params.event === 'card_action' && params.voice?.cardAction?.kind === 'accept_offer' ? params.voice.cardAction : undefined;
+    state.offer = tap ? tappedOffer(session.lastOffer, tap.ref, now) : standingOffer(session, !!params.voice?.interrupted, now);
     // The offer's button goes away now: accepted or not, an offer only stands for this one turn.
     if (session.lastOffer.kind === 'action' && ctx.mode === 'voice') ctx.emit({ type: 'offer', offer: null });
     ctx.patchSession({ lastOffer: undefined }); // an offer only stands for the very next turn
@@ -940,38 +986,40 @@ function isReadOnlyCall(ctx: AgentContext, call: HistoryToolCall): boolean {
 /** Internal tools whose results bring web content into the conversation (§14.13). */
 const WEB_TOOLS = new Set(['web_search', 'browse_url', 'web_run', 'read_page', 'open_page']);
 
-/** URLs a web result of this conversation offered (the model may open those, §13.5). */
+/**
+ * URLs the model may open without the user saying them: the web results of this session
+ * (session.web refs, §13.5). Never URLs found inside tool results (a page could plant them).
+ */
 function knownUrls(session: AgentSession): string[] {
-  const webCalls = new Set<string>();
-  const urls: string[] = [];
-  for (const m of session.segment.messages) {
-    for (const b of m.content) {
-      if (b.type === 'tool_use' && WEB_TOOLS.has(internalName(b.name, b.input))) webCalls.add(b.id);
-      if (b.type === 'tool_result' && webCalls.has(b.tool_use_id)) urls.push(...(b.content.match(/https?:\/\/[^\s"'<>)\]]+/g) || []));
-    }
-  }
-  const refs = (session as AgentSession & { web?: { refs?: Array<{ url: string }> } }).web?.refs || [];
-  return [...urls, ...refs.map((r) => r.url)];
+  return (session.web?.refs || []).map((r) => r.url);
 }
 
 /** T5 (gate.ts): why the MODEL's call must not run this turn, or null. */
-function gateRefusal(state: TurnState, call: HistoryToolCall): string | null {
+async function gateRefusal(state: TurnState, call: HistoryToolCall): Promise<string | null> {
   const { ctx } = state;
   if (state.userText === undefined) return null;
+  // A code-only name is not the model's to call at all: executeToolCall answers "Unknown tool" (minor 4).
+  if (getTool(call.name)?.internal) return null;
   const resolved = resolveCall(call.name, call.args, ctx.session);
   if (!resolved) return null;
+  const internal = { name: resolved.name, args: resolved.args };
+  const kind = gateKindOf(internal);
+  const displayedThreadId = ctx.pronounThreadId || ctx.session.focus.threadId;
+  // The email on screen: its own links (M6) for an open_url call, its text (M4) for a web query.
+  const webQuery = internal.name === 'web_run' || internal.name === 'web_search';
+  const shown = (kind === 'open_url' || webQuery) && displayedThreadId ? await ctx.getThread(displayedThreadId).catch(() => null) : null;
   const run = offerRun(state.offer);
-  return gateCall(
-    { name: resolved.name, args: resolved.args },
-    {
-      userText: state.userText,
-      displayedThreadId: ctx.pronounThreadId || ctx.session.focus.threadId,
-      webTainted: !!ctx.session.segment.webTainted,
-      offerRun: run ? { name: run.tool, args: run.args } : undefined,
-      batchPending: !!ctx.session.pendingBatch,
-      knownUrls: knownUrls(ctx.session),
-    },
-  );
+  return gateCall(internal, {
+    userText: state.userText,
+    displayedThreadId,
+    webTainted: !!ctx.session.segment.webTainted,
+    offerRun: run ? { name: run.tool, args: run.args } : undefined,
+    batchPending: !!ctx.session.pendingBatch,
+    targetIsRef: typeof call.args.thread === 'string' && /^r\d+$/i.test(call.args.thread.trim()),
+    knownUrls: knownUrls(ctx.session),
+    ...(shown && kind === 'open_url' ? { emailLinks: emailLinks(shown).map((l) => l.url) } : {}),
+    ...(shown && webQuery ? { mailText: [shown.subject, ...shown.messages.map((m) => `${m.from?.name || ''} ${m.from?.email || ''} ${m.body || ''}`)].join('\n') } : {}),
+  });
 }
 
 /** A refused call: the model gets the reason (and asks); the screen closes the run without a failure line. */
@@ -982,7 +1030,8 @@ function refuseCall(state: TurnState, call: HistoryToolCall, early: EarlyStart |
   const action = actionOf(call.args);
   const ids = { callId: call.id, ...(action ? { action } : {}) };
   if (!early) ctx.emit({ type: 'tool_started', name: call.name, label, threadId: aboutThread(ctx, call.args), ...ids });
-  ctx.emit({ type: 'tool_finished', name: call.name, label, ok: false, summary: 'Needs your OK', threadId: aboutThread(ctx, call.args), ...ids });
+  // Held, not failed (minor 9): skipped with ok — no "Couldn't archive …" line under any tool set; the model asks.
+  ctx.emit({ type: 'tool_finished', name: call.name, label, ok: true, summary: 'Needs your OK', threadId: aboutThread(ctx, call.args), ...ids, skipped: true });
   console.warn('[agent/loop] T5 gate refused', call.name, JSON.stringify(call.args).slice(0, 200));
   return { id: call.id, content, isError: true };
 }
@@ -1033,7 +1082,7 @@ async function runToolCalls(state: TurnState, calls: HistoryToolCall[], early: R
       const startedAt = Date.now();
       const runs = await Promise.all(
         calls.slice(0, lead).map(async (call) => {
-          const refusal = gateRefusal(state, call);
+          const refusal = await gateRefusal(state, call);
           if (refusal) return { call, refusal };
           const buffer = bufferedContext(ctx);
           return { call, buffer, run: await executeToolCall(buffer.child, call, undefined, early.get(call.id)) };
@@ -1061,7 +1110,7 @@ async function runToolCalls(state: TurnState, calls: HistoryToolCall[], early: R
       skipped(call, skip);
       continue;
     }
-    const refusal = gateRefusal(state, call);
+    const refusal = await gateRefusal(state, call);
     if (refusal) {
       outcomes.push(refuseCall(state, call, early.get(call.id), refusal));
       continue;
@@ -1212,17 +1261,21 @@ function reflexFor(state: TurnState, text: string): ReflexAction | null {
 }
 
 /** The most recent list for ordinals: its kind and size (mail results or web sources). */
-function listState(session: AgentSession): { kind: 'mail' | 'web'; size: number } | undefined {
+function listState(session: AgentSession): { kind: 'mail' | 'web'; size: number; shown: number } | undefined {
   const list = lastListOf(session, Date.now());
   if (!list) return undefined;
-  return { kind: list.kind, size: list.kind === 'web' ? session.web?.refs.length ?? 0 : session.results?.refs.length ?? 0 };
+  // "The last one" is the last row the user SEES (minor 7): the rows on the card (≤ 8), the sources row (≤ 3).
+  if (list.kind === 'web') {
+    const size = session.web?.refs.length ?? 0;
+    return { kind: 'web', size, shown: Math.min(size, WEB_SOURCES_SHOWN) };
+  }
+  const size = session.results?.refs.length ?? 0;
+  return { kind: 'mail', size, shown: session.results?.rows.length ?? size };
 }
 
 /** A pending unsubscribe is the newest pending item ("undo" cancels it first, §14.1). */
 function unsubscribeNewer(session: AgentSession): boolean {
-  const u = session.pendingUnsubscribe;
-  if (!u || u.committing) return false;
-  return !sendIsPending(session.pendingSend) || u.createdAt > session.pendingSend.createdAt;
+  return newestPending(session)?.kind === 'unsubscribe';
 }
 
 function reflexCallId(): string {
@@ -1327,6 +1380,10 @@ function noteVoiceSessionStart(ctx: AgentContext): Promise<void> {
   const now = ctx.now.getTime();
   const user = adminDb().doc(`users/${ctx.uid}`);
   void topUpPeople(ctx.uid, mailOf(ctx), ctx.userEmail, now);
+  // Only a NEW session moves "the last voice session" (M7): re-opening this one (a reload, the app
+  // coming back) keeps where "what's new" starts.
+  if (ctx.session.voiceStartedAt) return Promise.resolve();
+  ctx.patchSession({ voiceStartedAt: now });
   return user
     .get()
     .then((snap) => {
@@ -1459,8 +1516,8 @@ function answerStillWorking(params: RunTurnParams, timer: TurnTimer): TurnResult
  * where the focus is now, the draft, a pending send (with its real commitAt),
  * the last action while it can still be undone. Pure.
  */
-export function resyncEvents(session: Pick<AgentSession, 'focus' | 'draft' | 'pendingSend' | 'lastAction' | 'pendingUnsubscribe'>, now: number): UIEvent[] {
-  const { focus, draft, pendingSend, lastAction, pendingUnsubscribe } = session;
+export function resyncEvents(session: Pick<AgentSession, 'focus' | 'draft' | 'pendingSend' | 'lastAction' | 'pendingUnsubscribe' | 'pendingUnsubscribes'>, now: number): UIEvent[] {
+  const { focus, draft, pendingSend, lastAction } = session;
   const events: UIEvent[] = [
     { type: 'focus', focus },
     { type: 'navigate', target: focus.threadId ? { kind: 'thread', threadId: focus.threadId } : { kind: 'inbox', folder: focus.folder } },
@@ -1471,7 +1528,8 @@ export function resyncEvents(session: Pick<AgentSession, 'focus' | 'draft' | 'pe
   if (lastAction && lastAction.undoUntil > now) {
     events.push({ type: 'action', action: lastAction.kind, threadIds: lastAction.threadIds, label: lastAction.label, undoUntil: lastAction.undoUntil });
   }
-  if (pendingUnsubscribe && !pendingUnsubscribe.committing) events.push({ type: 'pending_action', pending: pendingView(pendingUnsubscribe) });
+  // Every item still waiting, oldest first (one a committer holds is about to be committed: not shown again).
+  for (const p of pendingUnsubscribesOf(session)) if (!isClaimed(p, now)) events.push({ type: 'pending_action', pending: pendingView(p) });
   return events;
 }
 
@@ -1529,7 +1587,7 @@ async function executeTurn(params: RunTurnParams, turnId: string | undefined, ru
         return;
       }
       live.turnId = turnId;
-      const toolset = params.toolset ?? toolsetFromEnv();
+      const toolset = params.toolset ?? toolsetFromEnv(params.mode);
       TOOLSETS.set(ctx, toolset);
       const offered = new Set(toolsForMode(params.mode, toolset).map((t) => t.name));
       const state: TurnState = { ctx, live, params, timer, spoken: out.spoken, background: [], run, toolset, offered };

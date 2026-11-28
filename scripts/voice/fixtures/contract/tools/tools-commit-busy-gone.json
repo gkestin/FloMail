@@ -1,0 +1,614 @@
+{
+  "$schema": "FloMail voice contract fixture v2 — tools layer (docs/VOICE-TOOLS.md §14). match \"partial\": types and order exact; given fields must match; others unchecked.",
+  "name": "tools-commit-busy-gone",
+  "milestone": "S9",
+  "match": "exact",
+  "description": "Newsletter triage (C0.2): several unsubscribes may be pending, each with its own id, and the commit request names it (POST /api/agent/commit-pending {sessionId, kind, id}). Two commits of the same id at once (the client's timer and a tab-close beacon): one claims it and posts (done → pending_committed), the other finds the claim (busy: no events, retryAfterMs). The client's retry finds it gone and is told what became of it (pending_committed again). A second unsubscribe, undone within its 10 s, then committed by a late timer: gone → pending_cancelled — never a POST.",
+  "volatile": [
+    "undoUntil",
+    "undo.id",
+    "undo.expiresAt",
+    "undoId",
+    "summary",
+    "metrics",
+    "callId",
+    "results.at",
+    "pending.commitAt",
+    "pending.createdAt"
+  ],
+  "setup": {
+    "now": "2026-11-27T15:38:00.000Z",
+    "tz": "America/New_York",
+    "userEmail": "greg@example.com",
+    "toolset": "v2",
+    "threads": [
+      {
+        "id": "fx-klarna",
+        "from": "Klarna <news@klarna.com>",
+        "subject": "Use Klarna everywhere",
+        "labels": [
+          "INBOX"
+        ],
+        "date": "2026-11-27T13:00:00.000Z",
+        "headers": {
+          "List-Unsubscribe": "<https://klarna.example/unsub?u=1>, <mailto:unsub@klarna.example>",
+          "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"
+        },
+        "body": "Shop now and pay later at millions of stores. Split any purchase into four interest-free payments."
+      },
+      {
+        "id": "fx-download",
+        "from": "The Download <hello@download.example>",
+        "subject": "Your morning tech briefing",
+        "labels": [
+          "INBOX"
+        ],
+        "date": "2026-11-27T11:00:00.000Z",
+        "headers": {
+          "List-Unsubscribe": "<https://download.example/u?id=7>",
+          "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"
+        },
+        "body": "Good morning. Three stories today: chips, batteries and a new phone. Read on for the details."
+      },
+      {
+        "id": "fx-maya",
+        "from": "Maya Chen <maya@example.edu>",
+        "subject": "December lab schedule + room change",
+        "labels": [
+          "INBOX"
+        ],
+        "date": "2026-11-27T12:00:00.000Z",
+        "body": "Hi all,\n\nThe Thursday section moves to SC 304 starting next week. Writeups for the final lab are due on December 12th.\n\nThanks,\nMaya"
+      }
+    ],
+    "http": {
+      "POST https://klarna.example/unsub?u=1": 200,
+      "POST https://download.example/u?id=7": 200
+    },
+    "dns": {
+      "klarna.example": "93.184.216.34",
+      "download.example": "93.184.216.40"
+    },
+    "search": [
+      {
+        "q": "in:inbox from:(news@klarna.com)",
+        "threadIds": [
+          "fx-klarna"
+        ]
+      },
+      {
+        "q": "in:inbox from:(hello@download.example)",
+        "threadIds": [
+          "fx-download"
+        ]
+      }
+    ],
+    "intros": {
+      "fx-klarna": "From Klarna: pay later everywhere.",
+      "fx-download": "From The Download: today's tech briefing.",
+      "fx-maya": "From Maya: the Thursday section moves to SC 304."
+    }
+  },
+  "turns": [
+    {
+      "request": {
+        "sessionId": "voice:fx-commit-busy",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "event": "open",
+        "focus": {
+          "folder": "inbox",
+          "threadId": "fx-klarna",
+          "queue": [
+            "fx-klarna",
+            "fx-download",
+            "fx-maya"
+          ],
+          "index": 0,
+          "queueSource": "folder"
+        },
+        "voice": {
+          "attention": "screen",
+          "turnId": "fx-commit-busy-open"
+        }
+      },
+      "events": [
+        {
+          "type": "focus",
+          "focus": {
+            "folder": "inbox",
+            "threadId": "fx-klarna",
+            "queue": [
+              "fx-klarna",
+              "fx-download",
+              "fx-maya"
+            ],
+            "index": 0,
+            "queueSource": "voice",
+            "handled": []
+          }
+        },
+        {
+          "type": "item",
+          "header": {
+            "threadId": "fx-klarna",
+            "from": {
+              "name": "Klarna",
+              "email": "news@klarna.com"
+            },
+            "subject": "Use Klarna everywhere",
+            "date": 1795784400000,
+            "snippet": "Shop now and pay later at millions of stores. Split any purc",
+            "messageCount": 1,
+            "unread": false,
+            "starred": false,
+            "hasAttachments": false,
+            "latestMessageId": "fx-klarna-m1",
+            "inInbox": true,
+            "wordCount": 16,
+            "hasUnsubscribe": true,
+            "hasDraft": false,
+            "imageCount": 0,
+            "position": {
+              "index": 1,
+              "total": 3
+            }
+          }
+        },
+        {
+          "type": "speak",
+          "text": "From Klarna — Shop now and pay later at millions of stores. Split any purchase into four interest-free payments.",
+          "kind": "intro",
+          "ref": {
+            "threadId": "fx-klarna"
+          }
+        },
+        {
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    },
+    {
+      "request": {
+        "sessionId": "voice:fx-commit-busy",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "text": "Unsubscribe from these.",
+        "voice": {
+          "attention": "screen",
+          "turnId": "fx-commit-busy-1",
+          "displayedThreadId": "fx-klarna"
+        }
+      },
+      "script": [
+        {
+          "toolCalls": [
+            {
+              "id": "toolu_fx_commit_busy_unsub1",
+              "name": "unsubscribe",
+              "args": {}
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "type": "tool_started",
+          "name": "unsubscribe",
+          "label": "Unsubscribing…",
+          "threadId": "fx-klarna",
+          "callId": "toolu_fx_commit_busy_unsub1"
+        },
+        {
+          "type": "pending_action",
+          "pending": {
+            "id": "unsub-195hgc7",
+            "kind": "unsubscribe",
+            "threadId": "fx-klarna",
+            "label": "Unsubscribing from Klarna",
+            "commitAt": 1795793890000
+          }
+        },
+        {
+          "type": "speak",
+          "text": "",
+          "kind": "ack",
+          "ref": {
+            "threadId": "fx-klarna"
+          },
+          "earcon": "done"
+        },
+        {
+          "type": "focus",
+          "focus": {
+            "folder": "inbox",
+            "threadId": "fx-download",
+            "queue": [
+              "fx-klarna",
+              "fx-download",
+              "fx-maya"
+            ],
+            "index": 1,
+            "queueSource": "voice",
+            "handled": [
+              "fx-klarna"
+            ]
+          }
+        },
+        {
+          "type": "navigate",
+          "target": {
+            "kind": "thread",
+            "threadId": "fx-download"
+          }
+        },
+        {
+          "type": "item",
+          "header": {
+            "threadId": "fx-download",
+            "from": {
+              "name": "The Download",
+              "email": "hello@download.example"
+            },
+            "subject": "Your morning tech briefing",
+            "date": 1795777200000,
+            "snippet": "Good morning. Three stories today: chips, batteries and a ne",
+            "messageCount": 1,
+            "unread": false,
+            "starred": false,
+            "hasAttachments": false,
+            "latestMessageId": "fx-download-m1",
+            "inInbox": true,
+            "wordCount": 16,
+            "hasUnsubscribe": true,
+            "hasDraft": false,
+            "imageCount": 0,
+            "position": {
+              "index": 2,
+              "total": 3
+            }
+          }
+        },
+        {
+          "type": "tool_finished",
+          "name": "unsubscribe",
+          "label": "Unsubscribing…",
+          "ok": true,
+          "summary": "volatile",
+          "threadId": "fx-klarna",
+          "callId": "toolu_fx_commit_busy_unsub1",
+          "trace": "Unsubscribing from Klarna"
+        },
+        {
+          "type": "speak",
+          "text": "From The Download — Good morning. Three stories today: chips, batteries and a new phone. Read on for the details.",
+          "kind": "intro",
+          "ref": {
+            "threadId": "fx-download"
+          }
+        },
+        {
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    },
+    {
+      "advanceMs": 10000,
+      "commit": {
+        "sessionId": "voice:fx-commit-busy",
+        "kind": "unsubscribe",
+        "id": "$last",
+        "concurrent": 2,
+        "expect": [
+          "done",
+          "busy"
+        ]
+      },
+      "events": [
+        {
+          "type": "pending_committed",
+          "id": "unsub-195hgc7",
+          "kind": "unsubscribe"
+        }
+      ]
+    },
+    {
+      "advanceMs": 3000,
+      "commit": {
+        "sessionId": "voice:fx-commit-busy",
+        "kind": "unsubscribe",
+        "id": "$last",
+        "expect": [
+          "gone"
+        ]
+      },
+      "events": [
+        {
+          "type": "pending_committed",
+          "id": "unsub-195hgc7",
+          "kind": "unsubscribe"
+        }
+      ]
+    },
+    {
+      "request": {
+        "sessionId": "voice:fx-commit-busy",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "text": "Unsubscribe from these.",
+        "voice": {
+          "attention": "screen",
+          "turnId": "fx-commit-busy-2",
+          "displayedThreadId": "fx-download"
+        }
+      },
+      "script": [
+        {
+          "toolCalls": [
+            {
+              "id": "toolu_fx_commit_busy_unsub2",
+              "name": "unsubscribe",
+              "args": {}
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "type": "tool_started",
+          "name": "unsubscribe",
+          "label": "Unsubscribing…",
+          "threadId": "fx-download",
+          "callId": "toolu_fx_commit_busy_unsub2"
+        },
+        {
+          "type": "pending_action",
+          "pending": {
+            "id": "unsub-1rekzav",
+            "kind": "unsubscribe",
+            "threadId": "fx-download",
+            "label": "Unsubscribing from The Download",
+            "commitAt": 1795793903000
+          }
+        },
+        {
+          "type": "speak",
+          "text": "",
+          "kind": "ack",
+          "ref": {
+            "threadId": "fx-download"
+          },
+          "earcon": "done"
+        },
+        {
+          "type": "focus",
+          "focus": {
+            "folder": "inbox",
+            "threadId": "fx-maya",
+            "queue": [
+              "fx-klarna",
+              "fx-download",
+              "fx-maya"
+            ],
+            "index": 2,
+            "queueSource": "voice",
+            "handled": [
+              "fx-klarna",
+              "fx-download"
+            ]
+          }
+        },
+        {
+          "type": "navigate",
+          "target": {
+            "kind": "thread",
+            "threadId": "fx-maya"
+          }
+        },
+        {
+          "type": "item",
+          "header": {
+            "threadId": "fx-maya",
+            "from": {
+              "name": "Maya Chen",
+              "email": "maya@example.edu"
+            },
+            "subject": "December lab schedule + room change",
+            "date": 1795780800000,
+            "snippet": "Hi all,\n\nThe Thursday section moves to SC 304 starting next ",
+            "messageCount": 1,
+            "unread": false,
+            "starred": false,
+            "hasAttachments": false,
+            "latestMessageId": "fx-maya-m1",
+            "inInbox": true,
+            "wordCount": 24,
+            "hasUnsubscribe": false,
+            "hasDraft": false,
+            "imageCount": 0,
+            "position": {
+              "index": 3,
+              "total": 3
+            }
+          }
+        },
+        {
+          "type": "tool_finished",
+          "name": "unsubscribe",
+          "label": "Unsubscribing…",
+          "ok": true,
+          "summary": "volatile",
+          "threadId": "fx-download",
+          "callId": "toolu_fx_commit_busy_unsub2",
+          "trace": "Unsubscribing from The Download"
+        },
+        {
+          "type": "speak",
+          "text": "From Maya Chen — Hi all, The Thursday section moves to SC 304 starting next week. Writeups for the final lab are due on December 12th. Thanks, Maya",
+          "kind": "intro",
+          "ref": {
+            "threadId": "fx-maya"
+          }
+        },
+        {
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    },
+    {
+      "request": {
+        "sessionId": "voice:fx-commit-busy",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "text": "Undo.",
+        "voice": {
+          "attention": "screen",
+          "turnId": "fx-commit-busy-3",
+          "displayedThreadId": "fx-maya"
+        }
+      },
+      "events": [
+        {
+          "type": "tool_started",
+          "name": "undo",
+          "label": "Undoing…",
+          "threadId": "fx-maya",
+          "callId": "toolu_reflex_volatile"
+        },
+        {
+          "type": "pending_cancelled",
+          "id": "unsub-1rekzav",
+          "kind": "unsubscribe"
+        },
+        {
+          "type": "undone",
+          "label": "Unsubscribing from The Download",
+          "kind": "unsubscribe",
+          "threadIds": [
+            "fx-download"
+          ],
+          "refocused": true
+        },
+        {
+          "type": "speak",
+          "text": "Undone.",
+          "kind": "ack",
+          "ref": {
+            "threadId": "fx-download"
+          },
+          "earcon": "undo"
+        },
+        {
+          "type": "focus",
+          "focus": {
+            "folder": "inbox",
+            "threadId": "fx-download",
+            "queue": [
+              "fx-klarna",
+              "fx-download",
+              "fx-maya"
+            ],
+            "index": 1,
+            "queueSource": "voice",
+            "handled": [
+              "fx-klarna"
+            ]
+          }
+        },
+        {
+          "type": "navigate",
+          "target": {
+            "kind": "thread",
+            "threadId": "fx-download"
+          }
+        },
+        {
+          "type": "item",
+          "header": {
+            "threadId": "fx-download",
+            "from": {
+              "name": "The Download",
+              "email": "hello@download.example"
+            },
+            "subject": "Your morning tech briefing",
+            "date": 1795777200000,
+            "snippet": "Good morning. Three stories today: chips, batteries and a ne",
+            "messageCount": 1,
+            "unread": false,
+            "starred": false,
+            "hasAttachments": false,
+            "latestMessageId": "fx-download-m1",
+            "inInbox": true,
+            "wordCount": 16,
+            "hasUnsubscribe": true,
+            "hasDraft": false,
+            "imageCount": 0,
+            "position": {
+              "index": 2,
+              "total": 3
+            }
+          }
+        },
+        {
+          "type": "tool_finished",
+          "name": "undo",
+          "label": "Undoing…",
+          "ok": true,
+          "summary": "volatile",
+          "threadId": "fx-maya",
+          "callId": "toolu_reflex_volatile",
+          "trace": "Stopped the unsubscribe from The Download"
+        },
+        {
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    },
+    {
+      "advanceMs": 10000,
+      "commit": {
+        "sessionId": "voice:fx-commit-busy",
+        "kind": "unsubscribe",
+        "id": "$last",
+        "expect": [
+          "gone"
+        ]
+      },
+      "events": [
+        {
+          "type": "pending_cancelled",
+          "id": "unsub-1rekzav",
+          "kind": "unsubscribe"
+        }
+      ]
+    }
+  ]
+}

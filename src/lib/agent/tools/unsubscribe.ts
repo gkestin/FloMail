@@ -3,9 +3,10 @@
  *
  * "Unsubscribe" (the user's own words — T5 gate — or the card's button) on an RFC 8058
  * one-click list: the email is archived at once (the card leaves like an archive), and
- * the request waits 10 s in the session's own `pendingUnsubscribe` field (written
- * through, like pendingSend) — pinned in the outcome slot, undoable. The client commits
- * at commitAt (POST /api/agent/commit-pending); a cron job (pending-unsubscribes) is the
+ * the request waits 10 s in the session's `pendingUnsubscribes` map under its own id
+ * (written by transaction, pending-unsubscribes.ts; several may wait at once) — pinned in
+ * the outcome slot, undoable. The client commits each at its commitAt (POST
+ * /api/agent/commit-pending with the id); a cron job (pending-unsubscribes) is the
  * backstop; both run commitPendingUnsubscribe (unsubscribe-commit.ts). The commit is
  * silent; only a failure is said and shown, and then the email comes back to the inbox.
  *
@@ -15,12 +16,13 @@
  */
 import { mailOf } from '../mail-backend';
 import { makeOffer } from '../offers';
-import { replaceSessionFields, getSession } from '../session';
+import { isClaimed, newestPending, pendingUnsubscribesOf } from '../pending';
+import { armPendingUnsubscribe, cancelPendingUnsubscribeTx } from '../pending-unsubscribes';
 import { isBrief, numberWord, undoAck } from '../speech-policy';
 import { plainLabel } from '../text';
-import type { AgentContext, AgentTool, PendingActionView, ToolResult, UndoEntry } from '../types';
+import type { AgentContext, AgentSession, AgentTool, PendingActionView, ToolResult, UndoEntry } from '../types';
 import { advanceAfterRemoval, arriveAt, continueInVoice, NO_ADVANCE, reinsertAfterCurrent, setFocus, unflag } from './focus';
-import { errorText, fail, isToolResult, requireTargetThread, spokenFirstName } from './helpers';
+import { errorText, fail, isToolResult, requireTargetThread, spokenFirstName, spokenFullName } from './helpers';
 import { recordAction, speakAck } from './record';
 import { isJustLeft } from './actions';
 import { turnSeed } from './results';
@@ -43,6 +45,8 @@ export interface PendingUnsubscribe {
   alsoArchive?: number;
   /** The email was in the inbox and this archived it (cancel / failure put it back). */
   archived: boolean;
+  /** It was the email in focus when asked (only then can an undo bring the user back to it). Absent = yes. */
+  fromFocus?: boolean;
   committing?: boolean;
   committingAt?: number;
   attempts?: number;
@@ -88,7 +92,8 @@ async function unsubscribeEmail(ctx: AgentContext, args: Record<string, unknown>
   if (isToolResult(thread)) return thread;
   const messages = [...thread.messages].reverse();
   const last = messages.find((m) => m.listUnsubscribe) || messages[0];
-  const who = spokenFirstName(thread);
+  // A list is an organisation ("The Download"), not a person: its whole name.
+  const who = spokenFullName(thread);
   const sender = { ...(last?.from?.name ? { name: plainLabel(last.from.name) } : {}), email: last?.from?.email || '' };
   if (!last?.listUnsubscribe) return offerArchiveInstead(ctx, thread.id, who, sender.email, "There's no unsubscribe link — want me to archive their mail instead?");
   const parsed = parseUnsubscribe(last.listUnsubscribe, last.listUnsubscribePost);
@@ -97,19 +102,21 @@ async function unsubscribeEmail(ctx: AgentContext, args: Record<string, unknown>
     // mailto: only — never send mail from the user's address (§13.2).
     return offerArchiveInstead(ctx, thread.id, who, sender.email, `${who} only takes unsubscribes by email — want me to archive their mail instead?`);
   }
-  const live = await getSession(ctx.uid, ctx.session.id).catch(() => null);
-  const waiting = live?.pendingUnsubscribe as PendingUnsubscribe | undefined;
-  if (waiting && !waiting.committing && waiting.commitAt + 60_000 > Date.now()) return fail(`An unsubscribe (${waiting.who}) is still waiting — try again in a few seconds.`);
-  const others = (await inboxFrom(ctx, sender.email)).filter((id) => id !== thread.id);
+  // Several may wait at once (newsletter triage); the same email twice is one.
+  const already = pendingUnsubscribesOf(ctx.session).find((p) => p.threadId === thread.id);
+  if (already) return { content: `Already unsubscribing from ${who} (it goes through in a few seconds; "undo" stops it).`, spoken: `Already unsubscribing from ${who}.`, endTurn: true };
   const wasInInbox = (thread.labels || []).includes('INBOX');
-  if (wasInInbox) {
-    try {
-      await mailOf(ctx).archive(thread.id);
-    } catch (e) {
-      return { ...fail(`Could not archive it: ${errorText(e)}. Nothing was unsubscribed.`), retryable: true };
-    }
-    thread.labels = (thread.labels || []).filter((l) => l !== 'INBOX');
-  }
+  // The archive and the look for the sender's other inbox mail go together (one round trip less).
+  const [archived, inbox] = await Promise.all([
+    wasInInbox ? mailOf(ctx).archive(thread.id).then(() => null, (e: unknown) => e) : Promise.resolve(null),
+    inboxFrom(ctx, sender.email),
+  ]);
+  if (archived) return { ...fail(`Could not archive it: ${errorText(archived)}. Nothing was unsubscribed.`), retryable: true };
+  if (wasInInbox) thread.labels = (thread.labels || []).filter((l) => l !== 'INBOX');
+  const others = inbox.filter((id) => id !== thread.id);
+  const putBack = async (): Promise<void> => {
+    if (wasInInbox) await mailOf(ctx).moveToInbox(thread.id).catch(() => undefined);
+  };
   const now = Date.now();
   const pending: PendingUnsubscribe = {
     id: pendingId(`${ctx.session.id}|${thread.id}|${turnSeed(ctx)}`),
@@ -122,15 +129,22 @@ async function unsubscribeEmail(ctx: AgentContext, args: Record<string, unknown>
     createdAt: now,
     ...(others.length ? { alsoArchive: others.length } : {}),
     archived: wasInInbox,
+    ...(thread.id === ctx.session.focus.threadId ? {} : { fromFocus: false }),
   };
-  // Written through before the screen hears of it: the commit endpoint and the cron job must find it.
+  // Held by transaction (by id) before the screen hears of it: the commit endpoint and the cron job must find it.
+  let armed: Awaited<ReturnType<typeof armPendingUnsubscribe>>;
   try {
-    await replaceSessionFields(ctx.uid, ctx.session.id, { pendingUnsubscribe: pending });
+    armed = await armPendingUnsubscribe(ctx.uid, ctx.session.id, pending, now);
   } catch (e) {
-    if (wasInInbox) await mailOf(ctx).moveToInbox(thread.id).catch(() => undefined);
+    await putBack();
     return fail(`Could not hold the unsubscribe (${errorText(e)}); nothing was done.`);
   }
-  ctx.session.pendingUnsubscribe = pending;
+  if (armed.outcome === 'duplicate') return { content: `Already unsubscribing from ${who}.`, spoken: `Already unsubscribing from ${who}.`, endTurn: true };
+  if (armed.outcome !== 'armed') {
+    await putBack();
+    return fail(armed.outcome === 'full' ? 'Too many unsubscribes are waiting — try again in a few seconds. Nothing was done.' : 'Could not hold the unsubscribe; nothing was done.');
+  }
+  ctx.session.pendingUnsubscribes = { ...(ctx.session.pendingUnsubscribes || {}), [pending.id]: pending };
   ctx.emit({ type: 'pending_action', pending: pendingView(pending) });
   const full = !isBrief(ctx.attention);
   const offer = others.length ? ` Want me to archive the other ${numberWord(others.length)} from ${who} too?` : '';
@@ -148,34 +162,43 @@ export const unsubscribeEmailTool: AgentTool = {
   input_schema: { type: 'object', properties: {} },
   statusLabel: 'Unsubscribing…',
   internal: true,
+  modes: ['voice'],
   execute: unsubscribeEmail,
 };
 
 /**
- * "Undo" while an unsubscribe is pending (pending items first, §14.1): the request is
- * dropped (a transaction — the committer may have claimed it), the email comes back.
- * When it is not the newest action, the line names it and says what the next undo does.
+ * "Undo" while an unsubscribe is pending (pending items first, §14.1): THIS item is dropped (a
+ * transaction by id — the committer may have claimed it), the email comes back. When something
+ * else is still waiting or it is not the newest action, the line says what the next undo does.
  */
-export async function cancelUnsubscribe(ctx: AgentContext, pending: PendingUnsubscribe, stack: UndoEntry[]): Promise<ToolResult> {
-  const { cancelPendingUnsubscribeTx } = await import('../unsubscribe-commit');
+export async function cancelUnsubscribe(ctx: AgentContext, pending: PendingUnsubscribe, stack: UndoEntry[], live?: AgentSession | null): Promise<ToolResult> {
   const outcome = await cancelPendingUnsubscribeTx(ctx.uid, ctx.session.id, pending.id);
-  if (outcome === 'committing' || outcome === 'gone') {
-    const line = outcome === 'gone' ? 'Too late — you are already unsubscribed.' : 'Too late — it is going through right now.';
+  if (outcome.outcome !== 'cancelled') {
+    const line = outcome.outcome === 'committing' ? 'Too late — it is going through right now.' : outcome.was === 'cancelled' ? 'That one is already stopped.' : outcome.was === 'failed' ? "That one didn't go through — the email is back in your inbox." : 'Too late — you are already unsubscribed.';
     return { content: `Could not stop it: ${line}`, spoken: line, endTurn: true };
   }
-  ctx.session.pendingUnsubscribe = undefined;
+  if (ctx.session.pendingUnsubscribes?.[pending.id]) {
+    const { [pending.id]: _gone, ...rest } = ctx.session.pendingUnsubscribes;
+    void _gone;
+    ctx.session.pendingUnsubscribes = rest;
+  }
   if (pending.archived) await mailOf(ctx).moveToInbox(pending.threadId).catch((e) => console.warn('[unsubscribe] move back failed', errorText(e)));
   const thread = await ctx.getThread(pending.threadId).catch(() => null);
   if (thread && pending.archived) thread.labels = [...new Set([...(thread.labels || []), 'INBOX'])];
   const newest = !stack.some((e) => e.at > pending.createdAt);
   const focus = ctx.session.focus;
   const entry: UndoEntry = { id: pending.id, kind: 'archive', threadIds: [pending.threadId], label: pending.label, at: pending.createdAt, focusFrom: pending.threadId };
-  const refocused = pending.archived && isJustLeft(entry, focus, newest);
+  const refocused = pending.archived && pending.fromFocus !== false && isJustLeft(entry, focus, newest);
   ctx.emit({ type: 'pending_cancelled', id: pending.id, kind: 'unsubscribe' });
   ctx.emit({ type: 'undone', label: pending.label, kind: 'unsubscribe', threadIds: [pending.threadId], refocused });
+  // What the next "undo" does: the next pending item, else the newest action on the stack.
+  const left = live ? newestPending({ ...live, pendingUnsubscribes: Object.fromEntries(pendingUnsubscribesOf(live).filter((p) => p.id !== pending.id).map((p) => [p.id, p])), pendingUnsubscribe: undefined }) : null;
   const top = stack[stack.length - 1];
   let text: string;
-  if (!newest && top) {
+  if (left?.kind === 'send') text = `Stopped the ${pending.who} unsubscribe — say undo again to stop the send.`;
+  else if (left?.kind === 'reminder') text = `Stopped the ${pending.who} unsubscribe — say undo again to drop the reminder.`;
+  else if (left?.kind === 'unsubscribe' && !isClaimed(left.item)) text = `Stopped the ${pending.who} unsubscribe — say undo again for ${left.item.who}.`;
+  else if (!newest && top) {
     const topThread = await ctx.getThread(top.threadIds[0]).catch(() => null);
     text = `Stopped the ${pending.who} unsubscribe — say undo again for ${spokenFirstName(topThread)}'s.`;
   } else text = undoAck({ kind: 'unsubscribe', who: pending.who }, ctx.attention, ctx.voiceStyle).text;

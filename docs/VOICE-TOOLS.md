@@ -228,7 +228,7 @@ Haiku 5.5 (thinking off) for every conversational call; Sonnet 5.5 only inside t
 8. **Catch-up = a `results` kind** (`kind:'catch_up'`, `mode:'queue'`, `since`), not a separate card or queue type. "Since" defaults to the start of the last voice session (store `users/{uid}.lastVoiceSessionAt`) or 9 AM today, whichever is later; when the catch-up queue runs out: "That's everything since 9." and focus returns to the triage queue.
 
 **Unsubscribe**
-9. Commit is silent (only a failure is spoken and shown). The "also archive the other 6" offer is made at command time: Full says it; the pending row carries "Also archive 6". Storage: a separate `pendingUnsubscribe` field with its own index and cron job sharing the commit code; the existing `send_*` events stay unchanged.
+9. Commit is silent (only a failure is spoken and shown). The "also archive the other 6" offer is made at command time: Full says it; the pending row carries "Also archive 6". Storage: a separate `pendingUnsubscribes` map **by id** (several may wait at once — newsletter triage), written only by transactions guarded by the id (arm / claim / settle / cancel), with `pendingUnsubscribeDueAt` (the earliest commitAt) for the cron job's index and `unsubscribeOutcomes` so a late commit or undo is told what became of the item; the commit request names its id (C0.2); the cron job shares the commit code; the existing `send_*` events stay unchanged.
 
 **Follow-up**
 10. A reminder on a brand-new email rides on the pending send and is written by the committer after the send succeeds; "a reply" = a message later than the sent message's `internalDate`, not from the user, not auto-generated.
