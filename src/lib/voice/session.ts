@@ -10,6 +10,7 @@
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { useNativeVoiceSession } from '@/hooks/useNativeVoiceSession';
 import type { UIEvent } from '@/lib/agent/types';
+import type { CardAction } from './contract';
 import { isNative } from '@/lib/native';
 import { VoiceEngine, type ReducerBridge, type SpeechBoundary, type TurnContext, type UndoSendResult, type VoiceTransport, type VoiceView } from './engine';
 import type { VoicePrefs } from './providers';
@@ -59,6 +60,10 @@ export interface VoiceSessionApi extends VoiceView {
   typing: () => void;
   /** The user opened another thread by hand. */
   focusChanged: () => void;
+  /** A card button / key as a `card_action` turn (after interrupt-and-drain). */
+  cardAction: (action: CardAction) => void;
+  /** Mic only; speech goes on. */
+  setMuted: (on: boolean) => void;
   /** Mic level (0..1) per 80 ms frame. */
   onLevel: (fn: (level: number) => void) => () => void;
   /** Dev harness: audio positions right now. */
@@ -69,7 +74,7 @@ export interface VoiceSessionApi extends VoiceView {
   engine: VoiceEngine | null;
 }
 
-const IDLE_VIEW: VoiceView = { state: 'idle', error: null, needsGesture: false, stt: null, tts: null, timings: null };
+const IDLE_VIEW: VoiceView = { state: 'idle', error: null, needsGesture: false, muted: false, stt: null, tts: null, timings: null };
 
 export function useVoiceSession(opts: UseVoiceSessionOptions): VoiceSessionApi {
   const optsRef = useRef(opts);
@@ -147,6 +152,8 @@ export function useVoiceSession(opts: UseVoiceSessionOptions): VoiceSessionApi {
       sendText: (text) => e()?.sendText(text),
       typing: () => e()?.typing(),
       focusChanged: () => e()?.focusChanged(),
+      cardAction: (action) => e()?.cardAction(action),
+      setMuted: (on) => e()?.setMuted(on),
       onLevel: (fn) => e()?.onLevel(fn) ?? (() => undefined),
       debug: () => e()?.debug() ?? null,
       onBoundary: (fn) => e()?.onBoundary(fn) ?? (() => undefined),

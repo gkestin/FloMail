@@ -1,0 +1,289 @@
+'use client';
+
+/**
+ * The email card (T0, docs/VOICE-UX.md §4) and the inbox card. Spoken words
+ * land IN the card: the intro fills / highlights the gist, answers become
+ * notes, a short email's body is what the intro reads. T1 (cyan side bar) is
+ * the one thing being spoken right now; at most one at a time.
+ */
+import { memo, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import type { EmailDraft, EmailMessage } from '@/types';
+import type { InboxBrief } from '@/lib/agent/types';
+import { FLASH_MS, visibleNotes, type VoiceCard, type VoiceNote } from '@/lib/agent/view-model';
+import type { RevealStore } from '@/lib/voice/store';
+import { useReveal } from '@/lib/voice/session';
+import { messageBodyText, stripQuotedAndSignature } from '@/lib/agent/text';
+import { Icon } from './icons';
+import { avatarColor, initialOf, readDuration, timeLabel, type CardModel } from './model';
+import s from './focus.module.css';
+
+/** True while the caption `key` is being spoken (T1). */
+export function useSpeaking(reveals: RevealStore, key: string | undefined): boolean {
+  const reveal = useReveal(reveals, key ?? '\u0000');
+  return !!key && reveal?.status === 'speaking';
+}
+
+function Header({ model, flash, inInbox, onMoveToInbox }: { model: CardModel; flash?: VoiceCard['flash']; inInbox: boolean; onMoveToInbox: () => void }) {
+  const [open, setOpen] = useState(false);
+  const flashing = !!flash && Date.now() - flash.at < FLASH_MS;
+  const [, rerender] = useState(0);
+  useLayoutEffect(() => {
+    if (!flashing) return;
+    const timer = setTimeout(() => rerender((n) => n + 1), FLASH_MS - (Date.now() - (flash?.at ?? 0)) + 20);
+    return () => clearTimeout(timer);
+  }, [flashing, flash]);
+  return (
+    <>
+      <div className={s.hdr}>
+        <div className={s.av} style={{ background: model.color }} aria-hidden="true">
+          {model.initial}
+        </div>
+        <div className={s.whoRow}>
+          <div className={s.sender} data-testid="vf-sender">
+            {model.unread && <i className={s.unreadDot} aria-label="Unread" />}
+            {model.sender}
+          </div>
+          <div className={s.meta}>
+            {[model.time, `${model.count} ${model.count === 1 ? 'msg' : 'msgs'}`].filter(Boolean).join(' · ')}
+          </div>
+        </div>
+      </div>
+      <h2 className={[s.subject, open ? s.subjectOpen : ''].join(' ')} tabIndex={-1} data-voice-heading="1" onClick={() => setOpen((o) => !o)} data-testid="vf-subject">
+        {model.subject}
+        {(model.starred && !flashing) || model.attachments ? (
+          <span className={s.badges}>
+            {model.starred && !flashing && <span aria-label="Starred">★</span>}
+            {model.attachments > 0 && <span aria-label={`${model.attachments} attachments`}>📎 {model.attachments}</span>}
+          </span>
+        ) : null}
+      </h2>
+      {flashing && (
+        <div className={s.inline} data-testid="vf-inline">
+          {flash?.text}
+        </div>
+      )}
+      {!inInbox && (
+        <div className={s.inline} data-testid="vf-inline">
+          Archived ·{' '}
+          <button onClick={onMoveToInbox} data-testid="vf-move-to-inbox">
+            Move to inbox
+          </button>
+        </div>
+      )}
+    </>
+  );
+}
+
+/** The gist line: the header's gist at once, or the intro's words as they are spoken (no skeleton). */
+function Gist({ card, reveals }: { card: VoiceCard; reveals: RevealStore }) {
+  const gist = card.gist;
+  const reveal = useReveal(reveals, gist?.key ?? '\u0000');
+  if (!gist) return null;
+  const speaking = !!gist.key && reveal?.status === 'speaking';
+  const fromSpeech = !!gist.key && !card.header?.gist;
+  let shown = gist.text;
+  let rest = '';
+  if (fromSpeech && reveal && reveal.status !== 'done' && reveal.status !== 'interrupted') {
+    const n = Math.max(0, reveal.chars - (gist.from ?? 0));
+    shown = gist.text.slice(0, n);
+    rest = gist.text.slice(n);
+  }
+  return (
+    <div className={[s.gist, speaking ? s.t1 : ''].join(' ')} data-testid="vf-gist" data-t1={speaking ? '1' : '0'}>
+      {shown}
+      {rest && <span className={s.unspoken}>{rest}</span>}
+    </div>
+  );
+}
+
+function Note({ note, reveals }: { note: VoiceNote; reveals: RevealStore }) {
+  const reveal = useReveal(reveals, note.key);
+  const speaking = reveal?.status === 'speaking';
+  let text = note.text;
+  if (reveal && (reveal.status === 'speaking' || reveal.status === 'pending' || reveal.status === 'interrupted')) {
+    const n = Math.max(0, reveal.chars - (note.from ?? 0));
+    text = note.text.slice(0, n);
+  }
+  if (!text.trim() && !note.request) return null;
+  return (
+    <div data-testid="vf-note" data-t1={speaking ? '1' : '0'}>
+      {note.request && <div className={s.noteQ}>You · {note.request}</div>}
+      <div className={[s.noteA, speaking ? s.t1 : ''].join(' ')}>{text}</div>
+    </div>
+  );
+}
+
+function Notes({ card, reveals }: { card: VoiceCard; reveals: RevealStore }) {
+  const [all, setAll] = useState(false);
+  if (!card.notes.length) return null;
+  const { hidden, notes } = all ? { hidden: 0, notes: card.notes } : visibleNotes(card);
+  return (
+    <div className={s.notes}>
+      {hidden > 0 && (
+        <button className={s.moreNotes} onClick={() => setAll(true)}>
+          {hidden} earlier {hidden === 1 ? 'note' : 'notes'}
+        </button>
+      )}
+      {notes.map((n) => (
+        <Note key={n.id} note={n} reveals={reveals} />
+      ))}
+    </div>
+  );
+}
+
+function DraftBlock({ draft, sending, speaking }: { draft: EmailDraft; sending: boolean; speaking: boolean }) {
+  const to = draft.to.map((a) => a.split('@')[0]).join(', ');
+  return (
+    <div className={[s.draft, speaking ? s.t1 : '', sending ? s.draftDim : ''].join(' ')} data-testid="vf-draft">
+      <div className={s.draftH}>
+        {draft.type === 'reply' ? 'Reply to' : draft.type === 'forward' ? 'Forward to' : 'To'} {to}
+        {draft.type === 'new' && draft.subject ? ` · ${draft.subject}` : ''}
+      </div>
+      <div className={s.draftB}>{draft.body}</div>
+      <div className={s.draftS}>
+        {sending ? (
+          <>
+            <Icon name="clock" small />
+            Sending…
+          </>
+        ) : (
+          'Draft · not sent'
+        )}
+      </div>
+    </div>
+  );
+}
+
+function Earlier({ messages, onClose }: { messages: EmailMessage[]; onClose: () => void }) {
+  const [open, setOpen] = useState<string | null>(null);
+  return (
+    <div className={s.earlier}>
+      {messages.map((m) => (
+        <div key={m.id}>
+          <button className={[s.earlierRow, ''].join(' ')} style={{ width: '100%' }} onClick={() => setOpen((o) => (o === m.id ? null : m.id))}>
+            <span>{m.from?.name || m.from?.email}</span>
+            <span>{timeLabel(Date.parse(m.date))}</span>
+          </button>
+          {open === m.id && <div className={s.earlierBody}>{stripQuotedAndSignature(messageBodyText(m)).trim() || m.snippet}</div>}
+        </div>
+      ))}
+      <button className={s.moreNotes} onClick={onClose}>
+        Hide earlier messages
+      </button>
+    </div>
+  );
+}
+
+export interface EmailCardProps {
+  model: CardModel;
+  card: VoiceCard | null;
+  draft: EmailDraft | null;
+  sending: boolean;
+  reveals: RevealStore;
+  speed: number;
+  onRead: () => void;
+  onMoveToInbox: () => void;
+  /** Rendered after the body (the reading controller's tint lives on these paragraphs). */
+  bodyRef?: (el: HTMLDivElement | null) => void;
+}
+
+/** The focus card's scroll content (header → gist → body → read row → notes → draft). */
+export const EmailCardContent = memo(function EmailCardContent({ model, card, draft, sending, reveals, speed, onRead, onMoveToInbox, bodyRef }: EmailCardProps) {
+  const [earlierOpen, setEarlierOpen] = useState(false);
+  const previewRef = useRef<HTMLDivElement | null>(null);
+  const introSpeaking = useSpeaking(reveals, card?.introKey);
+  const bodySpoken = introSpeaking && !model.showGist;
+  // Elastic body (§4.3): the whole message when it fits; fade only when clipped. Measured, not observed.
+  useLayoutEffect(() => {
+    const el = previewRef.current;
+    if (!el) return;
+    const measure = (): void => {
+      el.classList.toggle(s.previewOver, el.scrollHeight > el.clientHeight + 2);
+    };
+    measure();
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  });
+  const imagesOnly = model.wordCount === 0 && model.images > 0;
+  return (
+    <>
+      <Header model={model} flash={card?.flash} inInbox={model.inInbox} onMoveToInbox={onMoveToInbox} />
+      {model.showGist && card && <Gist card={card} reveals={reveals} />}
+      <div className={s.sep} />
+      <div
+        ref={(el) => {
+          previewRef.current = el;
+          bodyRef?.(el);
+        }}
+        className={[s.preview, bodySpoken ? `${s.t1} ${s.previewSpk}` : ''].join(' ')}
+        onClick={onRead}
+        data-testid="vf-body"
+        data-t1={bodySpoken ? '1' : '0'}
+      >
+        {model.paragraphs.map((p, i) => (
+          <p key={i} data-para={i}>
+            {p}
+          </p>
+        ))}
+      </div>
+      <div className={s.readrow}>
+        {imagesOnly ? (
+          <span className={[s.tbtn, s.tbtnMuted].join(' ')} style={{ marginLeft: -10 }}>
+            {model.images} images · Original
+          </span>
+        ) : (
+          <button className={s.tbtn} onClick={onRead} data-testid="vf-read">
+            <Icon name="play" small />
+            Read · {readDuration(model.wordCount, speed)}
+          </button>
+        )}
+        {model.earlier.length > 0 && (
+          <button className={[s.tbtn, s.tbtnMuted].join(' ')} onClick={() => setEarlierOpen((o) => !o)}>
+            Earlier ({model.earlier.length})
+          </button>
+        )}
+      </div>
+      {earlierOpen && <Earlier messages={model.earlier} onClose={() => setEarlierOpen(false)} />}
+      {card && <Notes card={card} reveals={reveals} />}
+      {draft && <DraftBlock draft={draft} sending={sending} speaking={false} />}
+    </>
+  );
+});
+
+export interface InboxRow {
+  threadId: string;
+  name: string;
+  why: string;
+  email?: string;
+}
+
+export function InboxCardContent({ brief, rows, total, onOpen, notes }: { brief: InboxBrief | null; rows: InboxRow[]; total: number; onOpen: (threadId: string) => void; notes?: ReactNode }) {
+  const counts = brief ? `${brief.counts.needs_you} need you · ${brief.counts.fyi} FYI · ${brief.counts.noise} noise` : total ? `${total} in the queue` : '';
+  return (
+    <>
+      <div className={s.inboxH}>Inbox</div>
+      {counts && <div className={s.counts}>{counts}</div>}
+      {rows.length > 0 ? (
+        <>
+          <div className={s.lbl}>{brief ? 'Needs you' : 'Next up'}</div>
+          {rows.map((r) => (
+            <button key={r.threadId} className={s.row} onClick={() => onOpen(r.threadId)} data-testid="vf-inbox-row">
+              <div className={s.av} style={{ background: avatarColor(r.email ?? r.name) }} aria-hidden="true">
+                {initialOf(r.name)}
+              </div>
+              <div style={{ minWidth: 0 }}>
+                <div className={s.rowN}>{r.name}</div>
+                <div className={s.rowW}>{r.why}</div>
+              </div>
+            </button>
+          ))}
+        </>
+      ) : (
+        <div className={s.empty} data-testid="vf-caught-up">
+          You&rsquo;re all caught up
+        </div>
+      )}
+      {notes}
+    </>
+  );
+}

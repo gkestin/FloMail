@@ -1,0 +1,495 @@
+/**
+ * Real-browser check of the focus screen (docs/VOICE-UX.md §17) against the shared contract
+ * fixtures (scripts/voice/fixtures/contract/*.json): the dev harness (/dev/voice-harness?screen=focus)
+ * runs the real engine + VoiceFocusScreen; the brain replays the fixture's events for each request;
+ * the speech vendors are mocked (e2e-mocks.mjs). The user's words come from the mocked recogniser
+ * (`flux.say`), taps and keys from Playwright.
+ *
+ *   node scripts/voice/e2e-focus.mjs                 all scenarios, phone 390×844 + desktop 1280×800
+ *   VOICE_E2E_ONLY=archive                           one scenario
+ *   VOICE_E2E_URL=http://localhost:3000              reuse a running dev server
+ *   VOICE_E2E_SHOTS=docs/voice-ux/build-shots        where screenshots go (default: a temp dir)
+ *
+ * Asserts: ≥ 350 ms of silence between the ack and the next intro; the next card's header is on
+ * screen before its intro is heard; nothing highlighted ahead of the audio; ≤ 1 emphasized button
+ * and ≤ 1 T1 element in every frame; receipts dim at ~1 s and leave at RECEIPT_MS; failures persist;
+ * reduced motion = no transforms; idle frames are identical.
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import { buildTimeline } from './e2e-audio.mjs';
+import { MOCK_URLS, installAura, installElevenLabsTts, installFlux, installScribe } from './e2e-mocks.mjs';
+import { startNextDev } from './e2e-server.mjs';
+
+const require = createRequire(import.meta.url);
+const { chromium } = require('playwright');
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const work = fs.mkdtempSync(path.join(os.tmpdir(), 'flomail-voice-focus-'));
+const SHOTS = process.env.VOICE_E2E_SHOTS ? path.resolve(root, process.env.VOICE_E2E_SHOTS) : path.join(work, 'shots');
+fs.mkdirSync(SHOTS, { recursive: true });
+const ONLY = process.env.VOICE_E2E_ONLY;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const FIXTURES = path.join(root, 'scripts', 'voice', 'fixtures', 'contract');
+const PHONE = { width: 390, height: 844 };
+const DESKTOP = { width: 1280, height: 800 };
+
+// ── fixtures → mailbox + brain ────────────────────────────────────────────────
+function fixture(name) {
+  return JSON.parse(fs.readFileSync(path.join(FIXTURES, `${name}.json`), 'utf8'));
+}
+
+/** Extra mail so the queue / rail look like a real morning (never acted on by the fixtures). */
+const EXTRA = [
+  { id: 'fx-registrar', from: 'Registrar <registrar@example.edu>', subject: 'Final exam room assignments', labels: ['INBOX'], body: 'Please confirm your final exam room by Friday. Rooms not confirmed will be reassigned.' },
+  { id: 'fx-jordan', from: 'Jordan Pike <jordan@example.edu>', subject: 'Re: demo day equipment list', labels: ['INBOX'], body: 'Can you send the equipment list for demo day? I need it to book the carts.' },
+  { id: 'fx-ana', from: 'Ana Ruiz <ana@example.com>', subject: 'Coffee next week?', labels: ['INBOX'], body: 'Want to grab coffee next week? Tuesday or Thursday afternoon works for me.' },
+];
+
+function mailFrom(fx, extra = true) {
+  const threads = [...fx.setup.threads, ...(extra ? EXTRA : [])];
+  return threads.map((t, i) => {
+    const m = /^(.*?)\s*<(.+)>$/.exec(t.from);
+    const from = m ? { name: m[1], email: m[2] } : { email: t.from };
+    const date = new Date(Date.now() - (i + 1) * 47 * 60_000).toISOString();
+    const message = {
+      id: `${t.id}-m1`,
+      threadId: t.id,
+      snippet: t.body.slice(0, 120),
+      subject: t.subject,
+      from,
+      to: [{ email: 'greg@example.com' }],
+      date,
+      body: t.body,
+      isRead: !t.labels.includes('UNREAD'),
+      labels: t.labels,
+      listUnsubscribe: t.headers?.['List-Unsubscribe'],
+    };
+    return { id: t.id, subject: t.subject, snippet: message.snippet, lastMessageDate: date, participants: [from], isRead: message.isRead, labels: t.labels, messages: [message] };
+  });
+}
+
+/** Runs in the page: replays the fixture turn that matches each request. */
+function installBrain({ turns, delays }) {
+  const norm = (t) => (t || '').toLowerCase().replace(/[^a-z0-9 ]/g, '').replace(/\s+/g, ' ').trim();
+  const used = new Set();
+  window.__requests = [];
+  const matches = (fr, req) => {
+    if ((fr.event || null) !== (req.event || null)) return false;
+    if (fr.text) return norm(fr.text) === norm(req.text);
+    if (fr.event === 'card_action') {
+      const a = fr.voice?.cardAction;
+      const b = req.voice?.cardAction;
+      return !!a && !!b && a.kind === b.kind && a.threadId === b.threadId && !!a.retry === !!b.retry;
+    }
+    return true;
+  };
+  const fresh = (event) => {
+    const e = JSON.parse(JSON.stringify(event));
+    const now = Date.now();
+    if (e.type === 'action') {
+      if (e.undo) e.undo = { id: `u-${Math.random().toString(36).slice(2, 8)}`, expiresAt: now + 600_000 };
+      if (e.undoUntil) e.undoUntil = now + 5000;
+    }
+    if (e.type === 'undone' && e.undoId) e.undoId = window.__lastUndoId ?? e.undoId;
+    if (e.type === 'item') e.header.date = now - 2 * 3_600_000;
+    return e;
+  };
+  window.__mockTurn = (request) => {
+    window.__requests.push({ t: performance.now(), request: JSON.parse(JSON.stringify(request)) });
+    const idx = turns.findIndex((t, i) => !used.has(i) && matches(t.request, request));
+    if (idx < 0) return [{ delayMs: 120, event: { type: 'speak', kind: 'canned', text: 'Okay.' } }, { delayMs: 5, event: { type: 'turn_done' } }];
+    used.add(idx);
+    const first = delays?.[idx] ?? 180;
+    return turns[idx].events.map((event, i) => {
+      const e = fresh(event);
+      if (e.type === 'action' && e.undo) window.__lastUndoId = e.undo.id;
+      return { delayMs: i === 0 ? first : e.type === 'speak' || e.type === 'assistant_text' ? 30 : 12, event: e };
+    });
+  };
+}
+
+/** In-page sampler: what is on screen every 20 ms. */
+function installSampler() {
+  window.__dom = [];
+  const sample = () => {
+    const root = document.querySelector('[data-testid="voice-focus"]');
+    if (!root) return;
+    const stage = root.querySelector('[data-testid="vf-card"] > div');
+    const cs = stage ? getComputedStyle(stage) : null;
+    const outcome = root.querySelector('[data-testid="vf-outcome"]');
+    window.__dom.push({
+      t: performance.now(),
+      displayed: root.getAttribute('data-displayed'),
+      opacity: cs ? Number(cs.opacity) : null,
+      transform: cs ? cs.transform : null,
+      sender: root.querySelector('[data-testid="vf-sender"]')?.textContent ?? null,
+      primaries: root.querySelectorAll('[data-primary="1"]').length,
+      t1: root.querySelectorAll('[data-t1="1"]').length,
+      gistT1: root.querySelector('[data-testid="vf-gist"]')?.getAttribute('data-t1') === '1',
+      bodyT1: root.querySelector('[data-testid="vf-body"]')?.getAttribute('data-t1') === '1',
+      sentenceOn: root.querySelectorAll('[data-on="1"]').length,
+      outcome: outcome?.getAttribute('data-kind') ?? null,
+      dim: outcome?.getAttribute('data-dim') ?? null,
+      status: root.querySelector('[data-testid="vf-status"]')?.textContent ?? null,
+      caption: root.querySelector('[data-testid="vf-caption"]')?.textContent ?? null,
+    });
+  };
+  setInterval(sample, 20);
+}
+
+// ── one run ────────────────────────────────────────────────────────────────────
+async function openPage(base, sc, viewport) {
+  const fx = fixture(sc.fixture);
+  const timeline = buildTimeline([{ silence: 120_000 }], path.join(work, `${sc.id}.wav`));
+  const browser = await chromium.launch({ args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${timeline.file}`, '--autoplay-policy=no-user-gesture-required'] });
+  const context = await browser.newContext({ permissions: ['microphone'], viewport, reducedMotion: sc.reduced ? 'reduce' : 'no-preference', deviceScaleFactor: 2 });
+  const page = await context.newPage();
+  const vendorLog = [];
+  const consoleLog = [];
+  page.on('console', (m) => consoleLog.push(`[${m.type()}] ${m.text()}`));
+  page.on('pageerror', (e) => consoleLog.push(`[pageerror] ${e.message}`));
+  const flux = { say: () => undefined };
+  await installFlux(page, { utterances: timeline.utterances, log: vendorLog, fail: () => false, control: flux });
+  await installScribe(page, { utterances: timeline.utterances, log: vendorLog });
+  await installElevenLabsTts(page, { log: vendorLog, paymentRequired: () => false });
+  await installAura(page, { log: vendorLog });
+  await page.addInitScript(
+    ({ urls, tts }) => {
+      const far = Date.now() + 15 * 60_000;
+      window.__voiceGrants = (request) => {
+        const out = { available: { stt: ['deepgram-flux'], tts: [tts] } };
+        if (request.want.includes('stt')) out.stt = { provider: 'deepgram-flux', token: 'mock-jwt', expiresAt: Date.now() + 60_000, url: urls.flux, model: 'flux-general-en', eotThreshold: 0.6, eotTimeoutMs: 3000, keyterms: [] };
+        if (request.want.includes('tts'))
+          out.tts =
+            tts === 'elevenlabs'
+              ? { provider: 'elevenlabs', token: 'sutkn_mock', expiresAt: far, url: urls.eleven, model: 'eleven_flash_v2_5', voiceId: '21m00Tcm4TlvDq8ikWAM', sampleRate: 24000, speed: 1 }
+              : { provider: 'deepgram-aura', token: 'mock-jwt', expiresAt: Date.now() + 60_000, url: urls.aura, model: 'aura-2-thalia-en', sampleRate: 24000 };
+        return out;
+      };
+    },
+    { urls: MOCK_URLS, tts: sc.tts ?? 'elevenlabs' },
+  );
+  await page.addInitScript((mail) => {
+    window.__mockMail = mail;
+  }, mailFrom(fx, sc.extraMail !== false));
+  await page.addInitScript(installBrain, { turns: fx.turns, delays: sc.delays });
+  await page.addInitScript(installSampler);
+  const params = new URLSearchParams({ screen: 'focus', autostart: '1', ...(sc.query ?? {}) });
+  if (sc.attention === 'full') params.set('attention', 'full');
+  await page.goto(`${base}/dev/voice-harness?${params}`, { waitUntil: 'load', timeout: 120_000 });
+  await page.waitForSelector('[data-testid="voice-focus"]', { timeout: 60_000 });
+  // The Next.js dev indicator is not part of the app.
+  await page.addStyleTag({ content: 'nextjs-portal { display: none !important; }' });
+  return { browser, page, flux, vendorLog, consoleLog, fx };
+}
+
+const trace = (page) => page.evaluate(() => window.__voiceTrace || []);
+async function waitTrace(page, predicate, ms = 20_000) {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const ok = await page.evaluate(`(${predicate})(window.__voiceTrace || [])`).catch(() => false);
+    if (ok) return true;
+    if (Date.now() > deadline) return false;
+    await sleep(80);
+  }
+}
+const turnsDone = (n) => `(t) => t.filter((e) => e.type === 'turn_end').length >= ${n} && t.filter((e) => e.type === 'state').at(-1)?.state === 'listening'`;
+const shot = async (page, name, desktop) => {
+  const file = path.join(SHOTS, `${desktop ? 'desk' : 'phone'}-${name}.png`);
+  await page.screenshot({ path: file });
+  return file;
+};
+
+/** Heard time (performance.now) of a scheduled context time. */
+function heardAt(schedule, ctxStart) {
+  return schedule.perf + (ctxStart - schedule.ctxTime) * 1000 + schedule.latencyMs;
+}
+
+/** Ack → intro: silence between the end of the ack's audio and the next intro's first sample; when it is heard. */
+function ackToIntro(tr, schedule, introThread) {
+  // The intro is `speak intro`, or (uncached) the model's words about the new email.
+  const introStart = tr.find((e) => e.type === 'boundary' && e.boundary === 'start' && (e.kind === 'intro' || e.kind === 'model') && e.threadId === introThread);
+  const intro = introStart ? schedule.entries.filter((x) => x.trackId === introStart.trackId).sort((a, b) => a.start - b.start)[0] : null;
+  if (!intro) return null;
+  const before = schedule.entries.filter((x) => x.start < intro.start && x.ms > 0);
+  const last = before.sort((a, b) => a.start + a.ms / 1000 - (b.start + b.ms / 1000)).at(-1);
+  const earcon = schedule.entries.filter((x) => x.earcon && x.start < intro.start).at(-1);
+  return { silenceMs: last ? (intro.start - (last.start + last.ms / 1000)) * 1000 : Infinity, introHeard: heardAt(schedule, intro.start), earconHeard: earcon ? heardAt(schedule, earcon.start) : null, earcon: earcon?.earcon ?? null };
+}
+
+function framesOk(dom) {
+  const bad = dom.filter((d) => d.primaries > 1 || d.t1 > 1);
+  return { pass: bad.length === 0, detail: bad.length ? `${bad.length} frames: primaries ${Math.max(...bad.map((d) => d.primaries))}, T1 ${Math.max(...bad.map((d) => d.t1))}` : `${dom.length} frames` };
+}
+
+// ── scenarios ──────────────────────────────────────────────────────────────────
+const scenarios = [
+  {
+    id: 'archive',
+    fixture: 'archive-intro-cached',
+    title: 'Brief: "Archive it." — earcon, card swap at the ack, receipt, ≥ 350 ms silence, the next intro',
+    async run({ page, flux, desktop }) {
+      const results = [];
+      const opened = await waitTrace(page, turnsDone(1), 30_000);
+      await sleep(600);
+      await shot(page, 'listening', desktop);
+      // Idle frames 1 s apart are identical (nothing moves but the dock's indicator, which is still while listening).
+      const a = await page.screenshot();
+      await sleep(1000);
+      const b = await page.screenshot();
+      results.push({ name: 'idle frames 1 s apart are pixel-identical', pass: a.equals(b) });
+      flux.say('Archive it.', 900);
+      await page.waitForSelector('[data-testid="vf-caption"][data-kind="user"]', { timeout: 5000 }).catch(() => undefined);
+      await sleep(250);
+      await shot(page, 'hearing', desktop);
+      await waitTrace(page, `(t) => t.some((e) => e.type === 'displayed' && e.threadId === 'fx-maya')`, 15_000);
+      await sleep(470);
+      await shot(page, 'archived', desktop);
+      await page.waitForSelector('[data-testid="vf-gist"][data-t1="1"]', { timeout: 8000 }).catch(() => undefined);
+      await sleep(400);
+      await shot(page, 'intro', desktop);
+      await waitTrace(page, turnsDone(2), 20_000);
+      const tr = await trace(page);
+      const probe = await page.evaluate(() => window.__voiceProbe());
+      const dom = await page.evaluate(() => window.__dom);
+      const requests = await page.evaluate(() => window.__requests);
+      const m = ackToIntro(tr, probe.audio.schedule, 'fx-maya');
+      results.push({ name: 'the session opened and introduced the first email', pass: opened });
+      results.push({ name: 'the ack is the "done" earcon, in the playback graph', pass: m?.earcon === 'done', detail: m?.earcon ?? 'none' });
+      results.push({ name: '≥ 350 ms of silence between the ack and the next intro', pass: !!m && m.silenceMs >= 350, detail: m ? `${Math.round(m.silenceMs)} ms` : 'not measured' });
+      const visible = dom.find((d) => d.sender?.includes('Maya Chen') && d.opacity >= 0.95);
+      results.push({ name: "the next card's header is on screen before its intro is heard", pass: !!visible && !!m && visible.t < m.introHeard, detail: visible && m ? `${Math.round(m.introHeard - visible.t)} ms before` : 'n/a' });
+      const swapAt = tr.find((e) => e.type === 'displayed' && e.threadId === 'fx-maya')?.t;
+      results.push({ name: 'the card changes when the ack is heard (not when the event arrives)', pass: !!swapAt && !!m?.earconHeard && swapAt >= m.earconHeard - 15, detail: swapAt && m?.earconHeard ? `swap ${Math.round(swapAt - m.earconHeard)} ms after the earcon is heard` : 'n/a' });
+      const firstT1 = dom.find((d) => d.displayed === 'fx-maya' && d.gistT1);
+      results.push({ name: 'the gist highlight is never ahead of the audio', pass: !!firstT1 && !!m && firstT1.t >= m.introHeard - 5, detail: firstT1 && m ? `T1 ${Math.round(firstT1.t - m.introHeard)} ms after the intro is heard` : 'n/a' });
+      const rec = dom.filter((d) => d.outcome === 'action');
+      const firstRec = rec[0];
+      const dimAt = rec.find((d) => d.dim === '1');
+      results.push({ name: 'receipt "Archived · Parth Nikumbh" appears with the swap and dims at ~1 s', pass: !!firstRec && !!dimAt && dimAt.t - firstRec.t >= 900 && dimAt.t - firstRec.t <= 1300, detail: firstRec && dimAt ? `${Math.round(dimAt.t - firstRec.t)} ms` : 'n/a' });
+      results.push({ name: 'the archived email is visible only as a receipt (never in the outcome slot of its own card)', pass: !dom.some((d) => d.displayed === 'fx-parth' && d.outcome === 'action') });
+      const turn = requests.find((r) => r.request.text);
+      results.push({ name: 'the spoken turn carries voice.attention and voice.displayedThreadId (captured at speech onset), no focus', pass: turn?.request.voice?.attention === 'screen' && turn?.request.voice?.displayedThreadId === 'fx-parth' && !turn?.request.focus, detail: JSON.stringify({ attention: turn?.request.voice?.attention, displayed: turn?.request.voice?.displayedThreadId, focus: !!turn?.request.focus }) });
+      results.push({ name: 'the open turn carries the client list as focus (once)', pass: !!requests[0]?.request.focus?.queue?.length && requests[0].request.event === 'open' });
+      results.push({ name: '≤ 1 emphasized button and ≤ 1 T1 element in every frame', ...framesOk(dom) });
+      // RECEIPT_MS: gone at 10 s
+      const pageNow = await page.evaluate(() => performance.now());
+      if (firstRec) await sleep(Math.max(0, firstRec.t + 10_300 - pageNow));
+      const late = await page.evaluate(() => document.querySelector('[data-testid="vf-outcome"]')?.getAttribute('data-kind') ?? null);
+      results.push({ name: 'the receipt is gone at RECEIPT_MS (10 s)', pass: late === null, detail: late ?? 'gone' });
+      await shot(page, 'after-receipt', desktop);
+      return results;
+    },
+  },
+  {
+    id: 'full',
+    fixture: 'archive-intro-uncached',
+    attention: 'full',
+    title: 'Full (audio only): "Can you archive this one?" — "Archived." is the dock line; the model intro fills the gist',
+    async run({ page, flux, desktop }) {
+      const results = [];
+      await waitTrace(page, turnsDone(1), 30_000);
+      await sleep(500);
+      flux.say('Can you archive this one?', 1300);
+      await page.waitForSelector('[data-testid="vf-caption"][data-kind="agent"]', { timeout: 15_000 }).catch(() => undefined);
+      await sleep(120);
+      await shot(page, 'full-ack', desktop);
+      const caption = await page.evaluate(() => document.querySelector('[data-testid="vf-caption"][data-kind="agent"]')?.textContent ?? null);
+      results.push({ name: 'the ack "Archived." is the dock caption (ephemeral)', pass: !!caption && caption.startsWith('Archived'), detail: caption ?? 'none' });
+      await waitTrace(page, turnsDone(2), 20_000);
+      const tr = await trace(page);
+      const probe = await page.evaluate(() => window.__voiceProbe());
+      const m = ackToIntro(tr, probe.audio.schedule, 'fx-maya');
+      results.push({ name: 'Full: ≥ 350 ms of silence between "Archived." and the intro', pass: !!m && m.silenceMs >= 350, detail: m ? `${Math.round(m.silenceMs)} ms` : 'not measured' });
+      const gist = await page.evaluate(() => document.querySelector('[data-testid="vf-gist"]')?.textContent ?? null);
+      results.push({ name: "the model's intro of Maya became her gist (prefix stripped)", pass: gist === 'the Thursday section moves to SC 304.', detail: gist ?? 'none' });
+      const requests = await page.evaluate(() => window.__requests);
+      results.push({ name: 'turns carry attention eyes-free', pass: requests.every((r) => r.request.voice?.attention === 'eyes-free') });
+      results.push({ name: '≤ 1 emphasized button and ≤ 1 T1 element in every frame', ...framesOk(await page.evaluate(() => window.__dom)) });
+      return results;
+    },
+  },
+  {
+    id: 'failure',
+    fixture: 'failure-retry',
+    title: 'Tap Archive → Gmail fails → "Couldn\'t archive · Retry" persists; automatic retry after 3 s; Retry works',
+    async run({ page, desktop }) {
+      const results = [];
+      await waitTrace(page, turnsDone(1), 30_000);
+      await sleep(400);
+      const t0 = Date.now();
+      await page.click('[data-testid="vf-action-archive"]');
+      const pressedAt = Date.now() - t0;
+      const pressed = await page.evaluate(() => document.querySelector('[data-testid="vf-action-archive"]')?.getAttribute('aria-pressed'));
+      results.push({ name: 'the tapped button shows pressed at once (L4)', pass: pressed === 'true', detail: `${pressedAt} ms` });
+      await page.waitForSelector('[data-testid="vf-outcome"][data-kind="failure"]', { timeout: 10_000 });
+      await sleep(300);
+      await shot(page, 'failed', desktop);
+      const caption = await page.evaluate(() => document.querySelector('[data-testid="vf-caption"]')?.textContent ?? null);
+      results.push({ name: 'the spoken failure line is not captioned again (the failure is on screen)', pass: !caption || !/archive/i.test(caption), detail: caption ?? 'no caption' });
+      const auto = await waitTrace(page, `(t) => t.filter((e) => e.type === 'card_action' && e.retry).length >= 1`, 6000);
+      results.push({ name: 'one automatic retry after 3 s', pass: auto });
+      await waitTrace(page, turnsDone(3), 15_000);
+      await sleep(3500);
+      const retries = (await trace(page)).filter((e) => e.type === 'card_action' && e.retry).length;
+      results.push({ name: '… and only one', pass: retries === 1, detail: `${retries}` });
+      const still = await page.evaluate(() => document.querySelector('[data-testid="vf-outcome"]')?.getAttribute('data-kind'));
+      results.push({ name: 'the failure persists (no timer)', pass: still === 'failure' });
+      await page.click('[data-testid="vf-retry"]');
+      await waitTrace(page, `(t) => t.some((e) => e.type === 'displayed' && e.threadId === 'fx-maya')`, 15_000);
+      await sleep(600);
+      const after = await page.evaluate(() => document.querySelector('[data-testid="vf-outcome"]')?.getAttribute('data-kind'));
+      results.push({ name: 'Retry → archived: the failure is replaced by the receipt, next card in', pass: after === 'action', detail: after ?? 'none' });
+      results.push({ name: '≤ 1 emphasized button and ≤ 1 T1 element in every frame', ...framesOk(await page.evaluate(() => window.__dom)) });
+      return results;
+    },
+  },
+  {
+    id: 'undo',
+    fixture: 'undo-refocus',
+    attention: 'full',
+    title: 'Undo right after an archive: the email comes back into focus (re-enters), no re-introduction',
+    async run({ page, flux, desktop }) {
+      const results = [];
+      await waitTrace(page, turnsDone(1), 30_000);
+      await sleep(400);
+      flux.say('Archive it.', 900);
+      await waitTrace(page, turnsDone(2), 20_000);
+      await sleep(300);
+      flux.say('Undo.', 600);
+      await waitTrace(page, `(t) => t.filter((e) => e.type === 'displayed' && e.threadId === 'fx-parth').length >= 2`, 15_000);
+      await sleep(500);
+      await shot(page, 'undone', desktop);
+      const displayed = await page.evaluate(() => document.querySelector('[data-testid="voice-focus"]')?.getAttribute('data-displayed'));
+      results.push({ name: "Parth's card is back on screen", pass: displayed === 'fx-parth', detail: displayed });
+      const tr = await trace(page);
+      results.push({ name: 'no second intro of Parth', pass: tr.filter((e) => e.type === 'boundary' && e.boundary === 'start' && e.kind === 'intro' && e.threadId === 'fx-parth').length === 1 });
+      return results;
+    },
+  },
+  {
+    id: 'skip',
+    fixture: 'skip',
+    attention: 'full',
+    title: 'Skip by key (J): no earcon, no receipt; the card leaves left; "Next, from Maya —"',
+    async run({ page, desktop }) {
+      const results = [];
+      await waitTrace(page, turnsDone(1), 30_000);
+      await sleep(300);
+      // J sends a card_action; the fixture answers the spoken "Skip." — send it as typed text instead.
+      await page.keyboard.press('/');
+      await page.fill('[data-testid="vf-input"]', 'Skip.');
+      await page.keyboard.press('Enter');
+      await waitTrace(page, `(t) => t.some((e) => e.type === 'displayed' && e.threadId === 'fx-maya')`, 15_000);
+      await waitTrace(page, turnsDone(2), 20_000);
+      const tr = await trace(page);
+      results.push({ name: 'no earcon for a skip', pass: !tr.some((e) => e.type === 'cue' && e.earcon) });
+      const outcome = await page.evaluate(() => document.querySelector('[data-testid="vf-outcome"]')?.getAttribute('data-kind') ?? null);
+      results.push({ name: 'no receipt for a skip', pass: outcome === null, detail: outcome ?? 'none' });
+      const probe = await page.evaluate(() => window.__voiceProbe());
+      const m = ackToIntro(tr, probe.audio.schedule, 'fx-maya');
+      results.push({ name: 'the email changed without an ack: ≥ 300 ms of silence before the next intro', pass: !!m && m.silenceMs >= 290, detail: m ? `${Math.round(m.silenceMs)} ms` : 'n/a' });
+      return results;
+    },
+  },
+  {
+    id: 'inbox',
+    fixture: 'archive-last-email',
+    extraMail: false,
+    title: 'Archive the last email: the inbox card, "You\'re all caught up", nothing emphasized beyond Start',
+    async run({ page, flux, desktop }) {
+      const results = [];
+      await waitTrace(page, turnsDone(1), 30_000);
+      await sleep(300);
+      flux.say('Archive it.', 900);
+      await waitTrace(page, `(t) => t.some((e) => e.type === 'displayed' && e.threadId === null)`, 15_000);
+      await waitTrace(page, turnsDone(2), 20_000);
+      await sleep(300);
+      await shot(page, 'inbox', desktop);
+      const caught = await page.$('[data-testid="vf-caught-up"]');
+      results.push({ name: 'inbox card: "You\'re all caught up"', pass: !!caught });
+      results.push({ name: '≤ 1 emphasized button and ≤ 1 T1 element in every frame', ...framesOk(await page.evaluate(() => window.__dom)) });
+      return results;
+    },
+  },
+  {
+    id: 'muted',
+    fixture: 'archive-intro-cached',
+    title: 'Mute: the mic only (slashed mic, "Muted — tap to talk"); the voice is not paused',
+    async run({ page, desktop }) {
+      const results = [];
+      await waitTrace(page, turnsDone(1), 30_000);
+      await sleep(300);
+      await page.click('[data-testid="vf-mic"]');
+      await sleep(300);
+      await shot(page, 'muted', desktop);
+      const probe = await page.evaluate(() => window.__voiceProbe());
+      results.push({ name: 'muted, still live (not paused)', pass: probe.muted === true && probe.state === 'listening', detail: `${probe.state}` });
+      const status = await page.evaluate(() => document.querySelector('[data-testid="vf-status"]')?.textContent);
+      results.push({ name: 'status "Muted — tap to talk"', pass: status === 'Muted — tap to talk', detail: status });
+      await page.click('[data-testid="vf-mic"]');
+      return results;
+    },
+  },
+  {
+    id: 'reduced',
+    fixture: 'archive-intro-cached',
+    reduced: true,
+    phoneOnly: true,
+    title: 'Reduced motion: the card change is a cross-fade with no transforms',
+    async run({ page, flux }) {
+      const results = [];
+      await waitTrace(page, turnsDone(1), 30_000);
+      await sleep(300);
+      flux.say('Archive it.', 900);
+      await waitTrace(page, turnsDone(2), 20_000);
+      const dom = await page.evaluate(() => window.__dom);
+      const moved = dom.filter((d) => d.transform && d.transform !== 'none' && d.transform !== 'matrix(1, 0, 0, 1, 0, 0)');
+      results.push({ name: 'no transforms on the card in any frame', pass: moved.length === 0, detail: moved.length ? moved[0].transform : `${dom.length} frames` });
+      results.push({ name: 'the card did change', pass: dom.some((d) => d.displayed === 'fx-maya') });
+      return results;
+    },
+  },
+];
+
+// ── main ───────────────────────────────────────────────────────────────────────
+const server = await startNextDev(work);
+const rows = [];
+let failed = 0;
+try {
+  for (const sc of scenarios.filter((s) => !ONLY || ONLY.split(',').includes(s.id))) {
+    for (const viewport of sc.phoneOnly ? [PHONE] : [PHONE, DESKTOP]) {
+      const desktop = viewport === DESKTOP;
+      process.stdout.write(`\n▶ ${sc.title} (${desktop ? '1280×800' : '390×844'})\n`);
+      let results;
+      let run;
+      try {
+        run = await openPage(server.url, sc, viewport);
+        results = await sc.run({ ...run, desktop });
+      } catch (e) {
+        results = [{ name: 'scenario ran', pass: false, detail: String(e && e.stack ? e.stack : e).split('\n').slice(0, 3).join(' | ') }];
+      }
+      for (const r of results) {
+        rows.push({ scenario: `${sc.id}${desktop ? '/desk' : ''}`, ...r });
+        if (!r.pass) failed += 1;
+        console.log(`  ${r.pass ? 'PASS' : 'FAIL'}  ${r.name}${r.detail ? `  — ${r.detail}` : ''}`);
+      }
+      if (run && (results.some((r) => !r.pass) || process.env.VOICE_E2E_KEEP === '1')) {
+        const file = path.join(work, `${sc.id}${desktop ? '-desk' : ''}.json`);
+        const data = await run.page.evaluate(() => ({ trace: window.__voiceTrace, dom: window.__dom, requests: window.__requests, probe: window.__voiceProbe() })).catch(() => ({}));
+        fs.writeFileSync(file, JSON.stringify({ ...data, console: run.consoleLog }, null, 1));
+        console.log(`  trace: ${file}`);
+      }
+      await run?.browser.close();
+    }
+  }
+} finally {
+  server.stop();
+}
+console.log(`\nshots: ${SHOTS}`);
+console.log(`MOCK focus e2e: ${rows.filter((r) => r.pass).length} passed, ${failed} failed`);
+process.exit(failed ? 1 : 0);

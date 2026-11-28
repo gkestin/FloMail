@@ -264,6 +264,8 @@ export class PcmPlayback {
   private boundaries = new Map<number, Boundary>();
   private boundarySeq = 0;
   private disposed = false;
+  /** Recent schedule (dev harness / E2E: silences and heard times are measured from it). */
+  private log: Array<{ trackId: string; start: number; ms: number; cue: boolean; earcon?: EarconName }> = [];
 
   constructor(
     private readonly ctx: AudioContext,
@@ -362,13 +364,18 @@ export class PcmPlayback {
     const now = this.ctx.currentTime;
     if (!options.earcon) {
       const at = this.ledger.mark(trackId, now);
-      if (at !== null) this.announceStart(trackId, at);
+      if (at !== null) {
+        this.record({ trackId, start: at, ms: 0, cue: true });
+        this.announceStart(trackId, at);
+      }
       return at;
     }
     const rate = this.ctx.sampleRate || 48_000;
     const pcm = renderEarcon(options.earcon, rate);
-    const start = this.ledger.schedule(trackId, (pcm.length / rate) * 1000, now, { cue: true });
+    const ms = (pcm.length / rate) * 1000;
+    const start = this.ledger.schedule(trackId, ms, now, { cue: true });
     if (start === null) return null;
+    this.record({ trackId, start, ms, cue: true, earcon: options.earcon });
     try {
       const buffer = this.ctx.createBuffer(1, pcm.length, rate);
       buffer.getChannelData(0).set(pcm);
@@ -389,6 +396,19 @@ export class PcmPlayback {
   /** Context time of the track's first sample (null: nothing scheduled yet). */
   firstStart(trackId: string): number | null {
     return this.ledger.firstStart(trackId);
+  }
+
+  /**
+   * Dev: the recent schedule (context seconds) and the clock to map it to
+   * performance.now(): heard at perf + (start − ctxTime) × 1000 + latencyMs.
+   */
+  scheduleLog(): { entries: Array<{ trackId: string; start: number; ms: number; cue: boolean; earcon?: EarconName }>; ctxTime: number; perf: number; latencyMs: number } {
+    return { entries: this.log.slice(), ctxTime: this.ctx.currentTime, perf: typeof performance !== 'undefined' ? performance.now() : 0, latencyMs: this.latencyMs() };
+  }
+
+  private record(entry: { trackId: string; start: number; ms: number; cue: boolean; earcon?: EarconName }): void {
+    this.log.push(entry);
+    if (this.log.length > 400) this.log.splice(0, this.log.length - 400);
   }
 
   /** Milliseconds of this track that have been HEARD (output latency removed). */
@@ -571,8 +591,10 @@ export class PcmPlayback {
   private scheduleBuffer(trackId: string, pcm: Int16Array, sampleRate: number): void {
     const now = this.ctx.currentTime;
     const first = this.ledger.firstStart(trackId) === null;
-    const start = this.ledger.schedule(trackId, pcmDurationMs(pcm.length, sampleRate), now);
+    const ms = pcmDurationMs(pcm.length, sampleRate);
+    const start = this.ledger.schedule(trackId, ms, now);
     if (start === null) return;
+    this.record({ trackId, start, ms, cue: false });
     const buffer = this.ctx.createBuffer(1, pcm.length, sampleRate);
     buffer.getChannelData(0).set(int16ToFloat32(pcm));
     const source = this.ctx.createBufferSource();

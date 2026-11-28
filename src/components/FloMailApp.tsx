@@ -2077,6 +2077,18 @@ export function FloMailApp() {
                               checked={voiceSettings.showTimings}
                               onChange={(v) => updateVoiceSettings({ showTimings: v })}
                             />
+                            <VoiceToggle
+                              label="Focus screen"
+                              hint="One email at a time: what you hear lands in its card; actions, receipts and reading in place. Off: the conversation transcript."
+                              checked={voiceSettings.focusScreen}
+                              onChange={(v) => updateVoiceSettings({ focusScreen: v })}
+                            />
+                            <VoiceToggle
+                              label="Tap opens and reads aloud"
+                              hint="On the focus screen, tapping an email's text opens the reading view and starts reading."
+                              checked={voiceSettings.tapReads}
+                              onChange={(v) => updateVoiceSettings({ tapReads: v })}
+                            />
 
                             {/* Voice brain model: the caller hears time-to-first-token, so the fast model is the default */}
                             <VoiceSelect
@@ -2465,6 +2477,7 @@ export function FloMailApp() {
               onExitVoiceMode={handleExitVoiceMode}
               voiceSettings={voiceSettings}
               voiceAgentModel={voiceAgentModel}
+              listThreads={navThreads}
             />
           </div>
         )}

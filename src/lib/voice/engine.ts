@@ -10,12 +10,12 @@
  *  - captions are driven by the playback clock; barge-in stops audio first.
  */
 import type { TurnRequest } from '@/lib/agent-client';
-import type { Earcon, SpeakKind, UIEvent } from '@/lib/agent/types';
+import type { AttentionMode, Earcon, SpeakKind, UIEvent } from '@/lib/agent/types';
 import { commitLiveUser, dropLiveUser, setLiveUser, settleInterruptedTurn, type AgentViewState, type CaptionRef } from '@/lib/agent/view-model';
 import { profileFor } from './assembler';
 import { getVoiceAudioContext, resumeAudio } from './audio-context';
 import { MicCapture, liveMicTracks, stopAllMicTracks } from './capture';
-import type { ClientTurnMetrics, ServerTurnMetrics, SttProviderId, TtsProviderId, VoiceGrants, VoiceTokenRequest, VoiceTurnEvent } from './contract';
+import type { CardAction, ClientTurnMetrics, ReadingReport, ServerTurnMetrics, SttProviderId, TtsProviderId, VoiceGrants, VoiceTokenRequest, VoiceTurnEvent } from './contract';
 import { EARCON_REPEAT_MS, type EarconName } from './earcons';
 import { IdleWatch, autoPauseNotice, type AutoPauseReason } from './idle';
 import { ProviderLinks } from './links';
@@ -58,6 +58,17 @@ export interface TurnContext {
   focus?: TurnRequest['focus'];
   draft?: TurnRequest['draft'];
   threadId?: string;
+  /**
+   * The server owns the voice queue (VOICE-UX §16.6c): `focus` goes out only with
+   * `open` (the client's list, once) and `focus_changed` (the email opened by hand).
+   */
+  serverOwnedFocus?: boolean;
+  /** Looking or listening (VOICE-UX §10), sent with every turn. */
+  attention?: AttentionMode;
+  /** The email whose card is on screen right now (captured at speech onset for spoken turns). */
+  displayedThreadId?: string;
+  /** Where the reader is, while the email on screen has a reading place. */
+  reading?: ReadingReport;
 }
 
 export interface VoiceEngineOptions {
@@ -106,6 +117,8 @@ export interface VoiceView {
   error: string | null;
   /** The browser wants a tap before audio can start (iOS). */
   needsGesture: boolean;
+  /** The user muted the mic (audio and reading continue; VOICE-UX §6). */
+  muted: boolean;
   stt: SttProviderId | null;
   tts: TtsProviderId | null;
   /** "heard→sent 40 ms · first event 310 ms · …" for the last turn. */
@@ -113,6 +126,8 @@ export interface VoiceView {
 }
 
 const TICK_MS = 60;
+/** After a tap or key, the next intro waits until this long has passed without input (§7.1 rapid input). */
+export const INTRO_HOLD_MS = 800;
 /** A tool that was running when the user interrupted gets this long to report before the next turn goes out. */
 const SETTLE_MS = 1200;
 const FOCUS_DEBOUNCE_MS = 250;
@@ -124,7 +139,7 @@ const TURN_TIMEOUT_LINE = "Sorry — I'm not getting an answer. Try that again i
 const newId = (): string => (typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`);
 
 export class VoiceEngine {
-  readonly view = new Store<VoiceView>({ state: 'idle', error: null, needsGesture: false, stt: null, tts: null, timings: null });
+  readonly view = new Store<VoiceView>({ state: 'idle', error: null, needsGesture: false, muted: false, stt: null, tts: null, timings: null });
   readonly reveals = new RevealStore();
   private readonly trace: TraceFn;
   private readonly turns: TurnManager;
@@ -168,6 +183,10 @@ export class VoiceEngine {
   private earconSeq = 0;
   private lastEarcon: { name: EarconName; at: number } | null = null;
   private playbackCleanup: Array<() => void> = [];
+  /** The card on screen when the user started speaking ("it" = what Greg saw, §16.6b). */
+  private speechDisplayed: string | undefined;
+  /** Last tap / key on a card (intros wait INTRO_HOLD_MS after rapid input, §7.1). */
+  private lastInputAt = Number.NEGATIVE_INFINITY;
 
   constructor(private readonly opts: VoiceEngineOptions) {
     this.trace = opts.trace ?? noTrace;
@@ -413,8 +432,13 @@ export class VoiceEngine {
   }
 
   /** Point-in-time audio positions and open resources (dev harness: captions are checked against the playback clock). */
-  debug(): { positions: ReturnType<SpeechQueue['positions']>; playing: boolean; micTracks: number; connections: { stt: boolean; tts: boolean } } {
-    return { positions: this.queue.positions(), playing: this.wasAudible, micTracks: liveMicTracks(), connections: { stt: !!this.links.stt, tts: !!this.links.tts } };
+  debug(): { positions: ReturnType<SpeechQueue['positions']>; playing: boolean; micTracks: number; connections: { stt: boolean; tts: boolean }; schedule: ReturnType<PcmPlayback['scheduleLog']> | null } {
+    return { positions: this.queue.positions(), playing: this.wasAudible, micTracks: liveMicTracks(), connections: { stt: !!this.links.stt, tts: !!this.links.tts }, schedule: this.playback?.scheduleLog() ?? null };
+  }
+
+  /** Heard position (ms) of a playback track (the reading controller follows the voice with it). */
+  playedMs(trackId: string): number {
+    return Math.max(this.playback?.playedMs(trackId) ?? 0, this.links.tts?.clock?.playedMs(trackId) ?? 0);
   }
 
   // ── user actions ───────────────────────────────────────────────────────────
@@ -439,7 +463,9 @@ export class VoiceEngine {
     this.replaceTurn('typed');
     // Not connected (paused / mic blocked): the reply is text only.
     if (!this.isLive()) this.queue.setSilent(true);
-    this.opts.reducer.update((s) => commitLiveUser(dropLiveUser(s), trimmed));
+    this.speechDisplayed = undefined;
+    const displayed = this.opts.context().displayedThreadId;
+    this.opts.reducer.update((s) => commitLiveUser(dropLiveUser(s), trimmed, displayed));
     this.trace('final', { text: trimmed, send: true, source: 'typed' });
     this.speechStartAt = undefined;
     this.lastSpeechAt = undefined;
@@ -450,6 +476,46 @@ export class VoiceEngine {
   typing(): void {
     this.touch();
     if (this.queue.pending || this.wasAudible) this.interruptAgent('typed');
+  }
+
+  /**
+   * A card button or key (VOICE-UX §5, §16.6a): whatever the agent is saying or
+   * doing stops (the turn in flight is drained, ≤ SETTLE_MS), then the action
+   * runs as a `card_action` event turn under the session lock.
+   */
+  cardAction(action: CardAction): void {
+    this.touch();
+    this.lastInputAt = performance.now();
+    this.replaceTurn('tap');
+    if (!this.isLive()) this.queue.setSilent(true);
+    this.trace('card_action', { ...action });
+    this.sendTurn({ event: 'card_action', cardAction: action });
+  }
+
+  /**
+   * Events that came back from POST /api/agent/action (a Send / Discard / Undo tap):
+   * the agent stops, then they are applied and spoken like a turn (earcons included).
+   */
+  applyExternal(events: UIEvent[]): void {
+    if (this.ended) return;
+    this.touch();
+    if (this.queue.pending || this.wasAudible) this.interruptAgent('tap');
+    if (!this.isLive()) this.queue.setSilent(true);
+    this.queue.beginTurn();
+    for (const event of events) if (event.type !== 'turn_done') this.applyEvent(event, false);
+    this.queue.endTurn();
+    this.reveals.apply(this.queue.collectReveals());
+    this.syncSpeech();
+    if (this.isLive()) void this.links.ensureTts();
+  }
+
+  /** Mute = the mic only (VOICE-UX §6): speech and reading go on. Never pause(), which closes the voice. */
+  setMuted(on: boolean): void {
+    if (this.view.get().muted === on) return;
+    this.view.set({ muted: on });
+    this.trace('muted', { on });
+    if (on) this.input({ type: 'reset' });
+    this.applyMute();
   }
 
   /** The user opened another thread by hand: the brain introduces it. */
@@ -507,7 +573,8 @@ export class VoiceEngine {
         case 'userFinal': {
           this.touch();
           // Commit the bubble first; the request below carries exactly this string.
-          this.opts.reducer.update((s) => commitLiveUser(s, effect.text));
+          const displayed = this.speechDisplayed ?? this.opts.context().displayedThreadId;
+          this.opts.reducer.update((s) => commitLiveUser(s, effect.text, displayed));
           const send = this.guard.finish(effect.text, effect.send);
           this.trace('final', { text: effect.text, send, source: 'voice' });
           if (this.undoReply === 'wait') this.undoReply = send ? 'turn' : 'say';
@@ -516,6 +583,7 @@ export class VoiceEngine {
           break;
         }
         case 'userDiscard':
+          this.speechDisplayed = undefined;
           this.opts.reducer.update(dropLiveUser);
           this.trace('discard', { reason: effect.reason });
           this.guard.drop();
@@ -542,6 +610,8 @@ export class VoiceEngine {
           else if ((state === 'paused' || state === 'idle') && previous !== 'connecting') this.earcon('close');
           this.trace('state', { state });
           if (state === 'hearing') {
+            // "It" means the card on screen when the user started talking.
+            this.speechDisplayed = this.opts.context().displayedThreadId;
             this.opts.onUserSpeech?.();
             // The reply will need a voice in about a second: reopen an idle-closed socket now.
             void this.links.ensureTts();
@@ -554,10 +624,13 @@ export class VoiceEngine {
 
   // ── turns ──────────────────────────────────────────────────────────────────
 
-  private sendTurn(what: { text?: string; event?: VoiceTurnEvent }): void {
+  private sendTurn(what: { text?: string; event?: VoiceTurnEvent; cardAction?: CardAction }): void {
     const decidedAt = performance.now();
     const speechStartAt = this.speechStartAt;
     const lastSpeechAt = this.lastSpeechAt;
+    // A spoken turn is about the card that was on screen when the user began; anything else, the one on screen now.
+    const displayed = what.text !== undefined && this.speechDisplayed !== undefined ? this.speechDisplayed : this.opts.context().displayedThreadId;
+    this.speechDisplayed = undefined;
     this.speechStartAt = undefined;
     this.lastSpeechAt = undefined;
     // A turn is replaced, never stacked: whatever the agent was still saying or doing stops here.
@@ -571,15 +644,22 @@ export class VoiceEngine {
       const view = this.view.get();
       this.metrics.begin({ turnId, sttProvider: view.stt ?? 'webspeech', ttsProvider: view.tts ?? 'webspeech', endOfTurnAt: decidedAt, speechStartAt, lastSpeechAt });
       const ctx = this.opts.context();
+      const sendsFocus = !ctx.serverOwnedFocus || what.event === 'open' || what.event === 'focus_changed';
       const request: TurnRequest = {
         sessionId: this.opts.sessionId,
         mode: 'voice',
         tz: ctx.tz,
         modelId: ctx.modelId,
-        focus: ctx.focus,
+        focus: sendsFocus ? ctx.focus : undefined,
         draft: ctx.draft,
         voice: { turnId, reflex: this.opts.prefs().reflex },
       };
+      if (request.voice) {
+        if (ctx.attention) request.voice.attention = ctx.attention;
+        if (displayed) request.voice.displayedThreadId = displayed;
+        if (ctx.reading) request.voice.reading = ctx.reading;
+        if (what.cardAction) request.voice.cardAction = what.cardAction;
+      }
       if (what.text !== undefined) request.text = what.text;
       if (what.event) request.event = what.event;
       if (this.pendingInterrupted && request.voice) request.voice.interrupted = this.pendingInterrupted;
@@ -763,7 +843,7 @@ export class VoiceEngine {
         if (!meta) return;
         this.trackMeta.delete(trackId);
         const boundary: SpeechBoundary = { ...meta, cut };
-        this.trace('boundary', { ...boundary });
+        this.trace('boundary', { boundary: boundary.type, key: boundary.key, kind: boundary.kind, threadId: boundary.threadId, earcon: boundary.earcon, cut, trackId });
         this.boundaryListeners.forEach((fn) => fn(boundary));
       }),
       playback.onInterrupted((why) => this.handleOutputInterruption(why)),
@@ -779,7 +859,7 @@ export class VoiceEngine {
   private onCue(cue: SpeechCue): void {
     const trackId = `cue:${cue.id}`;
     const meta: Omit<SpeechBoundary, 'cut'> = { type: 'cue', key: cue.key, kind: cue.kind, threadId: cue.threadId, earcon: cue.earcon };
-    this.trace('cue', { ...cue });
+    this.trace('cue', { id: cue.id, key: cue.key, kind: cue.kind, threadId: cue.threadId, earcon: cue.earcon, gapMs: cue.gapMs });
     if (!this.playback) {
       // No audio graph (paused, text only): the screen still moves, now.
       this.boundaryListeners.forEach((fn) => fn({ ...meta, cut: false }));
@@ -787,8 +867,11 @@ export class VoiceEngine {
     }
     const earcon = cue.earcon && this.opts.earcons?.() !== false ? cue.earcon : undefined;
     if (earcon) this.lastEarcon = { name: earcon, at: performance.now() };
+    // Rapid input (§7.1): the next intro waits until INTRO_HOLD_MS have passed without a tap or key.
+    const sinceInput = performance.now() - this.lastInputAt;
+    const gapMs = cue.kind === 'intro' && sinceInput < INTRO_HOLD_MS ? Math.max(cue.gapMs, INTRO_HOLD_MS - sinceInput) : cue.gapMs;
     this.rememberTrack(trackId, meta);
-    this.playback.cue(trackId, { earcon, gapMs: cue.gapMs });
+    this.playback.cue(trackId, { earcon, gapMs });
   }
 
   /**
@@ -863,10 +946,14 @@ export class VoiceEngine {
         this.publishTimings();
       }
       this.trace(audible ? 'audio_started' : 'audio_stopped', {});
-      // "Interrupt by voice" off: the mic sends silence while the agent talks (tap to interrupt).
-      if (!this.opts.prefs().voiceInterrupt) this.capture?.mute(audible);
+      this.applyMute();
     }
     this.input({ type: 'speech', pending: this.queue.pending, audible });
+  }
+
+  /** The mic sends silence when the user muted it, or while the agent talks with "Interrupt by voice" off. */
+  private applyMute(): void {
+    this.capture?.mute(this.view.get().muted || (this.wasAudible && !this.opts.prefs().voiceInterrupt));
   }
 
   private isLive(): boolean {

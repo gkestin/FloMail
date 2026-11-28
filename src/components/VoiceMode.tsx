@@ -19,6 +19,7 @@ import { ArrowRight, Ghost } from 'lucide-react';
 import { AgentBatchPreview } from './AgentIntelCards';
 import { DraftCard } from './DraftCard';
 import type { MailFolder } from './InboxList';
+import { EventFeed, VoiceFocusScreen } from './voice/focus/VoiceFocusScreen';
 import { VoiceBanners } from './voice/VoiceBanners';
 import { VoiceControls } from './voice/VoiceControls';
 import { VoiceHeader } from './voice/VoiceHeader';
@@ -27,6 +28,8 @@ import { useVoiceNavigation } from './voice/useVoiceNavigation';
 import type { EmailDraft, EmailThread } from '@/types';
 import { useAuth } from '@/contexts/AuthContext';
 import { useAgentTurn } from '@/hooks/useAgentTurn';
+import { useAttention } from '@/hooks/useAttention';
+import { useMediaQuery } from '@/hooks/useMediaQuery';
 import {
   fetchSession,
   fetchVoiceGrants,
@@ -58,6 +61,8 @@ export interface VoiceModeProps {
   voiceSettings: VoiceSettings;
   /** Claude model for spoken turns (Settings → Voice agent model); the server validates it. */
   voiceAgentModel?: string;
+  /** The current list (the focus screen's rail / inbox card; headers before the server's `item`). */
+  listThreads?: EmailThread[];
 }
 
 /** Extra time the client commit waits once the user starts talking inside the undo window ("undo" must win). */
@@ -85,8 +90,16 @@ function historyToItems(session: AgentSession | null): TranscriptItem[] {
     );
 }
 
-export function VoiceMode({ thread, folder = 'inbox', navQueue, onPreviousEmail, onNextEmail, onGoToInbox, onNavigateToThread, onAgentAction, onExitVoiceMode, voiceSettings, voiceAgentModel }: VoiceModeProps) {
+export function VoiceMode({ thread, folder = 'inbox', navQueue, onPreviousEmail, onNextEmail, onGoToInbox, onNavigateToThread, onAgentAction, onExitVoiceMode, voiceSettings, voiceAgentModel, listThreads }: VoiceModeProps) {
   const { user } = useAuth();
+  // The focus screen (VOICE-UX) or the transcript screen; decided when voice mode opens.
+  const [focusScreen] = useState(voiceSettings.focusScreen);
+  const attention = useAttention(true);
+  const feed = useMemo(() => new EventFeed(), []);
+  const displayedRef = useRef<string | null>(thread?.id ?? null);
+  const threadCache = useRef(new Map<string, EmailThread>());
+  if (thread) threadCache.current.set(thread.id, thread);
+  const desktop = useMediaQuery('(min-width: 1024px)');
   const sessionIdRef = useRef<string>(voiceSessionId());
   const sessionId = sessionIdRef.current;
 
@@ -122,9 +135,10 @@ export function VoiceMode({ thread, folder = 'inbox', navQueue, onPreviousEmail,
     getFocus: focusOf,
     getDraft: () => draftRef.current,
     onNavigate: nav.onNavigate,
-    onEvent: (event: UIEvent) => {
+    onEvent: (event: UIEvent, state) => {
       if (event.type === 'action') propsRef.current.onAgentAction?.({ action: event.action, threadIds: event.threadIds, label: event.label });
-      if (event.type === 'undone') propsRef.current.onAgentAction?.({ action: 'undo', threadIds: [], label: event.label });
+      if (event.type === 'undone') propsRef.current.onAgentAction?.({ action: 'undo', threadIds: event.threadIds ?? [], label: event.label });
+      feed.emit(event, state);
     },
   });
   const agentRef = useRef(agent);
@@ -139,7 +153,14 @@ export function VoiceMode({ thread, folder = 'inbox', navQueue, onPreviousEmail,
     sessionId,
     transport,
     reducer: { dispatch: (event) => agentRef.current.dispatch(event), update: (fn) => agentRef.current.update(fn) },
-    getContext: () => ({ tz: userTz(), modelId: propsRef.current.voiceAgentModel, focus: focusOf(), draft: draftRef.current, threadId: propsRef.current.thread?.id }),
+    getContext: () => ({
+      tz: userTz(),
+      modelId: propsRef.current.voiceAgentModel,
+      focus: focusOf(),
+      draft: draftRef.current,
+      threadId: propsRef.current.thread?.id,
+      ...(focusScreen ? { serverOwnedFocus: true, attention: attention.get(), displayedThreadId: displayedRef.current ?? undefined } : {}),
+    }),
     prefs,
     // A spoken "undo" inside the send window must win over the client commit timer.
     onUserSpeech: () => agentRef.current.extendCommit(SPEECH_UNDO_GRACE_MS),
@@ -254,6 +275,33 @@ export function VoiceMode({ thread, folder = 'inbox', navQueue, onPreviousEmail,
   const waiting = (session.state === 'thinking' || session.state === 'acting') && !view.status;
   const lastItem = view.transcript[view.transcript.length - 1];
   const empty = view.transcript.length === 0;
+
+  if (focusScreen) {
+    return (
+      <VoiceFocusScreen
+        agent={agent}
+        session={session}
+        attention={attention}
+        feed={feed}
+        initialThreadId={thread?.id ?? null}
+        threadFor={(id) => threadCache.current.get(id) ?? (thread?.id === id ? thread : undefined)}
+        list={listThreads ?? []}
+        speed={voiceSettings.speed}
+        desktop={desktop}
+        onOpenThread={(id) => onNavigateToThread?.(id)}
+        onExit={exit}
+        onDraftAction={(kind) => {
+          const draft = draftRef.current;
+          if (!draft) return;
+          void agentRef.current.performAction(kind, { draft }, (res) => session.engine?.applyExternal(res.events));
+        }}
+        onUndoSend={() => void agentRef.current.performAction('undo_send', undefined, (res) => session.engine?.applyExternal(res.events))}
+        onDisplayed={(id) => {
+          displayedRef.current = id;
+        }}
+      />
+    );
+  }
 
   return (
     <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.3 }} className="flex flex-col h-full" style={{ background: 'var(--bg-primary)' }}>

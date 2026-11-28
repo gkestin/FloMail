@@ -333,7 +333,7 @@ export function setLiveUser(state: AgentViewState, text: string): AgentViewState
 export function commitLiveUser(state: AgentViewState, text: string, threadId?: string | null): AgentViewState {
   const withRequest =
     state.mode === 'voice'
-      ? { ...state, voice: { ...state.voice, request: { text, threadId: threadId ?? state.voice.focusThreadId }, turn: { acted: [], failed: false } } }
+      ? { ...state, voice: { ...state.voice, request: { text, threadId: threadId ?? state.voice.focusThreadId }, turn: { acted: [], failed: false, refocused: false } } }
       : state;
   if (!withRequest.liveUserId) return addTranscriptItem(withRequest, { kind: 'user', text });
   const id = withRequest.liveUserId;
@@ -353,7 +353,7 @@ export function settleInterruptedTurn(state: AgentViewState): AgentViewState {
   const finished = finishStreaming(state);
   return {
     ...finished,
-    voice: { ...finished.voice, turn: { acted: [], failed: false } },
+    voice: { ...finished.voice, turn: { acted: [], failed: false, refocused: false } },
     status: null,
     busy: false,
     transcript: finished.transcript.map((it) => (it.kind === 'tool' && it.status === 'running' ? { ...it, status: 'cancelled' as const } : it)),
@@ -491,8 +491,8 @@ export interface VoiceItems {
   request: { text: string; threadId: string | null } | null;
   /** Caption key → where its words went. */
   routes: Record<string, VoiceRoute>;
-  /** The turn in progress: emails acted on, a tool failed. */
-  turn: { acted: string[]; failed: boolean };
+  /** The turn in progress: emails acted on, a tool failed, an undo brought the email just left back. */
+  turn: { acted: string[]; failed: boolean; refocused: boolean };
   /** One line for the status line (provider fallback, auto-pause …). */
   notice: { text: string; at: number } | null;
   /** The style saved last (preference_saved). */
@@ -502,7 +502,7 @@ export interface VoiceItems {
 }
 
 export function initialVoiceItems(): VoiceItems {
-  return { cards: {}, focusThreadId: null, failures: [], receipt: null, done: [], ephemeral: null, request: null, routes: {}, turn: { acted: [], failed: false }, notice: null, style: null, readingSeq: 0, seq: 0 };
+  return { cards: {}, focusThreadId: null, failures: [], receipt: null, done: [], ephemeral: null, request: null, routes: {}, turn: { acted: [], failed: false, refocused: false }, notice: null, style: null, readingSeq: 0, seq: 0 };
 }
 
 /** "Parth Nikumbh" (or the address). */
@@ -750,7 +750,7 @@ function applyVoiceItems(prev: AgentViewState, next: AgentViewState, event: UIEv
         const [id, w] = nextVoiceId(v, 'receipt');
         v = { ...w, receipt: { id, kind: 'undone', what: 'Back in inbox', who, threadIds, at: now } };
       }
-      v = { ...v, turn: { ...v.turn, acted: [...v.turn.acted, ...threadIds] } };
+      v = { ...v, turn: { ...v.turn, acted: [...v.turn.acted, ...threadIds], refocused: v.turn.refocused || !!event.refocused } };
       break;
     }
     case 'tool_finished': {
@@ -790,7 +790,7 @@ function applyVoiceItems(prev: AgentViewState, next: AgentViewState, event: UIEv
       v = { ...v, notice: { text: event.text, at: now } };
       break;
     case 'turn_done':
-      v = { ...v, turn: { acted: [], failed: false }, request: null };
+      v = { ...v, turn: { acted: [], failed: false, refocused: false }, request: null };
       break;
     default:
       break;
