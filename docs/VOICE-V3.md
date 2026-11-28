@@ -1,6 +1,6 @@
 # FloMail voice v3 — "own the pipeline" (design + contract)
 
-Status: design, 2026-11-27. Supersedes the voice sections of `docs/ARCHITECTURE-V2.md`. `docs/UX-INTENT.md` still rules on what the user sees/hears; this file adds the **sync contract** and the wire contract between client and server. Everything marked **LIVE-VERIFIED** was measured on Greg's own accounts on 2026-11-27; everything marked **DOCS** comes from vendor docs and must be probed before we rely on it.
+Status: built and verified 2026-11-28 (see §8). Supersedes the voice sections of `docs/ARCHITECTURE-V2.md`. `docs/UX-INTENT.md` still rules on what the user sees/hears; this file adds the **sync contract** and the wire contract between client and server. Everything marked **LIVE-VERIFIED** was measured on Greg's own accounts on 2026-11-27; everything marked **DOCS** comes from vendor docs and must be probed before we rely on it.
 
 ## 1. Why v2 voice failed (evidence)
 
@@ -11,7 +11,7 @@ v2 put ElevenLabs *Agents* (WebRTC + "custom LLM") between the user and our brai
 - **Wrong words.** The platform's ASR produced "..." for whole sentences and "I said pilot." for "Archive it." while the agent was talking (echo + eager turn-taking). We could not bias it with names or see what it sent us.
 - **Stilted speech.** To hide latency we told the model to lead with an acknowledgment; it said "Sending." before discovering it could not send.
 - After the Nov 27 fixes our brain's time-to-first-token is ~0.8 s (median, from ElevenLabs' own per-turn metrics) — the remaining problems are structural, not tuning.
-- Greg's ElevenLabs account is on the **free plan** (LIVE-VERIFIED: TTS API answers `402 paid_plan_required`, WS closes `1008`). Read-aloud has been falling back to the system voice.
+- Greg's ElevenLabs account was on the **free plan** until 2026-11-27 (LIVE-VERIFIED then: TTS API answers `402 paid_plan_required`, WS closes `1008`). Read-aloud has been falling back to the system voice.
 
 ## 2. Shape
 
