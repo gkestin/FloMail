@@ -220,6 +220,8 @@ export function parseDraftPatch(value: unknown): EmailDraft | null | undefined {
     references: typeof d.references === 'string' ? d.references : undefined,
     attachments: Array.isArray(d.attachments) ? (d.attachments as EmailDraft['attachments']) : undefined,
     gmailDraftId: typeof d.gmailDraftId === 'string' ? d.gmailDraftId : undefined,
+    // The AI-added phrases the card still marks (§11.5); absent = as stored while the body is unchanged (draft-builder carryAdded).
+    ...(Array.isArray(d.added) ? { added: d.added.filter((p): p is string => typeof p === 'string').slice(0, 20) } : {}),
   };
 }
 

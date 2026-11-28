@@ -170,3 +170,44 @@ export function applyDraftPatch(draft: EmailDraft, patch: DraftPatch): EmailDraf
   if (patch.body !== undefined) next.body = patch.body;
   return next;
 }
+
+/** The draft's AI-added phrases (VOICE-UX-V2 §11.5), as the model is asked for them (v1 and the v2 draft tool). */
+export const ADDED_FIELD = {
+  type: 'array',
+  items: { type: 'string' },
+  description: 'The phrases of body the user did NOT say — facts, times, offers or commitments you supplied (not the greeting, sign-off or rewording) — copied character for character; [] when it all came from the user.',
+} as const;
+
+/** At most this many AI-added phrases are kept on a draft (VOICE-UX-V2 §11.5). */
+export const MAX_ADDED_PHRASES = 5;
+const MAX_ADDED_CHARS = 200;
+
+/**
+ * The phrases the AI added that the user did not say (VOICE-UX-V2 §11.5), as kept on a draft: each an
+ * EXACT substring of `body` (trimmed, never normalized — the client underlines exactly these
+ * characters), 2–200 characters, no duplicates, none inside a longer one, at most five, in body order.
+ * Undefined when `phrases` is not a list; [] when none is left.
+ */
+export function keepAdded(body: string, phrases: unknown): string[] | undefined {
+  if (!Array.isArray(phrases)) return undefined;
+  const candidates = [...new Set(phrases.filter((p): p is string => typeof p === 'string').map((p) => p.trim()))].filter((p) => p.length >= 2 && p.length <= MAX_ADDED_CHARS && body.includes(p));
+  const kept = candidates.filter((p) => !candidates.some((q) => q !== p && q.length > p.length && q.includes(p)));
+  return kept.sort((a, b) => body.indexOf(a) - body.indexOf(b)).slice(0, MAX_ADDED_PHRASES);
+}
+
+/** `draft` with its added phrases set to `added` (none: the field is left out). */
+export function withAdded(draft: EmailDraft, added: string[] | undefined): EmailDraft {
+  const { added: _old, ...rest } = draft;
+  void _old;
+  return added && added.length ? { ...rest, added } : rest;
+}
+
+/**
+ * The draft the client reports (DraftCard edits), with the AI-added phrases it should still carry:
+ * the client's own list when it sends one (re-checked against its body); else the stored draft's,
+ * while the body is exactly the stored one (a hand edit ends them, §11.5: "until the user edits").
+ */
+export function carryAdded(stored: EmailDraft | undefined, reported: EmailDraft): EmailDraft {
+  if (reported.added !== undefined) return withAdded(reported, keepAdded(reported.body, reported.added));
+  return withAdded(reported, stored?.added && stored.body === reported.body ? keepAdded(reported.body, stored.added) : undefined);
+}

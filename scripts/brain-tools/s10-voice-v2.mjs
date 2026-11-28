@@ -235,4 +235,68 @@ export async function run(h) {
     const none = await turn({ sessionId: sid, toolset: 'v2', userText: 'Where does it say the room moved?', voice: { attention: 'screen', ui: 'v2' } }, [{ toolCalls: [{ id: 'toolu_v10q', name: 'get_email', args: { show: 'source', quote: 'the room moved to SC 500' } }] }]);
     assert.deepEqual([none.of('passage').length, none.of('speak').map((e) => e.text)], [0, ['I can’t point to one passage for that.']]);
   });
+
+  // ── 5: AI-added phrases in drafts ──
+  const builder = await jiti.import(path.join(root, 'src/lib/agent/draft-builder.ts'));
+  const policy = await jiti.import(path.join(root, 'src/lib/agent/speech-policy.ts'));
+
+  test('S10 · keepAdded: only exact substrings of the body (trimmed, never normalized), none inside a longer one, ≤ 5, in body order; carryAdded: the client\'s list re-checked, else the stored one while the body is unchanged', () => {
+    const body = 'Hi Maya,\n\nThursday at 3 works. I’ll bring the rubric.\n\nBest,\nGreg';
+    assert.deepEqual(builder.keepAdded(body, [' I’ll bring the rubric. ', 'Thursday at 3', 'Thursday', 'I\'ll bring the rubric', 'Friday at 4', 7, 'x']), ['Thursday at 3', 'I’ll bring the rubric.']);
+    assert.equal(builder.keepAdded(body, undefined), undefined);
+    assert.deepEqual(builder.keepAdded(body, ['nope']), []);
+    assert.equal(builder.keepAdded('a1 a2 a3 a4 a5 a6 a7', ['a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7']).length, 5);
+    const stored = { to: ['m@x'], subject: 's', body, type: 'reply', added: ['Thursday at 3'] };
+    assert.deepEqual(builder.carryAdded(stored, { ...stored, added: undefined }).added, ['Thursday at 3'], 'the card sends no list: kept while the body is the same');
+    assert.equal('added' in builder.carryAdded(stored, { ...stored, added: undefined, body: `${body} Thanks!` }), false, 'a hand edit ends them');
+    assert.equal('added' in builder.carryAdded(stored, { ...stored, added: [] }), false, 'the card says none are left');
+    assert.deepEqual(builder.carryAdded(stored, { ...stored, added: ['Thursday at 3', 'invented'] }).added, ['Thursday at 3']);
+  });
+
+  test('S10 · addedClause: one clause, ≤ 3 phrases, each ≤ 12 words, trailing punctuation dropped', () => {
+    assert.equal(policy.addedClause([]), null);
+    assert.equal(policy.addedClause(['Thursday at 3']), 'I added “Thursday at 3”.');
+    assert.equal(policy.addedClause(['Thursday at 3', 'I’ll bring the rubric.']), 'I added “Thursday at 3” and “I’ll bring the rubric”.');
+    assert.equal(policy.addedClause(['a b', 'c d', 'e f']), 'I added “a b”, “c d” and “e f”.');
+    assert.equal(policy.addedClause(['a b', 'c d', 'e f', 'g h', 'i j']), 'I added “a b”, “c d”, “e f” and two more.');
+    assert.equal(policy.addedClause(['one two three four five six seven eight nine ten eleven twelve thirteen']), 'I added “one two three four five six seven eight nine ten…”.');
+  });
+
+  await testAsync('S10 · draft added: the draft keeps only exact substrings; Full says them in one clause before "Send it?", Brief does not; a revision announces only its own; the card\'s report keeps them until a hand edit', async () => {
+    addThread('v10x', 'Maya Chen <maya@example.edu>', 'Demo day', 'Can you help with demo day?');
+    const sid = 'voice:s10-added';
+    const body = 'Hi Maya,\n\nYes, I can help. I’ll be there Thursday at 3.\n\nBest,\nGreg';
+    const full = await turn({ sessionId: sid, toolset: 'v2', userText: 'Tell her yes.', focusPatch: focusOn('v10x'), voice: { attention: 'eyes-free', ui: 'v2' } }, [
+      { toolCalls: [{ id: 'toolu_v10x1', name: 'draft', args: { action: 'reply', body, added: ['I’ll be there Thursday at 3.', 'Friday works too'] } }] },
+      { toolCalls: [{ id: 'toolu_v10x2', name: 'read_aloud', args: { what: 'draft' } }] },
+    ]);
+    assert.deepEqual(full.of('draft')[0].draft.added, ['I’ll be there Thursday at 3.']);
+    const asked = full.of('speak').filter((e) => e.kind === 'canned').map((e) => e.text);
+    assert.match(asked[asked.length - 1], /^I added “I’ll be there Thursday at 3”\. Send it to Maya[^?]*\?$/);
+    assert.deepEqual(store.get(`users/u1/agentSessions/${sid}`).draft.added, ['I’ll be there Thursday at 3.']);
+    // A revision in Brief: the card marks the phrases; nothing extra is said.
+    const revised = body.replace('Best,', 'I’ll bring the rubric.\n\nBest,');
+    const brief = await turn({ sessionId: sid, toolset: 'v2', userText: 'Say I\'ll bring the rubric.', voice: { attention: 'screen', ui: 'v2' } }, [
+      { toolCalls: [{ id: 'toolu_v10x3', name: 'draft', args: { action: 'revise', body: revised, added: [] } }] },
+      { toolCalls: [{ id: 'toolu_v10x4', name: 'read_aloud', args: { what: 'draft' } }] },
+    ]);
+    assert.deepEqual(brief.of('draft')[0].draft.added, ['I’ll be there Thursday at 3.'], 'the earlier phrase is still in the body');
+    assert.ok(brief.of('speak').every((e) => !/I added/.test(e.text)));
+    // Full, a revision that adds one: only that one is announced.
+    const again = revised.replace('Thursday at 3.', 'Thursday at 3, in SC 304.');
+    const rev = await turn({ sessionId: sid, toolset: 'v2', userText: 'Add where.', voice: { attention: 'eyes-free', ui: 'v2' } }, [
+      { toolCalls: [{ id: 'toolu_v10x5', name: 'draft', args: { action: 'revise', body: again, added: ['in SC 304'] } }] },
+      { toolCalls: [{ id: 'toolu_v10x6', name: 'read_aloud', args: { what: 'draft' } }] },
+    ]);
+    assert.deepEqual(rev.of('draft')[0].draft.added, ['in SC 304'], 'the old phrase is no longer in the body as it was');
+    assert.ok(rev.of('speak').some((e) => e.text.startsWith('I added “in SC 304”. Send it to Maya')));
+    // The card reports the draft with each turn: unchanged → kept; edited by hand → gone.
+    const stored = store.get(`users/u1/agentSessions/${sid}`).draft;
+    const { added: _a, ...reported } = stored;
+    void _a;
+    await turn({ sessionId: sid, toolset: 'v2', userText: 'Hold on.', draftPatch: reported, voice: { attention: 'screen', ui: 'v2' } });
+    assert.deepEqual(store.get(`users/u1/agentSessions/${sid}`).draft.added, ['in SC 304']);
+    await turn({ sessionId: sid, toolset: 'v2', userText: 'Hold on.', draftPatch: { ...reported, body: `${reported.body} Thanks!` }, voice: { attention: 'screen', ui: 'v2' } });
+    assert.equal(store.get(`users/u1/agentSessions/${sid}`).draft.added, undefined);
+  });
 }

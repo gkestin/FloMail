@@ -11,7 +11,7 @@
 import type { DraftAttachment, EmailDraft } from '@/types';
 import { mailOf, type FullGmailDraft } from '../mail-backend';
 import { isDraftMessage } from '../prompt';
-import { applyDraftPatch, buildDraft, type DraftArgs, type DraftPatch } from '../draft-builder';
+import { ADDED_FIELD, applyDraftPatch, buildDraft, keepAdded, withAdded, type DraftArgs, type DraftPatch } from '../draft-builder';
 import { attachRefsFromGmailDraft, draftForStorage, needsAttachmentFetch } from '../draft-storage';
 import type { AgentContext, AgentTool, ToolResult } from '../types';
 import { isBrief } from '../speech-policy';
@@ -151,7 +151,9 @@ async function prepareDraft(ctx: AgentContext, args: Record<string, unknown>): P
   const thread = await currentThread(ctx, args);
   const type = a.type === 'new' ? 'new' : a.type;
   const previous = ctx.session.draft;
+  // The phrases the user did not say (§11.5): only exact substrings of the body survive.
   let draft = buildDraft({ ...a, type }, type === 'new' ? undefined : thread || undefined, ctx.userEmail);
+  draft = withAdded(draft, keepAdded(draft.body, args.added));
   if (draft.to.length === 0) return fail('No recipient. Provide "to".');
   if (previous) {
     ctx.emit({ type: 'draft_cleared', reason: 'replaced' });
@@ -185,7 +187,9 @@ async function updateDraft(ctx: AgentContext, args: Record<string, unknown>): Pr
     body: stringArg(args, 'body'),
   };
   if (Object.values(patch).every((v) => v === undefined)) return fail('update_draft needs at least one field (to, cc, bcc, subject, body).');
+  // The AI-added phrases still in the body, plus the ones this edit adds (§11.5).
   let next = applyDraftPatch(current, patch);
+  next = withAdded(next, keepAdded(next.body, [...(current.added ?? []), ...(Array.isArray(args.added) ? args.added : [])]));
   if (next.to.length === 0) return fail('A draft needs at least one recipient.');
   let unsaved = '';
   try {
@@ -235,6 +239,7 @@ const DRAFT_FIELDS = {
     type: 'string',
     description: 'The new message text only. Quoted / forwarded content is added automatically — never include "---------- Forwarded message ----------" or the original text.',
   },
+  added: ADDED_FIELD,
 } as const;
 
 export const prepareDraftTool: AgentTool = {

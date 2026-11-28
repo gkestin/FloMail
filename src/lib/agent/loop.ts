@@ -24,6 +24,7 @@ import { mailOf, restMailBackend, type MailBackend } from './mail-backend';
 import { adminDb } from '@/lib/server/firebase-admin';
 import { topUpPeople } from './people';
 import { lastListOf, listLines } from './tools/results';
+import { carryAdded } from './draft-builder';
 import { pendingView } from './tools/unsubscribe';
 import { isClaimed, newestPending, pendingUnsubscribesOf } from './pending';
 import { buildPagePlan, buildReadPlan, firstPlace, type ReadPlace, type ReadPlan } from './read-plan';
@@ -271,7 +272,7 @@ function applyDraftPatch(session: AgentSession, patch: EmailDraft | null | undef
   // While a send is pending the screen shows no draft card, so the client reports `null` — but the
   // stored draft IS the email about to go out, and what Undo must put back. Never drop it here.
   if (patch === null && session.pendingSend) return;
-  session.draft = patch ?? undefined;
+  session.draft = patch ? carryAdded(session.draft, patch) : undefined;
   dirty.add('draft');
 }
 

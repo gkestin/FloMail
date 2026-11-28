@@ -15,6 +15,7 @@ import { newestPending } from '../pending';
 import { catchUpArgs } from './results';
 import { sendEmailTool } from './send';
 import { setVoicePreferenceTool } from './preference';
+import { ADDED_FIELD } from '../draft-builder';
 
 export type ToolsetId = 'v1' | 'v2';
 
@@ -235,6 +236,7 @@ export const draftTool: AgentTool = {
       bcc: { type: 'string' },
       subject: { type: 'string' },
       body: { type: 'string' },
+      added: ADDED_FIELD,
       careful: { type: 'boolean', description: 'A long or delicate message.' },
     },
     ['action'],
@@ -244,7 +246,7 @@ export const draftTool: AgentTool = {
   statusLabel: 'Drafting…',
   route(args) {
     const action = str(args, 'action') || 'reply';
-    const fields = pick(args, ['to', 'cc', 'bcc', 'subject', 'body']);
+    const fields = pick(args, ['to', 'cc', 'bcc', 'subject', 'body', 'added']);
     if (action === 'revise') return { name: 'update_draft', args: fields };
     if (action === 'discard') return { name: 'discard_draft', args: {} };
     if (action === 'show') return { name: 'get_draft_content', args: {} };
@@ -484,8 +486,8 @@ export const V1_TO_V2: Readonly<Record<string, Alias>> = {
   get_email_content: (a) => ({ name: 'get_email', args: str(a, 'message_number') ? { message: str(a, 'message_number') } : {} }),
   show_summary: (a) => ({ name: 'get_email', args: { show: 'summary', summary: str(a, 'summary') || '' } }),
   show_passage: (a) => ({ name: 'get_email', args: { show: 'source', ...pick(a, ['sentence', 'about', 'quote']) } }),
-  prepare_draft: (a) => ({ name: 'draft', args: { action: str(a, 'type') === 'new' ? 'new' : str(a, 'type') === 'forward' ? 'forward' : 'reply', ...pick(a, ['to', 'cc', 'bcc', 'subject', 'body']) } }),
-  update_draft: (a) => ({ name: 'draft', args: { action: 'revise', ...pick(a, ['to', 'cc', 'bcc', 'subject', 'body']) } }),
+  prepare_draft: (a) => ({ name: 'draft', args: { action: str(a, 'type') === 'new' ? 'new' : str(a, 'type') === 'forward' ? 'forward' : 'reply', ...pick(a, ['to', 'cc', 'bcc', 'subject', 'body', 'added']) } }),
+  update_draft: (a) => ({ name: 'draft', args: { action: 'revise', ...pick(a, ['to', 'cc', 'bcc', 'subject', 'body', 'added']) } }),
   discard_draft: () => ({ name: 'draft', args: { action: 'discard' } }),
   get_draft_content: () => ({ name: 'draft', args: { action: 'show' } }),
   send_email: (a) => ({ name: 'send_email', args: { confirm: str(a, 'confirm') || 'confirmed' } }),
