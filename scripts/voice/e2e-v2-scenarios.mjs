@@ -353,6 +353,18 @@ export function v2Scenarios({ sleep, waitTrace, turnsDone, shot }) {
         const chipText = desktop ? null : await page.evaluate(() => document.querySelector('[data-testid="vf-summary-chip"]')?.textContent ?? '');
         if (!desktop) results.push({ name: 'C: the chip shows the ask', pass: /volunteers by the 14th — you\?/.test(chipText ?? ''), detail: chipText });
         await docOk(page, results, 'C');
+        if (desktop) {
+          // Desktop: hovering a summary sentence in the side column marks its passage in the email.
+          await page.locator('[data-testid="vf-summary-sentence"]').nth(0).hover();
+          await sleep(250);
+          const hovered = await page.evaluate(() => {
+            const h = window.CSS?.highlights?.get('vf-passage');
+            const r = h ? [...h][0] : null;
+            return r ? r.toString() : null;
+          });
+          results.push({ name: '§12.7.1 desktop: hovering a summary sentence marks its passage', pass: /two volunteers for demo-day setup on the 14th/.test(hovered ?? ''), detail: hovered ?? 'nothing marked' });
+          await page.mouse.move(5, 5);
+        }
         // Verification by tap: a summary sentence → the email at its passage, marked white 14 %.
         if (!desktop) {
           await page.click('[data-testid="vf-summary-chip"]');

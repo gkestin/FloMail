@@ -419,12 +419,15 @@ export function EmailStage({ model, thread, body, chip, onChip, readLabel, onRea
     c.scrollTop += r.top - cr.top - Math.max(24, room * 0.3);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [passageSeq, earlierOpen]);
+  // Desktop hover marks a sentence's passage (no scroll); leaving it brings back the passage asked for, if any.
   useEffect(() => {
     const root = docRef.current;
     if (!root) return;
-    if (hover) markPassage(root, findPassage(root, hover.quote));
-    else if (!passage) clearPassage(root);
-  }, [hover, passage]);
+    const quote = hover?.quote ?? passage?.quote;
+    if (quote) markPassage(root, findPassage(root, quote));
+    else clearPassage(root);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hover, passageSeq]);
   useEffect(() => () => clearPassage(docRef.current), []);
   const n = earlier.length;
   return (
