@@ -90,7 +90,7 @@ export function isSignoff(line: string): boolean {
 
 /** Contact-ish content typical of signatures (Carvalho & Cohen / talon features). */
 export function signatureScore(line: string): number {
-  const t = line.trim();
+  const t = line.trim().slice(0, 1000);
   if (!t) return 0;
   let s = 0;
   if (/(\+?\d[\d\s().-]{7,}\d)/.test(t)) s += 2; // phone
@@ -98,7 +98,7 @@ export function signatureScore(line: string): number {
   if (/\b(https?:\/\/|www\.)\S+|\b[\w-]+\.(com|org|net|edu|io|co|ai|gov)(\/\S*)?\b/i.test(t)) s += 1; // url
   if (/\b(tel|phone|mobile|cell|fax|office|direct|main|t|m|p|f|e|w)\s*[:.|]/i.test(t)) s += 2;
   if (/\b(ceo|cto|cfo|coo|vp|svp|evp|director|manager|president|founder|co-founder|partner|professor|prof\.|lecturer|dean|chair|associate|assistant|head of|lead|engineer|consultant|analyst|coordinator|specialist|officer|counsel|attorney|esq\.?|ph\.?d\.?|m\.?d\.?|mba|department|dept\.?|university|college|school|institute|inc\.?|llc|ltd\.?|gmbh|corp\.?|company|group|foundation|laboratory|lab|center|centre)\b/i.test(t)) s += 1;
-  if (/\b\d{1,5}\s+\w+(\s\w+)*\s(street|st\.?|avenue|ave\.?|road|rd\.?|boulevard|blvd\.?|lane|ln\.?|drive|dr\.?|plaza|suite|ste\.?|floor|fl\.?)\b/i.test(t)) s += 2; // address
+  if (/\b\d{1,5}\s+\w+(\s\w+){0,6}\s(street|st\.?|avenue|ave\.?|road|rd\.?|boulevard|blvd\.?|lane|ln\.?|drive|dr\.?|plaza|suite|ste\.?|floor|fl\.?)\b/i.test(t)) s += 2; // address
   if (/\b[A-Z]{2}\s\d{5}(-\d{4})?\b/.test(t)) s += 1; // US zip
   if (/^[|•·\-–—\s]*$/.test(t)) s += 1; // ornaments
   if (/\s[|•·]\s/.test(t)) s += 1;
@@ -139,7 +139,7 @@ export function isBanner(text: string): boolean {
 /** Marketing / transactional footers. Each hit is evidence; a footer block usually has 1–3. */
 const FOOTER_RES: RegExp[] = [
   /\bunsubscribe\b|\bopt[- ]?out\b|\bmanage (your )?(email )?(preferences|subscriptions?|notifications?|settings)\b|\bupdate (your )?(email )?preferences\b|\bemail preferences\b|\bsubscription (preferences|settings)\b|\bnotification settings\b/i,
-  /\byou('re| are) receiving this( e-?mail| message)?\b|\byou('re| are) receiving [\w\s-]{0,40}(e-?mails?|notifications?|messages?|updates)\b|\bthis (e-?mail|message) was (intended|meant) for\b|\byou (received|got) this (e-?mail|message)\b|\bthis (e-?mail|message) was sent (to|by)\b|\bsent to [\w.+-]+@[\w.-]+\b|\bbecause you (signed up|subscribed|are (a |an )?(member|subscriber|customer|user)|opted in|registered)\b/i,
+  /\byou('re| are) receiving this( e-?mail| message)?\b|\byou('re| are) receiving [\w\s-]{0,40}(e-?mails?|notifications?|messages?|updates)\b|\bthis (e-?mail|message) was (intended|meant) for\b|\byou('ve| have)? ?(received|got) this( [\w-]+){0,3} (e-?mail|message|announcement|notice|notification)\b|\bmandatory service announcement\b|\bthis is a (service|transactional|account)(-related)? (e-?mail|message|announcement)\b|\bwill (occasionally |periodically )?send you (service|account)[- ]related\b|\bthis (e-?mail|message) was sent (to|by)\b|\bsent to [\w.+-]+@[\w.-]+\b|\bbecause you (signed up|subscribed|are (a |an )?(member|subscriber|customer|user)|opted in|registered)\b/i,
   /©|\(c\)\s*\d{4}|\bcopyright\b|\ball rights reserved\b/i,
   /\bprivacy (policy|notice|statement)\b|\bterms (of (service|use)|and conditions)\b|\bcookie policy\b/i,
   /\bview (this|it|the)? ?(e-?mail|message|newsletter)? ?(in|on) (your|a|the)? ?(web )?browser\b|\bview (it )?online\b|\bview as (a )?web ?page\b|\bhaving trouble (viewing|reading)\b|\bcan'?t see (this|the images)\b/i,
@@ -150,10 +150,13 @@ const FOOTER_RES: RegExp[] = [
   /\bto (stop|view this discussion|unsubscribe from this group)\b|\byou received this message because you are subscribed\b/i,
   /\breply to this email directly\b|\bview it on (github|gitlab)\b|\byou are receiving this because\b/i,
   /\bmember fdic\b|\bequal housing\b|\bnmls\b/i,
+  /^\s*(powered by|sent (with|via|using)|email marketing (powered )?by)\b.{0,40}$/i,
   /\b(registered )?trademarks? of\b|\bor its affiliates\b|\bsubject to (sales tax|change|availability)\b|\brestrictions apply\b|\bvoid where prohibited\b|\bsee (full )?(terms|details)\b|\boffer (is )?valid\b|\bdon'?t want to receive\b|\bif you (no longer )?wish to (stop )?receiv/i,
 ];
 
-export function footerScore(text: string): number {
+export function footerScore(text0: string): number {
+  // footers are short; a long paragraph is judged by its head and tail
+  const text = text0.length > 4000 ? `${text0.slice(0, 2000)}\n${text0.slice(-2000)}` : text0;
   let n = 0;
   for (const re of FOOTER_RES) if (re.test(text)) n++;
   return n;
@@ -165,7 +168,7 @@ export function isViewOnline(text: string): boolean {
 }
 
 const SOCIAL_HOST_RE = /(^|\.)(facebook|fb|instagram|twitter|x|linkedin|youtube|youtu|tiktok|pinterest|threads|snapchat|whatsapp|discord|reddit|tumblr|vimeo|medium|bsky|mastodon|telegram|spotify|soundcloud|twitch|github)\.(com|net|me|app|social|be|gg|org)$/i;
-const SOCIAL_WORD_RE = /^(facebook|instagram|twitter|x|linkedin|youtube|tiktok|pinterest|threads|snapchat|whatsapp|discord|reddit|tumblr|vimeo|medium|bluesky|mastodon|telegram|spotify|github|twitch|follow us( on \w+)?|like us on facebook|social|icon|fb|ig|yt|li|tw)$/i;
+const SOCIAL_WORD_RE = /^(facebook|instagram|twitter|x|linkedin|youtube|tiktok|pinterest|threads|snapchat|whatsapp|discord|reddit|tumblr|vimeo|medium|bluesky|mastodon|telegram|spotify|github|twitch|x \(formerly twitter\)|twitter \/ x|follow us( on \w+)?|like us on facebook|social|icon|fb|ig|yt|li|tw)$/i;
 
 export function isSocialHost(host: string): boolean {
   return SOCIAL_HOST_RE.test(host.toLowerCase());
@@ -177,11 +180,18 @@ export function isSocialWord(alt: string): boolean {
 
 /** Image alt text that says nothing ("image", "logo", a file name, a size). */
 export function isMeaninglessAlt(alt: string): boolean {
-  const t = alt.trim();
+  const t = alt.trim().slice(0, 300);
   if (t.length < 3) return true;
   if (/^(image|img|photo|picture|pic|graphic|banner|logo|icon|spacer|pixel|divider|line|separator|bullet|arrow|button|header|footer|hero|placeholder|blank|shim|transparent|tracking|view|click here|undefined|null|\*|-|—)(\s*\d+)?$/i.test(t)) return true;
   if (/\.(png|jpe?g|gif|webp|svg|bmp|tiff?)$/i.test(t)) return true;
-  if (/^[\w-]+_[\w-]+(_[\w-]+)+$/.test(t)) return true; // file_name_like
+  // file_name_like — linear: no '_' inside the repeated class (\w contains '_', which made this exponential)
+  if (t.length <= 200 && /^[A-Za-z0-9-]+(?:_[A-Za-z0-9-]+){2,}$/.test(t)) return true;
+  // kebab-case asset names ("doordash-food-and-retail-image", "spring-sale-hero"), "hero_img", "IMG_1234"
+  if (t.length <= 200 && /^[a-z0-9]+(?:-[a-z0-9]+){2,}$/.test(t)) return true;
+  if (/[-_ ](image|img|banner|hero|graphic|header|footer|icon|logo)\d*$/i.test(t) && !/\s/.test(t.replace(/[-_ ](image|img|banner|hero|graphic|header|footer|icon|logo)\d*$/i, ''))) return true;
+  if (/^(img|dsc|pxl|photo|screenshot)[-_ ]?\d+/i.test(t)) return true;
+  // layout descriptions ("Header for shipment tracker", "Footer background", "Spacer image")
+  if (t.length <= 50 && /^(header|footer|banner|spacer|divider|separator|background|bg|border|shadow|corner)\b( (image|img|graphic|for|of|line|top|bottom|left|right)\b.*)?$/i.test(t)) return true;
   if (/^\d+\s*x\s*\d+$/i.test(t)) return true;
   if (/^(https?:|www\.)/i.test(t)) return true;
   return false;

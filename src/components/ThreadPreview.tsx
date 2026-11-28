@@ -1356,7 +1356,8 @@ function MessageItem({
 }) {
   const senderName = message.from.name || message.from.email.split('@')[0];
   const senderInitial = senderName.charAt(0).toUpperCase();
-  const hasAttachments = message.hasAttachments || (message.attachments && message.attachments.length > 0);
+  const listedAttachments = (message.attachments || []).filter((a) => !a.inline);
+  const hasAttachments = message.hasAttachments || listedAttachments.length > 0;
   
   // Check if this message is a draft
   const isDraft = message.labels?.includes('DRAFT');
@@ -1430,7 +1431,8 @@ function MessageItem({
             animate={{ height: 'auto', opacity: 1 }}
             exit={{ height: 0, opacity: 0 }}
             transition={{ duration: 0.15 }}
-            className="overflow-hidden"
+            // clip only vertically (the expand animation): designed mail goes full-bleed on phones (EmailFrame)
+            style={{ overflowX: 'visible', overflowY: 'clip' }}
           >
             <div className="pl-11 pb-3">
               {/* Recipients info - inline, minimal */}
@@ -1488,16 +1490,17 @@ function MessageItem({
               </div>
 
               {/* Attachments section */}
-              {message.attachments && message.attachments.length > 0 && (
+              {/* images the body shows inline are not listed (as in Gmail) */}
+              {listedAttachments.length > 0 && (
                 <div className="mt-3 pt-3" style={{ borderTop: '1px solid var(--border-subtle)' }}>
                   <div className="flex items-center gap-1.5 mb-2">
                     <Paperclip className="w-3.5 h-3.5" style={{ color: 'var(--text-muted)' }} />
                     <span className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
-                      {message.attachments.length} attachment{message.attachments.length > 1 ? 's' : ''}
+                      {listedAttachments.length} attachment{listedAttachments.length > 1 ? 's' : ''}
                     </span>
                   </div>
                   <div className="flex flex-wrap gap-2">
-                    {message.attachments.map((att) => (
+                    {listedAttachments.map((att) => (
                       <AttachmentItem 
                         key={att.id} 
                         attachment={att} 

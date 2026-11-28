@@ -7,11 +7,25 @@
  * email only (each message its own document — no cross-message "Kobold letter" CSS).
  *
  * Fit: responsive mail fits by itself (its @media rules see the frame width); fixed-width mail wider
- * than the frame is zoomed down to fit (floor 0.55, then it scrolls sideways) — Gmail app style.
+ * than the frame is zoomed down to fit (re-checked after zooming; floor MIN_ZOOM, then it scrolls
+ * sideways — never clipped) — Gmail app style. On a phone, designed mail goes full-bleed (bleedBox).
+ *
+ * Height: the frame is as tall as its CONTENT, never its own viewport. html and body are pinned to
+ * height:auto (the root box then holds the in-flow content, floats and collapsed margins), viewport
+ * height units are pinned to pixels (a 100vh block would otherwise grow with every resize), and the
+ * frame shrinks again when a quote collapses, the theme changes or the phone rotates. Re-measures are
+ * coalesced per animation frame and rate-limited; growth from content positioned past the end is
+ * bounded; MAX_FRAME_HEIGHT caps the rest (beyond it the email scrolls inside the frame).
+ *
+ * Links: the warning (LinkCheck, a sheet anchored to the viewport) is decided at click time from the
+ * link's own text and href (linkInfo) — never from attributes in the document, which a sender can write.
+ * Broken images become neutral alt boxes.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { EmailMessage } from '@/types';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import type { EmailMessage, InlineImage } from '@/types';
 import type { HtmlAnalysis } from '@/lib/mail/html';
+import { linkInfo } from '@/lib/mail/links';
 import { buildSrcdoc, type FrameTheme } from '@/lib/mail/visual';
 import { imageProxyUrl, labDirectImages, labImageUrl, useImageTicket } from './image-ticket';
 import { openExternal } from '@/lib/native';
@@ -33,12 +47,142 @@ export interface EmailFrameProps {
 }
 
 const MIN_ZOOM = 0.45;
+/** The tallest the frame gets; beyond it the email scrolls inside the frame. */
+const MAX_FRAME_HEIGHT = 40_000;
+/** Height changes per second; more wait for one trailing re-measure (a layout oscillating with the frame). */
+const RESIZES_PER_SEC = 30;
+/** Growth from content positioned past the end of the flow (which can follow the frame's own height), per in-flow change. */
+const OVERFLOW_STEPS = 8;
 
-function rgbOf(c: string): [number, number, number, number] | null {
+/**
+ * Whether the visual render would proxy anything — <img src>, the background attribute, CSS url() —
+ * as a SUPERSET test over the analyzer's (parse5-serialized) HTML and CSS: a frame with none never
+ * waits for, or reloads on, an image-proxy ticket.
+ */
+const REMOTE_IMAGE = /\b(?:src|background)\s*=\s*["']?\s*https?:|url\(/i;
+const VIEWPORT_UNIT_TEST = /\d(?:[dsl]?v(?:h|min|max)|vb)\b/i;
+const VIEWPORT_UNIT = /(-?(?:\d+(?:\.\d+)?|\.\d+))([dsl]?v(?:h|min|max)|vb)\b/gi;
+const SAFE_IMAGE_TYPE = /^image\/[a-z0-9.+-]{1,60}$/i;
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
+/** cid: images fetched as attachments above this size are left out (cid: pointed at a large file). */
+const MAX_CID_BYTES = 15 * 1024 * 1024;
+/** Fixed-width layout boxes looked at when fitting (tables, images, anything with a width attribute). */
+const MAX_FIT_ELEMENTS = 1500;
+/** Below this viewport width designed mail goes full-bleed (out of the thread's indentation and card padding). */
+const PHONE_MAX = 640;
+/** Full-bleed: the gap kept to the screen edge. */
+const BLEED_INSET = 8;
+const UI_FONT = `-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif`;
+
+/**
+ * Added to every frame on load: suspicious links get an amber dotted underline (display only — the
+ * attribute is the sanitizer hook's own; the click is re-checked anyway), and a broken image becomes a
+ * neutral box with its alt text instead of the browser's broken glyph.
+ */
+function frameExtrasCss(dark: boolean): string {
+  return `a[data-fm-suspicious]{text-decoration:underline dotted #f59e0b!important;text-decoration-thickness:2px!important;text-underline-offset:2px}
+.fm-alt{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;max-width:100%;min-width:24px;min-height:24px;padding:4px 8px;border-radius:6px;vertical-align:middle;overflow:hidden;text-align:center;word-break:break-word;font:12px/1.35 ${UI_FONT}!important;text-decoration:none!important;${dark ? 'background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.08);color:rgba(230,230,232,.62)!important' : 'background:rgba(0,0,0,.045);border:1px solid rgba(0,0,0,.07);color:rgba(60,60,67,.72)!important'}}`;
+}
+
+/** An image's intended size in CSS px from its width / height attribute or inline px style (0 when unknown). */
+function intendedSize(img: HTMLImageElement, prop: 'width' | 'height'): number {
+  const attr = parseFloat(img.getAttribute(prop) || '');
+  if (Number.isFinite(attr) && attr > 0 && !/%/.test(img.getAttribute(prop) || '')) return attr;
+  const style = img.style.getPropertyValue(prop);
+  return /^\d+(\.\d+)?px$/.test(style) ? parseFloat(style) : 0;
+}
+
+/**
+ * Full-bleed box for designed mail on a phone: from BLEED_INSET px off the viewport's edges (or a
+ * `data-fm-viewport` ancestor — the render lab's phone pane), kept inside any ancestor that clips sideways.
+ * Relative to the parent's content box (so the bleed itself never feeds back). Null: no bleed.
+ */
+function bleedBox(el: HTMLElement): { left: number; width: number } | null {
+  const parent = el.parentElement;
+  if (!parent) return null;
+  const vp = el.closest<HTMLElement>('[data-fm-viewport]');
+  const vr = vp ? vp.getBoundingClientRect() : { left: 0, right: document.documentElement.clientWidth, width: document.documentElement.clientWidth };
+  if (vr.width <= 0 || vr.width >= PHONE_MAX) return null;
+  let lo = vr.left + BLEED_INSET;
+  let hi = vr.right - BLEED_INSET;
+  for (let a: HTMLElement | null = parent; a && a !== vp && a !== document.body; a = a.parentElement) {
+    if (getComputedStyle(a).overflowX === 'visible') continue;
+    const r = a.getBoundingClientRect();
+    lo = Math.max(lo, r.left + a.clientLeft);
+    hi = Math.min(hi, r.left + a.clientLeft + a.clientWidth);
+  }
+  const ps = getComputedStyle(parent);
+  const padL = parseFloat(ps.paddingLeft) || 0;
+  const natLeft = parent.getBoundingClientRect().left + parent.clientLeft + padL;
+  const natWidth = parent.clientWidth - padL - (parseFloat(ps.paddingRight) || 0);
+  if (hi - lo <= natWidth + 1) return null;
+  return { left: Math.round(lo - natLeft), width: Math.floor(hi - lo) };
+}
+
+interface LinkCheckState {
+  href: string;
+  host: string;
+  shown: string;
+  display: string;
+}
+
+/**
+ * The link check, anchored to the viewport (a bottom sheet over everything, portalled to <body>) — never
+ * below a tall email where nobody sees it. Shows what the link says and where it really goes (on touch
+ * there is no hover title). Escape, the backdrop or Cancel close it; focus starts on Cancel.
+ */
+function LinkCheck({ check, onCancel, onOpen }: { check: LinkCheckState; onCancel: () => void; onOpen: () => void }) {
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement | null;
+    cancelRef.current?.focus();
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onCancel();
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      if (before && before !== document.body && before.isConnected) before.focus?.();
+    };
+  }, [onCancel]);
+  return createPortal(
+    <div onClick={onCancel} data-testid="fm-link-check" style={{ position: 'fixed', inset: 0, zIndex: 1100, background: 'rgba(0,0,0,.55)', display: 'flex', alignItems: 'flex-end', justifyContent: 'center' }}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Check this link"
+        onClick={(e) => e.stopPropagation()}
+        style={{ width: 'min(520px, calc(100% - 16px))', margin: '0 8px max(8px, env(safe-area-inset-bottom))', padding: 18, borderRadius: 16, background: '#1c1c21', border: '1px solid rgba(255,255,255,.1)', boxShadow: '0 12px 40px rgba(0,0,0,.5)', color: 'rgba(255,255,255,.92)', fontFamily: UI_FONT, fontSize: 14, lineHeight: 1.45 }}
+      >
+        <div style={{ fontWeight: 600, fontSize: 15, marginBottom: 8, color: '#fbbf24' }}>Check this link</div>
+        <div>
+          This link says <b style={{ overflowWrap: 'anywhere' }}>{check.shown || 'nothing'}</b> but goes to <b>{check.host}</b>.
+        </div>
+        <div style={{ marginTop: 8, fontSize: 12, color: 'rgba(255,255,255,.55)', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', overflowWrap: 'anywhere', maxHeight: 64, overflow: 'hidden' }}>{check.display}</div>
+        <div style={{ display: 'flex', gap: 8, marginTop: 14, justifyContent: 'flex-end' }}>
+          <button ref={cancelRef} type="button" onClick={onCancel} style={{ padding: '8px 14px', borderRadius: 10, background: 'rgba(255,255,255,.1)', color: 'inherit', border: 0, font: 'inherit', cursor: 'pointer' }}>
+            Cancel
+          </button>
+          <button type="button" onClick={onOpen} style={{ padding: '8px 14px', borderRadius: 10, background: 'rgba(239,68,68,.3)', color: 'inherit', border: 0, font: 'inherit', cursor: 'pointer', maxWidth: '60%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            Open {check.host}
+          </button>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+type RGBA = [number, number, number, number];
+
+function rgbOf(c: string): RGBA | null {
   const m = /rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)(?:,\s*([\d.]+))?/.exec(c);
   return m ? [+m[1], +m[2], +m[3], m[4] === undefined ? 1 : +m[4]] : null;
 }
-function lum([r, g, b]: [number, number, number, number]): number {
+function lum([r, g, b]: RGBA): number {
   const ch = (v: number): number => {
     const s = v / 255;
     return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
@@ -46,52 +190,116 @@ function lum([r, g, b]: [number, number, number, number]): number {
   return 0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b);
 }
 
+/** An inline cid: part Gmail returned with its bytes, as a data: URL — only a plain image type and clean base64. */
+function inlineDataUrl(img: InlineImage | undefined): string | null {
+  if (!img?.data || !SAFE_IMAGE_TYPE.test(img.mimeType) || !BASE64.test(img.data)) return null;
+  return `data:${img.mimeType};base64,${img.data}`;
+}
+
 /**
  * Safety net for dark themes (docs/RENDERING.md §7.3): text whose computed colour has < 3:1 contrast with
  * the background it actually sits on (nearest opaque ancestor; skipped over background images) is lifted
  * or lowered until it reads. Senders' own dark styles are often partial (they rely on Apple's or Outlook's
- * own inversion for the rest).
+ * own inversion for the rest). All reads first (one style recalc, backdrops shared along the ancestor
+ * chain), then all writes.
  */
-function fixContrast(doc: Document, surface: [number, number, number, number]): number {
+function fixContrast(doc: Document, surface: RGBA): number {
   const win = doc.defaultView;
-  if (!win) return 0;
-  let fixed = 0;
+  if (!win || !doc.body) return 0;
+  const backdrops = new Map<Element, RGBA | null>();
+  const backdropOf = (start: Element): RGBA | null => {
+    const chain: Element[] = [];
+    let found: RGBA | null = null;
+    for (let e: Element | null = start; e && e !== doc.documentElement; e = e.parentElement) {
+      const known = backdrops.get(e);
+      if (known !== undefined) {
+        found = known;
+        break;
+      }
+      chain.push(e);
+      const s = win.getComputedStyle(e);
+      if (s.backgroundImage && s.backgroundImage !== 'none') break;
+      const b = rgbOf(s.backgroundColor);
+      if (b && b[3] > 0.5) {
+        found = b;
+        break;
+      }
+      if (e === doc.body) {
+        found = surface;
+        break;
+      }
+    }
+    for (const e of chain) backdrops.set(e, found);
+    return found;
+  };
+  const fixes: Array<[HTMLElement, string]> = [];
   const seen = new Set<Element>();
   const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
-  let n: Node | null;
   let budget = 3000;
-  while ((n = walker.nextNode()) && budget-- > 0) {
+  for (let n = walker.nextNode(); n && budget-- > 0; n = walker.nextNode()) {
     if (!n.nodeValue || !n.nodeValue.trim()) continue;
     const el = n.parentElement;
     if (!el || seen.has(el)) continue;
     seen.add(el);
-    const cs = win.getComputedStyle(el);
-    const fg = rgbOf(cs.color);
+    const fg = rgbOf(win.getComputedStyle(el).color);
     if (!fg) continue;
-    let bg: [number, number, number, number] | null = null;
-    for (let e: Element | null = el; e && e !== doc.documentElement; e = e.parentElement) {
-      const s2 = win.getComputedStyle(e);
-      if (s2.backgroundImage && s2.backgroundImage !== 'none') {
-        bg = null;
-        break;
-      }
-      const b = rgbOf(s2.backgroundColor);
-      if (b && b[3] > 0.5) {
-        bg = b;
-        break;
-      }
-      if (e.tagName === 'BODY') bg = surface;
-    }
+    const bg = backdropOf(el);
     if (!bg) continue;
     const lf = lum(fg);
     const lb = lum(bg);
     if ((Math.max(lf, lb) + 0.05) / (Math.min(lf, lb) + 0.05) >= 3) continue;
-    (el as HTMLElement).style.setProperty('color', lb < 0.4 ? '#e6e6e8' : '#1a1a1a', 'important');
-    fixed++;
+    fixes.push([el as HTMLElement, lb < 0.4 ? '#e6e6e8' : '#1a1a1a']);
   }
-  return fixed;
+  for (const [el, color] of fixes) el.style.setProperty('color', color, 'important');
+  return fixes.length;
 }
+
+/**
+ * vh / vmin / vmax (and the s/l/d variants, vb) inside the frame refer to the frame's own height, which
+ * is set from the content: a 100vh block would grow with every resize. Pinned to a reference height (the
+ * app's window, clamped) in the frame's CSSOM — sheets (including @media / @supports groups) and inline
+ * styles; vmin / vmax keep their width half.
+ */
+function pinViewportUnits(doc: Document, refHeight: number): void {
+  const px = (n: number): string => `${Math.round(n * refHeight) / 100}px`;
+  const rewrite = (v: string): string =>
+    v.replace(VIEWPORT_UNIT, (_m, num: string, unit: string) => {
+      const n = parseFloat(num);
+      const u = unit.toLowerCase();
+      if (u.endsWith('min')) return `min(${n}vw, ${px(n)})`;
+      if (u.endsWith('max')) return `max(${n}vw, ${px(n)})`;
+      return px(n);
+    });
+  const fix = (st: CSSStyleDeclaration): void => {
+    for (let i = 0; i < st.length; i++) {
+      const p = st[i];
+      const v = st.getPropertyValue(p);
+      // never inside url() or strings
+      if (VIEWPORT_UNIT_TEST.test(v) && !/url\(|["']/i.test(v)) st.setProperty(p, rewrite(v), st.getPropertyPriority(p));
+    }
+  };
+  const walk = (rules: CSSRuleList): void => {
+    for (let i = 0; i < rules.length; i++) {
+      const r = rules[i] as CSSRule & { style?: CSSStyleDeclaration; cssRules?: CSSRuleList };
+      if (r.style) fix(r.style);
+      if (r.cssRules) walk(r.cssRules);
+    }
+  };
+  for (let i = 0; i < doc.styleSheets.length; i++) {
+    try {
+      walk(doc.styleSheets[i].cssRules);
+    } catch {
+      /* an unreadable sheet */
+    }
+  }
+  for (const el of Array.from(doc.querySelectorAll<HTMLElement>('[style]'))) {
+    if (VIEWPORT_UNIT_TEST.test(el.getAttribute('style') || '')) fix(el.style);
+  }
+}
+
 const remembered = new Map<string, FrameTheme>();
+/** Documents already wired (a second load event for the same document only re-measures — no doubled listeners). */
+const wired = new WeakSet<Document>();
 
 /**
  * Conversational mail: the app's dark theme. Designed mail: as designed, on paper — what Gmail web does,
@@ -107,58 +315,174 @@ function darkThemeFor(analysis: Pick<HtmlAnalysis, 'darkReady'>): FrameTheme {
   return analysis.darkReady ? 'sender' : 'recolor';
 }
 
+/** What outlives one loaded document: its wiring (re-measure, teardown), the frame height, this message's cid: blob URLs. */
+interface FrameLive {
+  doc: { measure: () => void; dispose: () => void } | null;
+  height: number;
+  /** `${messageId}\0${contentId}` → blob: URL (in flight or done), reused across srcdoc rebuilds. */
+  cids: Map<string, Promise<string | null>>;
+  /** Every blob: URL made, revoked on unmount. */
+  urls: string[];
+}
+
+const INITIAL_HEIGHT = 120;
+
 export function EmailFrame({ message, analysis, loadAttachment, directImages: direct, theme: forced, askForImages, className, onVerticalScroll }: EmailFrameProps) {
   const directImages = direct ?? labDirectImages();
   const ref = useRef<HTMLIFrameElement>(null);
+  const outerRef = useRef<HTMLDivElement>(null);
+  const live = useRef<FrameLive>({ doc: null, height: INITIAL_HEIGHT, cids: new Map(), urls: [] });
   const [userTheme, setUserTheme] = useState<FrameTheme | null>(() => remembered.get(message.id) ?? null);
   const [showImages, setShowImages] = useState(!askForImages);
-  const [confirm, setConfirm] = useState<{ href: string; host: string; shown: string } | null>(null);
-  const [height, setHeight] = useState(120);
-  const ticket = useImageTicket(!directImages);
+  const [confirm, setConfirm] = useState<LinkCheckState | null>(null);
+  const [height, setHeight] = useState(INITIAL_HEIGHT);
+  /** Remote images that failed to load (shown as alt boxes). */
+  const [unavailable, setUnavailable] = useState(0);
+  const closeConfirm = useCallback(() => setConfirm(null), []);
   const auto = themeFor(analysis);
   const theme = forced ?? userTheme ?? auto;
-  const proxyReady = directImages || !!ticket;
+  const needsProxy = useMemo(() => !directImages && (REMOTE_IMAGE.test(analysis.annotatedHtml) || analysis.css.some((c) => /url\(/i.test(c))), [directImages, analysis.annotatedHtml, analysis.css]);
+  const ticket = useImageTicket(needsProxy);
+  const proxyReady = !needsProxy || !!ticket;
+  const loadImages = showImages && proxyReady;
+  // The ticket only matters to the srcdoc while images load through the proxy (a refresh then rebuilds it).
+  const buildTicket = loadImages && needsProxy ? ticket : null;
+  const inlineImages = message.inlineImages;
 
   const result = useMemo(() => {
-    const inline = new Map((message.inlineImages || []).map((i) => [i.contentId.toLowerCase(), i]));
+    const inline = new Map((inlineImages || []).map((i) => [i.contentId.toLowerCase(), i]));
     return buildSrcdoc(analysis.annotatedHtml, analysis.css, {
       theme,
-      images: showImages && proxyReady ? 'load' : 'block',
+      images: loadImages ? 'load' : 'block',
       directImages,
-      imageUrl: (u) => (directImages ? labImageUrl(u) : imageProxyUrl(u, ticket as string)),
-      cid: (id) => {
-        const hit = inline.get(id.toLowerCase());
-        return hit?.data ? `data:${hit.mimeType};base64,${hit.data}` : null;
-      },
+      imageUrl: (u) => (directImages ? labImageUrl(u) : imageProxyUrl(u, buildTicket ?? '')),
+      cid: (id) => inlineDataUrl(inline.get(id.toLowerCase())),
       lang: analysis.lang,
       rtl: analysis.rtl,
+      // img-src names the app's origin explicitly ('self' inside about:srcdoc is not dependable on WebKit).
+      imageOrigin: typeof window !== 'undefined' ? window.location.origin : undefined,
     });
-  }, [analysis, theme, showImages, proxyReady, directImages, ticket, message.inlineImages]);
-
-  const measure = useCallback(() => {
-    const frame = ref.current;
-    const doc = frame?.contentDocument;
-    if (!frame || !doc?.body) return;
-    const body = doc.body;
-    const width = frame.clientWidth;
-    // Fit wide fixed-width mail by zooming (layout stays exact; text scales like Gmail's app).
-    if (theme !== 'native') {
-      body.style.removeProperty('zoom');
-      const content = Math.max(doc.documentElement.scrollWidth, body.scrollWidth);
-      if (content > width + 2 && width > 0) {
-        const z = Math.max(MIN_ZOOM, width / content);
-        body.style.setProperty('zoom', String(Math.floor(z * 1000) / 1000));
-        doc.documentElement.style.overflowX = z === MIN_ZOOM ? 'auto' : 'hidden';
-      } else doc.documentElement.style.overflowX = 'hidden';
-    }
-    const h = Math.ceil(Math.max(doc.documentElement.scrollHeight, body.getBoundingClientRect().height));
-    if (h > 0) setHeight(h);
-  }, [theme]);
+  }, [analysis.annotatedHtml, analysis.css, analysis.lang, analysis.rtl, theme, loadImages, directImages, buildTicket, inlineImages]);
+  const srcdoc = result.srcdoc;
 
   const onLoad = useCallback(() => {
     const frame = ref.current;
     const doc = frame?.contentDocument;
-    if (!frame || !doc?.body) return;
+    const win = doc?.defaultView;
+    if (!frame || !doc?.body || !win) return;
+    const holder = live.current;
+    if (wired.has(doc)) {
+      holder.doc?.measure();
+      return;
+    }
+    wired.add(doc);
+    holder.doc?.dispose();
+    const root = doc.documentElement;
+    const body = doc.body;
+    let disposed = false;
+
+    // The content decides the height, never the frame's own viewport.
+    for (const el of [root, body]) {
+      el.style.setProperty('height', 'auto', 'important');
+      el.style.setProperty('min-height', '0', 'important');
+    }
+    if (VIEWPORT_UNIT_TEST.test(srcdoc)) pinViewportUnits(doc, Math.min(1000, Math.max(480, window.innerHeight || 800)));
+
+    // Re-measure: at most once per animation frame.
+    let raf = 0;
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    const schedule = (): void => {
+      if (disposed || raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        measure();
+      });
+    };
+    const later = (ms: number): void => {
+      timers.push(setTimeout(schedule, ms));
+    };
+    // Fit wide fixed-width mail by zooming (layout stays exact; text scales like Gmail's app). The width
+    // needed is the wider of the scroll width and the fixed-width boxes on screen (a wrapper with
+    // overflow:hidden hides them from scrollWidth); zooming reflows percentage layouts, so it is checked
+    // again after each step; whatever still does not fit scrolls sideways — never clipped.
+    const fixedEls = Array.from(body.querySelectorAll<HTMLElement>('table,img,[width]')).slice(0, MAX_FIT_ELEMENTS);
+    const fixedWidth = (): number => {
+      let right = 0;
+      let left = Infinity;
+      const sx = win.scrollX;
+      for (const el of fixedEls) {
+        const r = el.getBoundingClientRect();
+        if (r.width < 1 || r.height < 1) continue;
+        if (r.right + sx > right) right = r.right + sx;
+        if (r.left + sx < left) left = r.left + sx;
+      }
+      // the inset on the left, mirrored on the right (body padding), at most 24 px
+      return right > 0 ? Math.ceil(right + Math.min(24, Math.max(0, left))) : 0;
+    };
+    const setZoom = (z: number): void => {
+      if (z >= 0.999) body.style.removeProperty('zoom');
+      else body.style.setProperty('zoom', String(Math.floor(z * 1000) / 1000));
+    };
+    const fitWidth = (): void => {
+      body.style.removeProperty('zoom');
+      const avail = root.clientWidth;
+      if (avail <= 0) return;
+      const need = Math.max(root.scrollWidth, fixedWidth());
+      let over = need > avail + 1;
+      if (over) {
+        let z = Math.max(MIN_ZOOM, avail / need);
+        setZoom(z);
+        for (let pass = 0; pass < 2 && z > MIN_ZOOM && root.scrollWidth > avail + 1; pass++) {
+          z = Math.max(MIN_ZOOM, (z * avail) / root.scrollWidth);
+          setZoom(z);
+        }
+        over = root.scrollWidth > avail + 1;
+      }
+      root.style.overflowX = over ? 'auto' : 'hidden';
+    };
+    const sizing = { inFlow: -1, overflow: 0, overflowSteps: 0, t0: 0, changes: 0, held: false };
+    const measure = (): void => {
+      if (disposed || frame.contentDocument !== doc || !doc.body) return;
+      if (theme !== 'native') fitWidth();
+      // In-flow content: the root's own box (a block formatting context root, so floats and collapsed margins count).
+      const rs = win.getComputedStyle(root);
+      const inFlow = Math.ceil(root.getBoundingClientRect().height + (parseFloat(rs.marginTop) || 0) + (parseFloat(rs.marginBottom) || 0));
+      if (Math.abs(inFlow - sizing.inFlow) > 1) {
+        sizing.inFlow = inFlow;
+        sizing.overflow = 0;
+        sizing.overflowSteps = 0;
+      }
+      // Content positioned past the end of the flow (absolute): the scroll height, when it goes past the viewport —
+      // remembered (no flip-flop when the frame shrinks under it) and bounded (it can follow the frame's height).
+      if (root.scrollHeight > root.clientHeight + 1 && root.scrollHeight > sizing.overflow && sizing.overflowSteps < OVERFLOW_STEPS) {
+        sizing.overflow = root.scrollHeight;
+        sizing.overflowSteps++;
+      }
+      const scrollbar = root.style.overflowX === 'auto' ? Math.max(0, win.innerHeight - root.clientHeight) : 0;
+      const wanted = Math.max(inFlow, sizing.overflow) + scrollbar;
+      const capped = wanted > MAX_FRAME_HEIGHT;
+      const overflowY = capped ? 'auto' : '';
+      if (root.style.overflowY !== overflowY) root.style.overflowY = overflowY;
+      const h = Math.min(MAX_FRAME_HEIGHT, wanted);
+      if (h <= 0 || h === holder.height) return;
+      const now = performance.now();
+      if (now - sizing.t0 > 1000) {
+        sizing.t0 = now;
+        sizing.changes = 0;
+        sizing.held = false;
+      }
+      if (sizing.changes >= RESIZES_PER_SEC) {
+        if (!sizing.held) {
+          sizing.held = true;
+          later(Math.max(16, 1016 - (now - sizing.t0)));
+        }
+        return;
+      }
+      sizing.changes++;
+      holder.height = h;
+      setHeight(h);
+    };
+
     // Quote chip ("•••", Gmail's trimmed content) before the first quoted block.
     const firstQuote = doc.querySelector('[data-fm-zone="quote"]');
     if (firstQuote && !doc.querySelector('.fm-chip')) {
@@ -171,7 +495,19 @@ export function EmailFrame({ message, analysis, loadAttachment, directImages: di
       chip.setAttribute('aria-expanded', 'false');
       firstQuote.parentNode?.insertBefore(chip, firstQuote);
     }
-    // Links: real destination on hover (title), safe open, a warning when text and target disagree.
+    // Links (<a> and image-map <area>): opened outside, safely; a warning when text and destination disagree,
+    // decided here from what the reader sees and where it goes.
+    const openLink = (e: MouseEvent, target: Element | null): void => {
+      const a = target?.closest?.('a[href],area[href]');
+      if (!a) return;
+      e.preventDefault();
+      const href = (a.getAttribute('href') || '').trim();
+      if (!/^(https?:|mailto:|tel:|sms:)/i.test(href)) return;
+      const shown = (a.localName === 'area' ? a.getAttribute('alt') || '' : (a.textContent || '').trim() || a.querySelector('img[alt]')?.getAttribute('alt') || '').trim();
+      const info = linkInfo(shown, href);
+      if (info.suspicious) setConfirm({ href, host: info.realHost, shown: shown.slice(0, 80), display: info.display.slice(0, 300) });
+      else void openExternal(href);
+    };
     doc.addEventListener('click', (e) => {
       const target = e.target as Element | null;
       const chip = target?.closest?.('.fm-chip');
@@ -179,17 +515,14 @@ export function EmailFrame({ message, analysis, loadAttachment, directImages: di
         e.preventDefault();
         const open = doc.body.classList.toggle('fm-show-quote');
         chip.setAttribute('aria-expanded', open ? 'true' : 'false');
-        requestAnimationFrame(measure);
+        schedule();
         return;
       }
-      const a = target?.closest?.('a[href]') as HTMLAnchorElement | null;
-      if (!a) return;
-      e.preventDefault();
-      const href = a.getAttribute('href') || '';
-      if (!/^(https?:|mailto:|tel:|sms:)/i.test(href)) return;
-      const host = a.getAttribute('data-fm-suspicious');
-      if (host) setConfirm({ href, host, shown: (a.textContent || '').trim().slice(0, 80) });
-      else void openExternal(href);
+      openLink(e, target);
+    });
+    // Middle click would open a new tab straight from the sandbox: same path.
+    doc.addEventListener('auxclick', (e) => {
+      if (e.button === 1) openLink(e, e.target as Element | null);
     });
     // Gestures go on to the thread view (scroll-to-expand), as before.
     if (onVerticalScroll) {
@@ -203,44 +536,139 @@ export function EmailFrame({ message, analysis, loadAttachment, directImages: di
         if (Math.abs(dy) > 30) onVerticalScroll(-dy);
       }, { passive: true });
     }
-    // cid: images that need an attachment fetch.
-    const pending = Array.from(doc.querySelectorAll<HTMLImageElement>('img[data-fm-cid]'));
-    for (const img of pending) {
-      const id = (img.getAttribute('data-fm-cid') || '').toLowerCase();
-      const ref2 = (message.inlineImages || []).find((i) => i.contentId.toLowerCase() === id) ?? (message.attachments || []).find((a) => (a.contentId || '').toLowerCase() === id);
-      const attachmentId = ref2 && ('attachmentId' in ref2 ? ref2.attachmentId : (ref2 as { id?: string }).id);
-      const mime = (ref2 as { mimeType?: string } | undefined)?.mimeType || 'image/png';
-      if (!attachmentId || !loadAttachment) continue;
-      void loadAttachment(message.id, attachmentId).then((b64) => {
-        if (!b64) return;
-        const bin = atob(b64);
-        const bytes = new Uint8Array(bin.length);
-        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-        img.src = URL.createObjectURL(new Blob([bytes], { type: mime }));
+    // cid: images that need an attachment fetch — once per message (kept across rebuilds; image parts only).
+    const cidUrl = (cid: string): Promise<string | null> | null => {
+      const key = `${message.id}\u0000${cid}`;
+      const known = holder.cids.get(key);
+      if (known) return known;
+      const part = (message.inlineImages || []).find((i) => i.contentId.toLowerCase() === cid) ?? (message.attachments || []).find((a) => (a.contentId || '').toLowerCase() === cid);
+      if (!part || !loadAttachment) return null;
+      const attachmentId = 'id' in part ? part.id : part.attachmentId;
+      const mime = part.mimeType;
+      if (!attachmentId || !SAFE_IMAGE_TYPE.test(mime) || (part.size || 0) > MAX_CID_BYTES) return null;
+      const pending = loadAttachment(message.id, attachmentId)
+        .then((b64) => {
+          if (!b64) throw new Error('no data');
+          const bin = atob(b64);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
+          holder.urls.push(url);
+          return url;
+        })
+        .catch(() => {
+          holder.cids.delete(key); // a later load may try again
+          return null;
+        });
+      holder.cids.set(key, pending);
+      return pending;
+    };
+    for (const img of Array.from(doc.querySelectorAll<HTMLImageElement>('img[data-fm-cid]'))) {
+      const url = cidUrl((img.getAttribute('data-fm-cid') || '').toLowerCase());
+      void url?.then((u) => {
+        if (!u || disposed) return;
+        img.src = u;
         img.removeAttribute('data-fm-cid');
-      }).catch(() => undefined);
+      });
     }
     if (theme !== 'paper') fixContrast(doc, theme === 'sender' ? [18, 18, 18, 1] : [19, 19, 22, 1]);
-    for (const img of Array.from(doc.images)) if (!img.complete) img.addEventListener('load', () => measure(), { once: true });
+    const extras = doc.createElement('style');
+    extras.textContent = frameExtrasCss(theme !== 'paper');
+    doc.head?.appendChild(extras);
+    // Broken images: a neutral box with the alt text, at the image's intended size (a pixel just goes).
+    let unavailableCount = 0;
+    setUnavailable(0);
+    const broken = (img: HTMLImageElement): void => {
+      if (disposed || !img.isConnected || !img.getAttribute('src') || img.hasAttribute('data-fm-blocked') || img.hasAttribute('data-fm-cid')) return;
+      const w = intendedSize(img, 'width');
+      const h = intendedSize(img, 'height');
+      const alt = (img.getAttribute('alt') || '').trim();
+      if ((w && w <= 3) || (h && h <= 3) || (!alt && (w < 16 || h < 16))) img.remove();
+      else {
+        const box = doc.createElement('span');
+        box.className = 'fm-alt';
+        box.setAttribute('role', 'img');
+        box.setAttribute('aria-label', alt || 'Image unavailable');
+        box.setAttribute('data-fm-broken', '');
+        box.textContent = alt;
+        if (w) box.style.width = `${w}px`;
+        if (w && h) box.style.aspectRatio = `${w} / ${h}`;
+        else if (h) box.style.height = `${h}px`;
+        img.replaceWith(box);
+        unavailableCount++;
+        setUnavailable(unavailableCount);
+      }
+      schedule();
+    };
+    for (const img of Array.from(doc.images)) {
+      img.addEventListener('error', () => broken(img));
+      if (!img.complete) img.addEventListener('load', schedule, { once: true });
+      // the document's load waited for its images: failures already happened (decode() confirms — a sizeless SVG also reads 0)
+      else if (img.getAttribute('src') && img.naturalWidth === 0) {
+        if (typeof img.decode === 'function') img.decode().catch(() => broken(img));
+        else broken(img);
+      }
+    }
+    const RO = (win as unknown as { ResizeObserver?: typeof ResizeObserver }).ResizeObserver ?? ResizeObserver;
+    const ro = new RO(schedule);
+    ro.observe(root);
+    ro.observe(body);
+    holder.doc = {
+      measure: schedule,
+      dispose: () => {
+        disposed = true;
+        ro.disconnect();
+        if (raf) cancelAnimationFrame(raf);
+        for (const t of timers) clearTimeout(t);
+      },
+    };
     measure();
-    const ro = new ResizeObserver(() => measure());
-    ro.observe(doc.body);
-    (frame as unknown as { _ro?: ResizeObserver })._ro?.disconnect();
-    (frame as unknown as { _ro?: ResizeObserver })._ro = ro;
-    setTimeout(measure, 250);
-    setTimeout(measure, 1200);
-  }, [measure, message.id, message.inlineImages, message.attachments, loadAttachment, onVerticalScroll, theme]);
+    later(250);
+    later(1200);
+  }, [srcdoc, theme, message.id, message.inlineImages, message.attachments, loadAttachment, onVerticalScroll]);
 
+  // The frame's own size (rotation, a narrower pane): measure again. Unmount: tear down, free the blobs.
   useEffect(() => {
     const frame = ref.current;
+    const holder = live.current;
     if (!frame) return;
-    const ro = new ResizeObserver(() => measure());
+    const ro = new ResizeObserver(() => holder.doc?.measure());
     ro.observe(frame);
     return () => {
       ro.disconnect();
-      (frame as unknown as { _ro?: ResizeObserver })._ro?.disconnect();
+      holder.doc?.dispose();
+      holder.doc = null;
+      for (const url of holder.urls) URL.revokeObjectURL(url);
+      holder.urls.length = 0;
+      holder.cids.clear();
     };
-  }, [measure]);
+  }, []);
+
+  // Designed mail on a phone: full-bleed, out of the thread's indentation and the card padding (the sender
+  // row stays above). Applied to the DOM before paint; conversational mail keeps the card layout.
+  const bleed = theme !== 'native';
+  useLayoutEffect(() => {
+    const el = outerRef.current;
+    if (!el) return;
+    const apply = (): void => {
+      const box = bleed ? bleedBox(el) : null;
+      const left = box ? `${box.left}px` : '';
+      const width = box ? `${box.width}px` : '';
+      if (el.style.marginLeft !== left) el.style.marginLeft = left;
+      if (el.style.width !== width) el.style.width = width;
+    };
+    apply();
+    if (!bleed) return;
+    const ro = new ResizeObserver(apply);
+    if (el.parentElement) ro.observe(el.parentElement);
+    window.addEventListener('resize', apply);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', apply);
+      el.style.marginLeft = '';
+      el.style.width = '';
+    };
+  }, [bleed]);
 
   const paper = theme === 'paper';
   const setTheme = (t: FrameTheme): void => {
@@ -249,13 +677,18 @@ export function EmailFrame({ message, analysis, loadAttachment, directImages: di
   };
 
   return (
-    <div className={`fm-email ${className ?? ''}`} data-theme={theme} style={{ position: 'relative' }}>
-      {(result.blockedImages > 0 || analysis.style === 'designed') && (
+    <div ref={outerRef} className={`fm-email ${className ?? ''}`} data-theme={theme} style={{ position: 'relative' }}>
+      {(result.blockedImages > 0 || analysis.style === 'designed' || unavailable > 0) && (
         <div className="flex items-center gap-2 mb-2" style={{ fontSize: 12, color: 'var(--text-muted, rgba(255,255,255,.5))' }}>
           {result.blockedImages > 0 && (
             <button type="button" onClick={() => setShowImages(true)} className="px-2 py-0.5 rounded-md" style={{ background: 'rgba(255,255,255,.08)' }} data-testid="fm-show-images">
               {proxyReady ? `Show ${result.blockedImages} image${result.blockedImages === 1 ? '' : 's'}` : 'Loading images…'}
             </button>
+          )}
+          {unavailable > 0 && (
+            <span data-testid="fm-images-unavailable">
+              {unavailable} image{unavailable === 1 ? '' : 's'} unavailable
+            </span>
           )}
           {analysis.style === 'designed' && (
             <button type="button" onClick={() => setTheme(theme === 'paper' ? darkThemeFor(analysis) : 'paper')} className="px-2 py-0.5 rounded-md ml-auto" style={{ background: 'rgba(255,255,255,.06)' }} aria-pressed={theme !== 'paper'} data-testid="fm-dark-toggle">
@@ -267,7 +700,7 @@ export function EmailFrame({ message, analysis, loadAttachment, directImages: di
       <iframe
         ref={ref}
         title="Email content"
-        srcDoc={result.srcdoc}
+        srcDoc={srcdoc}
         sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
         referrerPolicy="no-referrer"
         onLoad={onLoad}
@@ -276,19 +709,15 @@ export function EmailFrame({ message, analysis, loadAttachment, directImages: di
         data-testid="fm-email-frame"
       />
       {confirm && (
-        <div role="dialog" aria-label="Check this link" className="mt-2 p-3 rounded-lg" style={{ background: 'rgba(239,68,68,.12)', border: '1px solid rgba(239,68,68,.35)', fontSize: 13 }}>
-          <div style={{ color: 'rgba(255,255,255,.9)' }}>
-            This link says <b>{confirm.shown}</b> but goes to <b>{confirm.host}</b>.
-          </div>
-          <div className="flex gap-2 mt-2">
-            <button type="button" className="px-3 py-1 rounded-md" style={{ background: 'rgba(255,255,255,.1)' }} onClick={() => setConfirm(null)}>
-              Cancel
-            </button>
-            <button type="button" className="px-3 py-1 rounded-md" style={{ background: 'rgba(239,68,68,.35)' }} onClick={() => { const href = confirm.href; setConfirm(null); void openExternal(href); }}>
-              Open {confirm.host}
-            </button>
-          </div>
-        </div>
+        <LinkCheck
+          check={confirm}
+          onCancel={closeConfirm}
+          onOpen={() => {
+            const href = confirm.href;
+            setConfirm(null);
+            void openExternal(href);
+          }}
+        />
       )}
     </div>
   );

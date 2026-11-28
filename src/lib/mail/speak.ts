@@ -14,7 +14,7 @@
  *   counted     other images ("2 images."), attachments ("Attachment: q3.xlsx.")
  */
 import type { CalendarEvent } from './calendar';
-import { durationMinutes } from './calendar';
+import { durationMinutes, isWallClock } from './calendar';
 import { isMeaninglessAlt } from './lexicon';
 import type { MailBlock, MailDoc } from './types';
 
@@ -70,15 +70,24 @@ function tableSentences(b: MailBlock): string {
   return [shape, ...lines].join(' ');
 }
 
-/** A sentence for the time of an event, in the event's own time zone (deterministic on server and client). */
+/** "dana@example.org", "Dana Ruiz <dana@example.org>", "dana@example.org 617.555.0123", "Email: dana@…". */
+const CONTACT_ONLY = /^(?:(?:e-?mail|email address|contact|phone|tel|mobile|cell)\s*:\s*)?(?:[\p{L}.'’ -]{0,60}<)?[\w.+-]+@[\w-]+(?:\.[\w-]+)+>?(?:\s*[|,·•]?\s*\+?[\d(][\d\s().-]{6,})?$/iu;
+
+/**
+ * A sentence for the time of an event — deterministic on server and client (never the runtime's zone):
+ * - all-day and floating times as written, with no zone ("Tuesday, December 2, all day");
+ * - absolute times (Z / TZID) in the listener's zone `tz` when known, no zone said ("3 PM to 3:30 PM");
+ * - without `tz`, in the event's own zone (else UTC), and that zone is said ("8 PM to 8:30 PM UTC").
+ */
 export function eventWhen(ev: CalendarEvent, tz?: string): string {
   if (!ev.start) return '';
-  const zone = tz || ev.tzid || 'UTC';
+  const wall = isWallClock(ev);
+  const zone = wall ? 'UTC' : tz || ev.tzid || 'UTC';
   const day = new Intl.DateTimeFormat('en-US', { weekday: 'long', month: 'long', day: 'numeric', timeZone: zone }).format(ev.start);
   if (ev.allDay) return `${day}, all day`;
   const time = (t: number): string => new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', timeZone: zone }).format(t).replace(':00', '');
   const mins = durationMinutes(ev);
-  const zoneName = !tz && ev.tzid ? ` ${shortZone(ev.tzid)}` : '';
+  const zoneName = wall || tz ? '' : ` ${shortZone(zone)}`;
   return `${day}, ${time(ev.start)}${ev.end && mins !== null && mins < 24 * 60 ? ` to ${time(ev.end)}` : ''}${zoneName}`;
 }
 
@@ -105,6 +114,7 @@ export function spokenBlocks(doc: MailDoc, opts: { attachments?: { filename: str
     const a = alt.toLowerCase().replace(/[^\p{L}\p{N} ]/gu, '').trim();
     return !!sender && !!a && (a === sender || sender.includes(a) || a.includes(sender)) && a.length <= sender.length + 12;
   };
+  if (doc.reaction) return { blocks: [{ kind: 'paragraph', text: `Reacted with ${doc.reaction}.` }], images: 0 };
   const out: SpokenBlock[] = [];
   let images = 0;
   const ev = opts.calendar;
@@ -116,7 +126,7 @@ export function spokenBlocks(doc: MailDoc, opts: { attachments?: { filename: str
     const desc = (ev.description || '')
       .split(/\n+/)
       .map((l) => l.trim())
-      .filter((l) => l && !BOILERPLATE_LINE.test(l) && !/https?:\/\//.test(l) && !/^\+?\d[\d\s,#*-]{6,}$/.test(l));
+      .filter((l) => l && !BOILERPLATE_LINE.test(l) && !/https?:\/\//.test(l) && !/^\+?\d[\d\s,#*-]{6,}$/.test(l) && !CONTACT_ONLY.test(l));
     for (const p of desc.slice(0, 6)) out.push({ kind: 'paragraph', text: p });
     // The invitation's HTML body repeats the event; only attachments are added below.
   } else {
@@ -125,14 +135,18 @@ export function spokenBlocks(doc: MailDoc, opts: { attachments?: { filename: str
     for (const b of doc.blocks) {
       if (!SPOKEN_ZONES.has(b.zone)) continue;
       switch (b.kind) {
-        case 'paragraph':
-          // punctuation-only lines ("·", "|") are layout
-          if (/[\p{L}\p{N}]/u.test(b.text)) out.push({ kind: 'paragraph', text: b.text, source: b });
+        case 'paragraph': {
+          // punctuation-only lines ("·", "|") are layout; a line that is only contact details (an
+          // address, "Name <address>", a phone number) is something to look at, not to hear
+          const t = b.text.replace(/\bmailto:/gi, '');
+          if (!/[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(t) || CONTACT_ONLY.test(t.trim())) break;
+          out.push({ kind: 'paragraph', text: t, source: b });
           break;
+        }
         case 'heading':
           lastHeading = b.text;
           // The first heading that repeats the subject: the card already shows it and the intro says it.
-          if (!subjectSkipped && subject && norm(b.text) === subject) {
+          if (!subjectSkipped && subject && sameTitle(norm(b.text), subject)) {
             subjectSkipped = true;
             break;
           }
@@ -170,5 +184,67 @@ export function spokenBlocks(doc: MailDoc, opts: { attachments?: { filename: str
       }
     }
   }
-  return { blocks: out, images };
+  const tidied = tidy(out);
+  // Mail that is only pictures: its preview text (the preheader) is the one line that says what it is.
+  // (Only when nothing else has words — alt texts that say what the pictures are win.)
+  if (doc.preheader && !tidied.some((b) => b.kind !== 'note') && doc.preheader.length <= 200) tidied.unshift({ kind: 'paragraph', text: doc.preheader });
+  return { blocks: tidied, images };
+}
+
+/** Near-equal titles ("Your Peacock sign-in" vs "A new device signed in to Peacock"): most words shared. */
+function sameTitle(a: string, b: string): boolean {
+  if (a === b) return true;
+  const wa = new Set(a.split(' ').filter((w) => w.length > 2));
+  const wb = new Set(b.split(' ').filter((w) => w.length > 2));
+  if (wa.size < 2 || wb.size < 2) return false;
+  let both = 0;
+  for (const w of wa) if (wb.has(w)) both++;
+  return both / Math.min(wa.size, wb.size) >= 0.8;
+}
+
+const LABEL_WORDS = /^(when|where|location|date|time|date and time|organizer|organiser|order (id|number|#|no\.?)|order|invoice( number| #)?|reference|confirmation( number| code)?|document|file|folder|status|total|amount|due|from|account|plan|item|items|tracking( number)?|carrier|delivery|address|phone|guests|join|meeting id|passcode)\s*:?$/i;
+const STATUS = /^(ordered|order placed|placed|confirmed|order confirmed|preparing|processing|packed|shipped|in transit|on the way|out for delivery|arriving( \w+)?|delivered|picked up|ready|completed?)$/i;
+
+/** What an assistant would not say: stray labels, tracker steps, repeats. */
+function tidy(blocks: SpokenBlock[]): SpokenBlock[] {
+  const key = (t: string): string => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  // a progress tracker ("Ordered · Shipped · Out for delivery · Delivered") read as steps says the wrong thing
+  const drop = new Set<number>();
+  for (let i = 0; i < blocks.length; ) {
+    let j = i;
+    while (j < blocks.length && blocks[j].kind === 'paragraph' && blocks[j].text.length <= 30 && STATUS.test(blocks[j].text.trim().replace(/[.!]$/, ''))) j++;
+    if (j - i >= 3) for (let k = i; k < j; k++) drop.add(k);
+    i = Math.max(j, i + 1);
+  }
+  // short labels repeated through a digest ("FRONTIERS IN PHYSICS" before every section): once
+  const seen = new Map<string, number>();
+  for (const b of blocks) if ((b.kind === 'heading' || b.kind === 'paragraph') && b.text.length <= 60) seen.set(key(b.text), (seen.get(key(b.text)) ?? 0) + 1);
+  const said = new Set<string>();
+  const out: SpokenBlock[] = [];
+  for (let i = 0; i < blocks.length; i++) {
+    if (drop.has(i)) continue;
+    const b = blocks[i];
+    const k = key(b.text);
+    const prev = out[out.length - 1];
+    if (prev && key(prev.text) === k) continue; // the same line twice in a row
+    if ((seen.get(k) ?? 0) >= 3 && b.text.length <= 60) {
+      if (said.has(k)) continue;
+      said.add(k);
+    }
+    // "Image: Burr grinder." followed by the text "Burr grinder"
+    const next = blocks[i + 1];
+    if (b.kind === 'image' && next && key(b.text.replace(/^Image:\s*/, '')) === key(next.text)) continue;
+    // "When" / "Order ID:" + value → one line; a label with nothing after it is not said
+    const label = (b.kind === 'heading' || b.kind === 'paragraph') && b.text.length <= 30 && (LABEL_WORDS.test(b.text.trim()) || /^[\p{L}][\p{L}\p{N} #./&'-]{0,24}:$/u.test(b.text.trim()));
+    if (label) {
+      if (next && (next.kind === 'paragraph' || next.kind === 'list_item') && next.text.length <= 200 && !LABEL_WORDS.test(next.text.trim())) {
+        out.push({ ...next, kind: 'paragraph', text: `${b.text.trim().replace(/:$/, '')}: ${next.text.trim()}` });
+        i++;
+        continue;
+      }
+      if (!next || next.kind === 'heading' || next.kind === 'note' || LABEL_WORDS.test(next.text.trim())) continue;
+    }
+    out.push(b);
+  }
+  return out;
 }

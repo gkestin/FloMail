@@ -1,8 +1,9 @@
 import { EmailMessage, EmailThread, EmailDraft, EmailAddress, DraftAttachment } from '@/types';
 import { createMimeMessage } from 'mimetext';
-import { parseFrom, parseAddressList, wasSentWithTLS, getListUnsubscribeAction } from './email-parsing';
+import { parseFrom, parseAddressList, getListUnsubscribeAction } from './email-parsing';
 import type { ListUnsubscribeAction } from './mail-driver/types';
-import { extractContent } from './mail/mime';
+import { decodeHtmlEntities, parseGmailMessage } from './mail/gmail-message';
+import { base64UrlToBytes, decodeBytes } from './mail/mime';
 
 const GMAIL_API_BASE = 'https://gmail.googleapis.com/gmail/v1/users/me';
 
@@ -10,36 +11,9 @@ const GMAIL_API_BASE = 'https://gmail.googleapis.com/gmail/v1/users/me';
 // HTML ENTITY DECODING
 // ============================================================================
 
-/**
- * Decode HTML entities in text (used for snippets from Gmail API)
- */
-export function decodeHtmlEntities(text: string): string {
-  if (!text) return '';
-  let decoded = text;
-  // Named entities
-  decoded = decoded.replace(/&nbsp;/gi, ' ');
-  decoded = decoded.replace(/&amp;/gi, '&');
-  decoded = decoded.replace(/&lt;/gi, '<');
-  decoded = decoded.replace(/&gt;/gi, '>');
-  decoded = decoded.replace(/&quot;/gi, '"');
-  decoded = decoded.replace(/&#39;/gi, "'");
-  decoded = decoded.replace(/&apos;/gi, "'");
-  decoded = decoded.replace(/&ndash;/gi, '\u2013');
-  decoded = decoded.replace(/&mdash;/gi, '\u2014');
-  decoded = decoded.replace(/&lsquo;/gi, '\u2018');
-  decoded = decoded.replace(/&rsquo;/gi, '\u2019');
-  decoded = decoded.replace(/&ldquo;/gi, '\u201C');
-  decoded = decoded.replace(/&rdquo;/gi, '\u201D');
-  decoded = decoded.replace(/&hellip;/gi, '\u2026');
-  decoded = decoded.replace(/&copy;/gi, '\u00A9');
-  decoded = decoded.replace(/&reg;/gi, '\u00AE');
-  decoded = decoded.replace(/&trade;/gi, '\u2122');
-  // Numeric entities (decimal)
-  decoded = decoded.replace(/&#(\d+);/gi, (_, num) => String.fromCharCode(parseInt(num, 10)));
-  // Numeric entities (hex)
-  decoded = decoded.replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
-  return decoded;
-}
+// decodeHtmlEntities and parseGmailMessage live in ./mail/gmail-message (pure, no mimetext) and are
+// re-exported here for existing imports.
+export { decodeHtmlEntities, parseGmailMessage };
 
 // Re-export list unsubscribe utilities for use in components
 export { getListUnsubscribeAction };
@@ -259,49 +233,6 @@ function decodeBase64Url(str: string): string {
   } catch {
     return atob(base64);
   }
-}
-
-// Helper to convert HTML to plain text while preserving structure
-function convertHtmlToPlainText(html: string): string {
-  if (!html) return '';
-
-  let text = html;
-
-  // Convert <br> tags to newlines
-  text = text.replace(/<br\s*\/?>/gi, '\n');
-
-  // Convert </p>, </div>, </li> to newlines for block elements
-  text = text.replace(/<\/(p|div|li|h[1-6])>/gi, '\n');
-
-  // Convert </td> to tab for table cells
-  text = text.replace(/<\/td>/gi, '\t');
-
-  // Convert </tr> to newline for table rows
-  text = text.replace(/<\/tr>/gi, '\n');
-
-  // Remove remaining HTML tags
-  text = text.replace(/<[^>]*>/g, '');
-
-  // Decode HTML entities
-  text = text.replace(/&nbsp;/gi, ' ');
-  text = text.replace(/&amp;/gi, '&');
-  text = text.replace(/&lt;/gi, '<');
-  text = text.replace(/&gt;/gi, '>');
-  text = text.replace(/&quot;/gi, '"');
-  text = text.replace(/&#39;/gi, "'");
-  text = text.replace(/&apos;/gi, "'");
-
-  // Decode numeric entities
-  text = text.replace(/&#(\d+);/gi, (match, num) => String.fromCharCode(parseInt(num, 10)));
-  text = text.replace(/&#x([0-9a-f]+);/gi, (match, hex) => String.fromCharCode(parseInt(hex, 16)));
-
-  // Clean up excessive whitespace but preserve structure
-  text = text.replace(/\n{3,}/g, '\n\n'); // Limit to max 2 newlines
-  text = text.replace(/[ \t]+/g, ' '); // Collapse spaces and tabs
-  text = text.replace(/\n[ \t]+/g, '\n'); // Remove leading spaces on lines
-  text = text.replace(/[ \t]+\n/g, '\n'); // Remove trailing spaces on lines
-
-  return text.trim();
 }
 
 // Helper to extract body from message parts
@@ -547,80 +478,22 @@ async function fetchThreadMetadata(accessToken: string, threadId: string): Promi
 }
 
 /**
- * One Gmail API message (format=full) → EmailMessage. Bodies come from the MIME layer
- * (src/lib/mail/mime.ts, docs/RENDERING.md §4.1): charset-correct, multipart-correct (the
- * richest alternative, related cid images, inline fragments of mixed), calendar parts and
- * forwarded-message attachments surfaced. Shared by the client, the server and the render lab.
+ * Google Calendar invitations carry their ICS as a part Gmail does not inline (a few KB, fetched by
+ * attachmentId). Without it there is no invitation card and the voice can't say what and when.
+ * Best effort, at most 3 per thread, never fails the thread.
  */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export function parseGmailMessage(msg: any): EmailMessage {
-  const headers = msg.payload?.headers || [];
-  const content = extractContent(msg.payload);
-  const text = content.text || '';
-  const html = content.html || '';
-
-  const fromHeader = getHeader(headers, 'From');
-  const parsedFrom = parseFrom(fromHeader);
-  const from: EmailAddress = { name: parsedFrom.name || undefined, email: parsedFrom.email };
-
-  const toRaw = getHeader(headers, 'To');
-  const parsedTo = parseAddressList(toRaw);
-  const to: EmailAddress[] = parsedTo.map(p => ({ name: p.name || undefined, email: p.email }));
-
-  const ccRaw = getHeader(headers, 'Cc');
-  const parsedCc = ccRaw ? parseAddressList(ccRaw) : [];
-  const cc: EmailAddress[] | undefined = parsedCc.length > 0
-    ? parsedCc.map(p => ({ name: p.name || undefined, email: p.email }))
-    : undefined;
-
-  const bccRaw = getHeader(headers, 'Bcc');
-  const parsedBcc = bccRaw ? parseAddressList(bccRaw) : [];
-  const bcc: EmailAddress[] | undefined = parsedBcc.length > 0
-    ? parsedBcc.map(p => ({ name: p.name || undefined, email: p.email }))
-    : undefined;
-
-  const attachments = content.attachments.map((a) => ({
-    id: a.id,
-    filename: a.filename,
-    mimeType: a.mimeType,
-    size: a.size,
-    ...(a.contentId ? { contentId: a.contentId } : {}),
-    ...(a.inline ? { inline: true } : {}),
-  }));
-  const inlineImages = content.inline
-    .filter((r) => r.mimeType.startsWith('image/'))
-    .map((r) => ({ contentId: r.contentId, mimeType: r.mimeType, ...(r.attachmentId ? { attachmentId: r.attachmentId } : {}), ...(r.data && r.data.length <= 200_000 ? { data: r.data } : {}), size: r.size }));
-
-  const receivedHeaders = headers
-    .filter((h: { name: string; value: string }) => h.name.toLowerCase() === 'received')
-    .map((h: { name: string; value: string }) => h.value);
-
-  return {
-    id: msg.id,
-    threadId: msg.threadId,
-    messageId: getHeader(headers, 'Message-ID') || getHeader(headers, 'Message-Id'),
-    snippet: decodeHtmlEntities(msg.snippet || ''),
-    subject: getHeader(headers, 'Subject'),
-    from,
-    to,
-    cc,
-    bcc,
-    replyTo: getHeader(headers, 'Reply-To') || undefined,
-    date: getHeader(headers, 'Date'),
-    body: text || convertHtmlToPlainText(html),
-    bodyHtml: html || undefined,
-    isRead: !msg.labelIds?.includes('UNREAD'),
-    labels: msg.labelIds || [],
-    hasAttachments: attachments.length > 0,
-    attachments: attachments.length > 0 ? attachments : undefined,
-    ...(inlineImages.length ? { inlineImages } : {}),
-    ...(content.calendar ? { calendar: content.calendar, calendarMethod: content.calendarMethod } : {}),
-    inReplyTo: getHeader(headers, 'In-Reply-To') || undefined,
-    references: getHeader(headers, 'References') || undefined,
-    listUnsubscribe: getHeader(headers, 'List-Unsubscribe') || undefined,
-    listUnsubscribePost: getHeader(headers, 'List-Unsubscribe-Post') || undefined,
-    tls: wasSentWithTLS(receivedHeaders),
-  };
+async function loadCalendarParts(accessToken: string, messages: EmailMessage[]): Promise<void> {
+  const want = messages.filter((m) => m.calendarAttachmentId && !m.calendar).slice(-3);
+  await Promise.allSettled(
+    want.map(async (m) => {
+      const res = await fetch(`${GMAIL_API_BASE}/messages/${m.id}/attachments/${m.calendarAttachmentId}`, { headers: { Authorization: `Bearer ${accessToken}` } });
+      if (!res.ok) return;
+      const body = (await res.json()) as { data?: string; size?: number };
+      if (!body.data || (body.size ?? 0) > 256_000) return;
+      const text = decodeBytes(base64UrlToBytes(body.data), 'utf-8');
+      if (/BEGIN:VCALENDAR/i.test(text)) m.calendar = text;
+    }),
+  );
 }
 
 // Fetch single thread with all messages
@@ -645,6 +518,7 @@ export async function fetchThread(accessToken: string, threadId: string): Promis
     message.cc?.forEach((c) => participants.set(c.email, c));
     messages.push(message);
   }
+  await loadCalendarParts(accessToken, messages);
 
   const lastMessage = messages[messages.length - 1];
 

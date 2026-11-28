@@ -49,3 +49,8 @@ coverage
 # Native shells (built with Xcode, not part of the web image)
 ios
 capacitor.config.ts
+
+# Render lab: real mail (local corpus) and screenshot output — never in an image
+/.render-corpus
+/scripts/render/out
+/scripts/render/tmp

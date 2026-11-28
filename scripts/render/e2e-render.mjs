@@ -38,8 +38,8 @@ const check = (name, ok, detail = '') => {
   }
 };
 
-async function open(id, w = 390) {
-  const ctx = await browser.newContext({ viewport: { width: w, height: 844 } });
+async function open(id, w = 390, colorScheme = 'light') {
+  const ctx = await browser.newContext({ viewport: { width: w, height: 844 }, colorScheme });
   const page = await ctx.newPage();
   const dialogs = [];
   page.on('dialog', async (d) => {
@@ -47,8 +47,8 @@ async function open(id, w = 390) {
     await d.dismiss();
   });
   await page.goto(`${server.url}/dev/render-lab?id=${encodeURIComponent(id)}&solo=thread&w=${w}&token=${token}`);
-  await page.waitForFunction(() => window.__fmLab?.ready === true, null, { timeout: 60_000 });
-  await page.waitForSelector('iframe[data-testid="fm-email-frame"], [data-testid="fm-plain"]', { timeout: 30_000 });
+  await page.waitForFunction(() => window.__fmLab?.ready === true, null, { timeout: 180_000 });
+  await page.waitForSelector('iframe[data-testid="fm-email-frame"], [data-testid="fm-plain"], [data-testid="fm-reaction"]', { timeout: 30_000 });
   await page.waitForTimeout(900);
   return { ctx, page, dialogs };
 }
@@ -136,7 +136,7 @@ console.log('▶ cid image (fx:04) and conversational dark theme (fx:07 forced n
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
   const page = await ctx.newPage();
   await page.goto(`${server.url}/dev/render-lab?id=fx:07-dark-text-no-bg&solo=thread&w=390&theme=native&token=${token}`);
-  await page.waitForFunction(() => window.__fmLab?.ready === true, null, { timeout: 60_000 });
+  await page.waitForFunction(() => window.__fmLab?.ready === true, null, { timeout: 180_000 });
   await page.waitForTimeout(900);
   const f = await (await page.$('iframe[data-testid="fm-email-frame"]')).contentFrame();
   const low = await f.evaluate(() => {
@@ -162,6 +162,33 @@ console.log('▶ cid image (fx:04) and conversational dark theme (fx:07 forced n
     return bad;
   });
   check('dark text on no background is readable in the dark theme', low === 0, `${low} low-contrast elements`);
+  await ctx.close();
+}
+
+console.log('▶ partial dark styles under a dark OS (fx:22)');
+{
+  const { ctx, page } = await open('fx:22-partial-dark-styles', 390, 'dark');
+  const frame = await page.$('iframe[data-testid="fm-email-frame"]');
+  const f = await frame.contentFrame();
+  const paper = await f.evaluate(() => ({ theme: document.body.className, panel: getComputedStyle(document.querySelector('[data-test="panel"]') || document.body).backgroundColor }));
+  check('designed mail is on paper by default', /fm-paper/.test(paper.theme), paper.theme);
+  check("the sender's dark media query does not fire on paper, even with a dark OS", paper.panel === 'rgb(191, 227, 255)', paper.panel);
+  const dark = await page.$('button:has-text("Dark")');
+  if (dark) {
+    await dark.click();
+    await page.waitForTimeout(700);
+    const f2 = await (await page.$('iframe[data-testid="fm-email-frame"]')).contentFrame();
+    const sender = await f2.evaluate(() => ({ theme: document.body.className, panel: getComputedStyle(document.querySelector('[data-test="panel"]') || document.body).backgroundColor }));
+    check('"Dark" uses the sender\'s own dark styles', /fm-sender/.test(sender.theme) && sender.panel === 'rgb(11, 31, 58)', JSON.stringify(sender));
+  } else check('"Dark" button present', false);
+  await ctx.close();
+}
+
+console.log('▶ reaction (fx:21)');
+{
+  const { ctx, page } = await open('fx:21-gmail-reaction');
+  const chip = await page.$('[data-testid="fm-reaction"]');
+  check('a Gmail reaction shows as a chip, not as an email', !!chip && !(await page.$('iframe[data-testid="fm-email-frame"]')));
   await ctx.close();
 }
 

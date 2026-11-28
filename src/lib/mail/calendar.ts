@@ -3,6 +3,12 @@
  * a Gmail-style card and one spoken line. A small RFC 5545 reader — unfolding, escapes, TZID /
  * UTC / floating / all-day times, organizer and attendees, RRULE in words for the common cases.
  * Pure; time zones via Intl.
+ *
+ * Two kinds of time, never mixed up:
+ *  - absolute (`…Z`, or a TZID we can resolve): a real instant, shown / said in the viewer's zone;
+ *  - wall-clock (all-day `VALUE=DATE`, and floating times with neither Z nor TZID): the date and
+ *    time as written, the same in every zone. Stored as if UTC and always formatted with
+ *    timeZone 'UTC', so the server (UTC) and every client produce the same text (and plan hash).
  */
 
 export interface CalendarEvent {
@@ -10,10 +16,16 @@ export interface CalendarEvent {
   summary: string;
   location?: string;
   description?: string;
-  /** Epoch ms of the start / end (floating times are read in the viewer's zone). */
+  /**
+   * Start / end in epoch ms. Absolute times: the instant. Wall-clock times (`floating`): the
+   * written fields encoded as if UTC (`Date.UTC(y, m, d, h, min)`) — format them with timeZone
+   * 'UTC' (whenText / eventWhen do), never in a local zone. Differences (durations) are valid either way.
+   */
   start?: number;
   end?: number;
   allDay: boolean;
+  /** All-day or floating (no TZID, no Z): start / end are wall-clock, said and shown as written, in no zone. */
+  floating?: boolean;
   /** The TZID the organizer used (for "3 PM Eastern" when it differs from the viewer's). */
   tzid?: string;
   organizer?: { name?: string; email?: string };
@@ -103,27 +115,36 @@ function ianaOf(tzid: string | undefined): string | undefined {
   }
 }
 
-function parseTime(p: Prop): { at?: number; allDay: boolean; tzid?: string } {
+interface ParsedTime {
+  at?: number;
+  allDay: boolean;
+  /** Wall-clock (all-day or floating): `at` holds the written fields as if UTC. */
+  floating: boolean;
+  tzid?: string;
+}
+
+function parseTime(p: Prop): ParsedTime {
   const v = p.value.trim();
   const date = /^(\d{4})(\d{2})(\d{2})$/.exec(v);
   if (date || p.params.VALUE === 'DATE') {
     const m = date ?? /^(\d{4})(\d{2})(\d{2})/.exec(v);
-    if (!m) return { allDay: true };
-    return { at: new Date(+m[1], +m[2] - 1, +m[3]).getTime(), allDay: true };
+    if (!m) return { allDay: true, floating: true };
+    // a date has no zone: the written day, as if UTC (never `new Date(y, m, d)` — that is the runtime's zone)
+    return { at: Date.UTC(+m[1], +m[2] - 1, +m[3]), allDay: true, floating: true };
   }
   const m = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})?(Z)?$/.exec(v);
-  if (!m) return { allDay: false };
+  if (!m) return { allDay: false, floating: false };
   const [, y, mo, d, h, mi, s, z] = m;
   const naive = Date.UTC(+y, +mo - 1, +d, +h, +mi, +(s || 0));
-  if (z) return { at: naive, allDay: false };
+  if (z) return { at: naive, allDay: false, floating: false };
   const tz = ianaOf(p.params.TZID);
   if (tz) {
     const off1 = tzOffset(tz, naive) ?? 0;
     const off2 = tzOffset(tz, naive - off1) ?? off1;
-    return { at: naive - off2, allDay: false, tzid: tz };
+    return { at: naive - off2, allDay: false, floating: false, tzid: tz };
   }
-  // floating: the viewer's local time
-  return { at: new Date(+y, +mo - 1, +d, +h, +mi, +(s || 0)).getTime(), allDay: false };
+  // floating (or a TZID we cannot resolve): the wall-clock time as written, as if UTC
+  return { at: naive, allDay: false, floating: true };
 }
 
 function person(p: Prop): { name?: string; email?: string } {
@@ -181,8 +202,10 @@ export function parseCalendar(ics: string | undefined, method?: string): Calenda
   const get = (n: string): Prop | undefined => props.find((p) => p.name === n);
   const startP = get('DTSTART');
   const endP = get('DTEND');
-  const start = startP ? parseTime(startP) : { allDay: false };
-  let end = endP ? parseTime(endP).at : undefined;
+  const start: ParsedTime = startP ? parseTime(startP) : { allDay: false, floating: false };
+  const endT = endP ? parseTime(endP) : undefined;
+  // DTEND must have DTSTART's kind (RFC 5545 §3.6.1); a mismatched one would mix an instant with a wall clock.
+  let end = endT && endT.floating === start.floating ? endT.at : undefined;
   const dur = get('DURATION')?.value;
   if (!end && start.at && dur) {
     const m = /^P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?)?$/.exec(dur);
@@ -201,6 +224,7 @@ export function parseCalendar(ics: string | undefined, method?: string): Calenda
     start: start.at,
     end,
     allDay: start.allDay,
+    ...(start.floating && start.at !== undefined ? { floating: true } : {}),
     tzid: start.tzid,
     organizer: get('ORGANIZER') ? person(get('ORGANIZER')!) : undefined,
     attendees: props.filter((p) => p.name === 'ATTENDEE').map((p) => ({ ...person(p), partstat: p.params.PARTSTAT, role: p.params.ROLE })),
@@ -212,10 +236,19 @@ export function parseCalendar(ics: string | undefined, method?: string): Calenda
   };
 }
 
-/** "Tuesday, December 1 · 3:00 – 3:30 PM" in the viewer's zone (tz) — the card's When line. */
+/** True when the event's times are wall-clock (all-day or floating): shown and said as written, in no zone. */
+export function isWallClock(ev: Pick<CalendarEvent, 'allDay' | 'floating'>): boolean {
+  return ev.allDay || !!ev.floating;
+}
+
+/**
+ * "Tuesday, December 1 · 3:00 – 3:30 PM" — the card's When line. Absolute times in `tz` (the
+ * viewer's zone; the runtime's when absent); all-day and floating times as written, whatever `tz`.
+ */
 export function whenText(ev: CalendarEvent, tz?: string, locale = 'en-US'): string {
   if (!ev.start) return '';
-  const opt = (o: Intl.DateTimeFormatOptions): Intl.DateTimeFormatOptions => (tz ? { ...o, timeZone: tz } : o);
+  const zone = isWallClock(ev) ? 'UTC' : tz;
+  const opt = (o: Intl.DateTimeFormatOptions): Intl.DateTimeFormatOptions => (zone ? { ...o, timeZone: zone } : o);
   const day = new Intl.DateTimeFormat(locale, opt({ weekday: 'long', month: 'long', day: 'numeric' })).format(ev.start);
   if (ev.allDay) return `${day} · All day`;
   const t = new Intl.DateTimeFormat(locale, opt({ hour: 'numeric', minute: '2-digit' }));

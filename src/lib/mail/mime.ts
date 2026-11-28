@@ -60,6 +60,10 @@ export interface MessageContent {
   calendar?: string;
   /** METHOD of the calendar part (REQUEST, CANCEL, REPLY …). */
   calendarMethod?: string;
+  /** The calendar part's attachmentId when Gmail did not inline its bytes (Google Calendar invites). */
+  calendarAttachmentId?: string;
+  /** A Gmail emoji reaction (text/vnd.google.email-reaction+json): the emoji. */
+  reaction?: string;
   inline: InlineResource[];
   /** Real attachments: everything a person would call an attachment (not cid images used by the HTML). */
   attachments: MimeAttachment[];
@@ -129,6 +133,9 @@ export function decodeBytes(bytes: Uint8Array, charset?: string): string {
     try {
       return new TextDecoder('utf-8', { fatal: true }).decode(bytes).replace(/^﻿/, '');
     } catch {
+      // Real UTF-8 with a stray or truncated byte (list footers, cut bodies): decode it as UTF-8 with
+      // U+FFFD for the bad bytes, as browsers do. Only bytes with no UTF-8 sequences at all are Latin-1.
+      if (hasUtf8Multibyte(bytes)) return new TextDecoder('utf-8').decode(bytes).replace(/^﻿/, '');
       return (decoderFor('windows-1252') as TextDecoder).decode(bytes);
     }
   }
@@ -227,7 +234,8 @@ export function unwrapFlowed(text: string, delsp = false): string {
 interface Walked {
   html: string[];
   text: string[];
-  calendar?: { text?: string; method?: string };
+  calendar?: { text?: string; method?: string; attachmentId?: string };
+  reaction?: string;
   inline: InlineResource[];
   attachments: MimeAttachment[];
 }
@@ -254,6 +262,12 @@ function partText(part: GmailPart): string | null {
   return text;
 }
 
+/** A MIME type as a token pair; anything else (quotes, parentheses, spaces) is not trusted into CSS or URLs. */
+export function safeMime(t: string | undefined): string {
+  const v = (t || '').trim().toLowerCase();
+  return /^[a-z0-9!#$&^_.+-]{1,64}\/[a-z0-9!#$&^_.+-]{1,128}$/.test(v) ? v : 'application/octet-stream';
+}
+
 function attachmentOf(part: GmailPart, fallbackName: string): MimeAttachment {
   const disp = dispositionOf(part);
   const ct = parseHeaderParams(header(part, 'Content-Type') || part.mimeType || '');
@@ -261,7 +275,7 @@ function attachmentOf(part: GmailPart, fallbackName: string): MimeAttachment {
   return {
     id: part.body?.attachmentId || `part:${part.partId ?? filename}`,
     filename,
-    mimeType: (part.mimeType || ct.value || 'application/octet-stream').toLowerCase(),
+    mimeType: safeMime(part.mimeType || ct.value),
     size: part.body?.size ?? 0,
     contentId: contentIdOf(part),
     inline: disp.type === 'inline' || undefined,
@@ -284,6 +298,7 @@ function merge(into: Walked, from: Walked): void {
   into.inline.push(...from.inline);
   into.attachments.push(...from.attachments);
   if (from.calendar && !into.calendar) into.calendar = from.calendar;
+  if (from.reaction && !into.reaction) into.reaction = from.reaction;
 }
 
 function escapeHtml(s: string): string {
@@ -307,6 +322,7 @@ function walk(part: GmailPart, depth: number): Walked {
     if (withText) w.text.push(...withText.text);
     for (const k of kids) {
       if (k.calendar && !w.calendar) w.calendar = k.calendar;
+      if (k.reaction && !w.reaction) w.reaction = k.reaction;
       if (k !== withHtml) w.inline.push(...k.inline.filter((i) => !w.inline.some((x) => x.contentId === i.contentId)));
       w.attachments.push(...k.attachments);
     }
@@ -323,7 +339,7 @@ function walk(part: GmailPart, depth: number): Walked {
       const cid = contentIdOf(k);
       const kt = (k.mimeType || '').toLowerCase();
       if (cid && !kt.startsWith('multipart/')) {
-        w.inline.push({ contentId: cid, mimeType: kt, filename: k.filename || undefined, attachmentId: k.body?.attachmentId, data: k.body?.data ? bytesToBase64(base64UrlToBytes(k.body.data)) : undefined, size: k.body?.size ?? 0 });
+        w.inline.push({ contentId: cid, mimeType: safeMime(kt), filename: k.filename || undefined, attachmentId: k.body?.attachmentId, data: k.body?.data ? bytesToBase64(base64UrlToBytes(k.body.data)) : undefined, size: k.body?.size ?? 0 });
         // A related image is also an attachment in Gmail's list only if it has a filename AND is not used by the HTML
         // (decided in extractContent, once the HTML is known).
         w.attachments.push(attachmentOf(k, `image-${i}`));
@@ -342,7 +358,7 @@ function walk(part: GmailPart, depth: number): Walked {
       if (kt === 'application/pgp-signature' || kt === 'application/pkcs7-signature' || kt === 'application/x-pkcs7-signature') return;
       if (kt.startsWith('image/') && sawHtml && dispositionOf(k).type !== 'attachment' && i > 0) {
         const cid = contentIdOf(k) || `fm-part-${k.partId ?? i}`;
-        w.inline.push({ contentId: cid, mimeType: kt, filename: k.filename || undefined, attachmentId: k.body?.attachmentId, data: k.body?.data ? bytesToBase64(base64UrlToBytes(k.body.data)) : undefined, size: k.body?.size ?? 0 });
+        w.inline.push({ contentId: cid, mimeType: safeMime(kt), filename: k.filename || undefined, attachmentId: k.body?.attachmentId, data: k.body?.data ? bytesToBase64(base64UrlToBytes(k.body.data)) : undefined, size: k.body?.size ?? 0 });
         w.html.push(`<div><img src="cid:${escapeHtml(cid)}" alt="${escapeHtml(k.filename || '')}" data-fm-mixed="1"></div>`);
         w.attachments.push({ ...attachmentOf(k, `image-${i}`), contentId: cid });
         return;
@@ -360,10 +376,21 @@ function walk(part: GmailPart, depth: number): Walked {
     return w;
   }
 
+  if (type === 'text/vnd.google.email-reaction+json') {
+    // {"version":1,"emoji":"👍"} — Gmail's own reactions; other clients get the text/html alternatives.
+    try {
+      const emoji = JSON.parse(partText(part) || '{}')?.emoji;
+      if (typeof emoji === 'string' && emoji.length <= 16) w.reaction = emoji;
+    } catch {
+      /* not a reaction we understand: ignore the machine part */
+    }
+    return w;
+  }
+
   if (type === 'text/calendar' || type === 'application/ics') {
     const { params } = parseHeaderParams(header(part, 'Content-Type') || type);
     const text = partText(part);
-    w.calendar = { text: text ?? undefined, method: params.method?.toUpperCase() };
+    w.calendar = { text: text ?? undefined, method: params.method?.toUpperCase(), attachmentId: text === null ? part.body?.attachmentId : undefined };
     if (isAttachmentPart(part) || type === 'application/ics') w.attachments.push(attachmentOf(part, 'invite.ics'));
     return w;
   }
@@ -381,7 +408,8 @@ function walk(part: GmailPart, depth: number): Walked {
   }
   if (type === 'text/html') w.html.push(text);
   else if (type === 'text/plain' || type === 'text/enriched' || type === 'text/markdown') w.text.push(text);
-  else w.attachments.push(attachmentOf(part, `attachment.${type.split('/')[1] || 'txt'}`));
+  // An unnamed text part of another type is an alternative for some other app (text/x-amp-html,
+  // text/watch-html), not something a person attached.
   return w;
 }
 
@@ -430,5 +458,5 @@ export function extractContent(payload: GmailPart | undefined | null): MessageCo
     seenCid.add(k);
     inline.push(r);
   }
-  return { html, text, calendar: w.calendar?.text || undefined, calendarMethod: w.calendar?.method, inline, attachments };
+  return { html, text, calendar: w.calendar?.text || undefined, calendarMethod: w.calendar?.method, ...(w.calendar && !w.calendar.text && w.calendar.attachmentId ? { calendarAttachmentId: w.calendar.attachmentId } : {}), ...(w.reaction ? { reaction: w.reaction } : {}), inline, attachments };
 }

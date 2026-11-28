@@ -57,6 +57,7 @@ export function readerText(message: AnalyzableMessage): string {
 /** The message as the model should read it (see the file comment). */
 export function agentText(message: AnalyzableMessage): string {
   const doc = analyzeMessage(message);
+  if (doc.reaction) return `[emoji reaction: ${doc.reaction}]`;
   const out: string[] = [];
   let inSignature = false;
   let inQuote = false;

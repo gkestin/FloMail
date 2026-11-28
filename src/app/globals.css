@@ -194,8 +194,24 @@ canvas {
 .fm-reader p[data-kind='attachment'] { color: var(--t3, rgba(255,255,255,.5)); font-size: 14px; }
 .fm-reader p[data-kind='table'] { color: var(--t2, rgba(255,255,255,.75)); font-size: 0.94em; margin-bottom: 6px; }
 .fm-reader p[data-kind='image'] { color: var(--t3, rgba(255,255,255,.55)); font-size: 0.9em; }
-.fm-reader .fm-rtable { overflow-x: auto; margin: 0 0 16px; -webkit-overflow-scrolling: touch; }
+.fm-reader p[data-bare='1'] { margin: 0; height: 0; overflow: hidden; }
+.fm-reader .fm-rtable { position: relative; margin: 0 0 16px; }
+.fm-reader .fm-rtable-x { overflow-x: auto; -webkit-overflow-scrolling: touch; }
 .fm-reader .fm-rtable table { border-collapse: collapse; font-size: 13px; line-height: 18px; min-width: 60%; }
 .fm-reader .fm-rtable td { border-bottom: 1px solid rgba(255,255,255,.08); padding: 5px 12px 5px 0; vertical-align: top; color: var(--t2, rgba(255,255,255,.8)); }
+.fm-reader .fm-rtable td:last-child { padding-right: 4px; }
+.fm-reader .fm-rtable td.fm-rnum { text-align: right; font-variant-numeric: tabular-nums; }
 .fm-reader .fm-rtable tr.fm-rth td { color: var(--t3, rgba(255,255,255,.5)); font-weight: 600; }
 .fm-reader .fm-rimg { display: block; max-width: 100%; max-height: 40vh; width: auto; height: auto; border-radius: 8px; margin: 4px 0 6px; object-fit: contain; background: rgba(255,255,255,.04); }
+.fm-reader .fm-rimg.fm-rimg-sm { max-height: 120px; }
+/* the pictures an "N images." line counts: up to 40% of the viewport (reading view), ≈120 px thumbnails (card) */
+.fm-reader .fm-rpics { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 16px; }
+.fm-reader .fm-rpic { display: block; max-width: 100%; max-height: 40vh; width: auto; height: auto; border-radius: 8px; object-fit: contain; background: rgba(255,255,255,.04); }
+.fm-reader .fm-rpics:not(.fm-rpics-sm):has(.fm-rpic:nth-child(3)) .fm-rpic { max-width: calc(50% - 3px); max-height: 22vh; object-fit: cover; }
+.fm-reader .fm-rpics.fm-rpics-sm { flex-wrap: nowrap; overflow: hidden; margin-bottom: 10px; }
+.fm-reader .fm-rpics.fm-rpics-sm .fm-rpic { height: 120px; max-height: 120px; width: auto; max-width: 70%; flex: none; object-fit: cover; }
+/* a URL inside a sentence: its site as a chip (what the voice says: "a link to conf.example") */
+.fm-reader .fm-rlink { color: #7cb4ff; text-decoration: none; white-space: nowrap; font-size: 0.9em; padding: 0 5px; border: 1px solid rgba(124,180,255,.3); border-radius: 6px; }
+.fm-reader .fm-rlink:hover { border-color: rgba(124,180,255,.6); }
+/* plain-text mail in the thread view (§7.6): links look like links (Tailwind's preflight makes them plain text) */
+.fm-plain a { color: #7cb4ff; text-decoration: underline; text-underline-offset: 2px; text-decoration-thickness: 1px; }

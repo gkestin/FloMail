@@ -28,6 +28,10 @@ export interface EmailMessage {
   /** ICS text of a text/calendar part (an invitation) and its METHOD. */
   calendar?: string;
   calendarMethod?: string;
+  /** Set when the invitation's ICS was not inlined by Gmail; fetchThread fetches it into `calendar`. */
+  calendarAttachmentId?: string;
+  /** A Gmail emoji reaction to an earlier message (the emoji), not a message of its own. */
+  reaction?: string;
   // Performance optimization flag
   _metadataOnly?: boolean;      // True if only headers loaded (body needs fetch)
 }

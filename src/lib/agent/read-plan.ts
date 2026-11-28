@@ -27,6 +27,7 @@ import { analyzeMessage } from '@/lib/mail/analyze';
 import { parseCalendar } from '@/lib/mail/calendar';
 import { spokenBlocks, type SpokenBlock } from '@/lib/mail/speak';
 import { isMeaninglessAlt } from '@/lib/mail/lexicon';
+import type { MailBlock, MailDoc } from '@/lib/mail/types';
 import { sentMessages } from './text';
 
 export const READ_PLAN_VERSION = 1 as const;
@@ -47,6 +48,8 @@ export interface ReadBlock {
   index?: number;
   rows?: string[][];
   header?: boolean;
+  /** table: colspans parallel to `rows`, only when some cell spans more than one column. */
+  spans?: number[][];
   src?: string;
   rtl?: boolean;
 }
@@ -138,6 +141,11 @@ function imagesLine(n: number): string {
   return n === 1 ? 'One image.' : `${n} images.`;
 }
 
+/** The "N images." line of a message (the reader views put the pictures it counts under it). */
+export function isImagesLine(sentence: string | undefined): boolean {
+  return !!sentence && /^(?:One image|\d+ images)\.$/.test(sentence);
+}
+
 /**
  * Sentences of one block's display text. Lines are joined with spaces (hard-wrapped mail), except
  * after a short line with no closing punctuation that is followed by a capitalised line ("Hi Greg" /
@@ -173,8 +181,10 @@ function toReadBlock(b: SpokenBlock): ReadBlock | null {
   if (b.kind === 'table' && src?.rows) {
     extras.rows = src.rows.slice(0, 40).map((r) => r.slice(0, 8));
     if (src.header) extras.header = true;
+    if (src.spans) extras.spans = src.spans.slice(0, 40).map((r) => r.slice(0, 8));
   }
-  if (b.kind === 'image' && src?.src && /^https?:/i.test(src.src)) extras.src = src.src;
+  // https: through the image proxy; cid: from the message's inline parts (the reader resolves both)
+  if (b.kind === 'image' && src?.src && /^(?:https?|cid):/i.test(src.src)) extras.src = src.src;
   if (src?.rtl) extras.rtl = true;
   return { kind: b.kind, sentences, ...extras };
 }
@@ -184,11 +194,28 @@ export interface MessageBlockOptions {
   tz?: string;
 }
 
+type PlanMessage = Pick<EmailMessage, 'body' | 'bodyHtml' | 'attachments'> & Partial<Pick<EmailMessage, 'id' | 'subject' | 'from' | 'listUnsubscribe' | 'calendar' | 'calendarMethod' | 'inlineImages'>>;
+
+/**
+ * Images without words: body images with no meaningful alt (cid: ones only when the message carries
+ * them — an unresolvable cid is not an image anyone can see), and image attachments. What the
+ * "N images." line counts; the reader views show the same pictures under it.
+ */
+function countedImages(doc: MailDoc, message: PlanMessage): { body: MailBlock[]; attachments: Attachment[] } {
+  const known = new Set((message.inlineImages || []).map((i) => i.contentId.toLowerCase()));
+  const body = doc.blocks.filter(
+    (b) =>
+      b.kind === 'image' &&
+      (b.zone === 'body' || b.zone === 'forward') &&
+      (!b.alt || isMeaninglessAlt(b.alt)) &&
+      (!/^cid:/i.test(b.src || '') || known.has((b.src || '').slice(4).toLowerCase())) &&
+      !((b.width ?? 100) < 48),
+  );
+  return { body, attachments: (message.attachments || []).filter((a) => !a.inline && isImage(a)) };
+}
+
 /** What is read of one message (docs/RENDERING.md §6.2): spoken blocks, a line per (non-image) attachment, one line for the other images. */
-export function messageBlocks(
-  message: Pick<EmailMessage, 'body' | 'bodyHtml' | 'attachments'> & Partial<Pick<EmailMessage, 'id' | 'subject' | 'from' | 'listUnsubscribe' | 'calendar' | 'calendarMethod' | 'inlineImages'>>,
-  options: MessageBlockOptions = {},
-): { blocks: ReadBlock[]; images: number } {
+export function messageBlocks(message: PlanMessage, options: MessageBlockOptions = {}): { blocks: ReadBlock[]; images: number } {
   const doc = analyzeMessage(message);
   const calendar = message.calendar ? parseCalendar(message.calendar, message.calendarMethod) : null;
   const spoken = spokenBlocks(doc, { calendar, tz: options.tz, fromName: message.from?.name, subject: message.subject });
@@ -197,22 +224,44 @@ export function messageBlocks(
     const rb = toReadBlock(b);
     if (rb) blocks.push(rb);
   }
-  const attachments = message.attachments || [];
+  // inline images the HTML shows are counted with the body images below, not read as attachments
+  const attachments = (message.attachments || []).filter((a) => !a.inline);
   for (const a of attachments) if (!isImage(a) && !/\.ics$/i.test(a.filename) && a.mimeType !== 'application/ics') blocks.push({ kind: 'attachment', sentences: [`Attachment: ${a.filename}.`] });
-  // Images without words: image attachments, and body images with no meaningful alt (cid: ones only when the
-  // message carries them — an unresolvable cid is not an image anyone can see).
-  const known = new Set((message.inlineImages || []).map((i) => i.contentId.toLowerCase()));
-  const bodyImages = doc.blocks.filter(
-    (b) =>
-      b.kind === 'image' &&
-      (b.zone === 'body' || b.zone === 'forward') &&
-      (!b.alt || isMeaninglessAlt(b.alt)) &&
-      (!/^cid:/i.test(b.src || '') || known.has((b.src || '').slice(4).toLowerCase())) &&
-      !((b.width ?? 100) < 48),
-  );
-  const images = attachments.filter(isImage).length + bodyImages.length;
+  // Images without words: image attachments, and body images with no meaningful alt.
+  const counted = countedImages(doc, message);
+  const images = counted.attachments.length + counted.body.length;
   if (images > 0) blocks.push({ kind: 'attachment', sentences: [imagesLine(images)] });
   return { blocks, images };
+}
+
+/** What a reader view shows of a message besides its plan (never read, never in a plan or its hash). */
+export interface MessageView {
+  /** What the plan left out that the original shows: quoted history, the sender's signature (the "›" chips). */
+  skipped: { quote: boolean; signature: boolean };
+  /**
+   * The pictures the "N images." line counts, in order: body images (`https:` / `cid:` src) then image
+   * attachments (`att:<attachmentId>`). `data:` images are left to the original.
+   */
+  pictures: string[];
+  /** The hidden inbox-preview text of designed mail (an images-only card shows it as its text). */
+  preheader?: string;
+}
+
+/** The reader views' extras of one message, from the same analysis as its plan (memoized, so cheap to ask again). */
+export function messageView(message: PlanMessage): MessageView {
+  const doc = analyzeMessage(message);
+  const counted = countedImages(doc, message);
+  const pictures = [
+    ...counted.body.map((b) => b.src || '').filter((src) => /^(?:https?|cid):/i.test(src)),
+    ...counted.attachments.map((a) => `att:${a.id}`),
+  ];
+  const view: MessageView = {
+    skipped: { quote: doc.blocks.some((b) => b.zone === 'quote'), signature: doc.blocks.some((b) => b.zone === 'signature') },
+    pictures,
+  };
+  const preheader = (doc.preheader || '').replace(/\s+/g, ' ').trim();
+  if (preheader) view.preheader = preheader;
+  return view;
 }
 
 function senderName(message: Pick<EmailMessage, 'from'>): string {

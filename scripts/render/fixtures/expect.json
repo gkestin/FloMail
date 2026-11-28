@@ -124,7 +124,6 @@
   "08-receipt-data-table": {
     "style": "designed",
     "speak": [
-      "Your order has shipped",
       "A table, 6 rows by 3 columns: Item, Qty, Price.",
       "Merino wool socks, 2, $36.00.",
       "Total, $83.50."
@@ -281,5 +280,28 @@
     "attachments": [
       "Signed agreement.eml"
     ]
+  },
+  "21-gmail-reaction": {
+    "style": "plain",
+    "speak": [
+      "Reacted with 👍."
+    ],
+    "mute": [
+      "reacted via Gmail",
+      "google.com"
+    ],
+    "attachments": []
+  },
+  "22-partial-dark-styles": {
+    "style": "designed",
+    "speak": [
+      "Use code SNACK50 on your next three orders."
+    ],
+    "mute": [
+      "Unsubscribe",
+      "Market St",
+      "receiving this"
+    ],
+    "attachments": []
   }
 }

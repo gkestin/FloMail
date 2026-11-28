@@ -52,6 +52,8 @@ export interface MailBlock {
   /** table: cells as text; the first row is a header row when `header`. */
   rows?: string[][];
   header?: boolean;
+  /** table: colspan of each cell, parallel to `rows` (absent when every span is 1). */
+  spans?: number[][];
   /** image: source (remote URL, cid:…, data:), alt, intrinsic size when given. */
   src?: string;
   alt?: string;
@@ -92,4 +94,8 @@ export interface MailDoc {
   quoteMessages: number;
   /** Links whose visible text names a different site than where they go. */
   suspiciousLinks: number;
+  /** A Gmail emoji reaction: the whole message is this emoji (its HTML only says "X reacted via Gmail"). */
+  reaction?: string;
+  /** Only the start of a very large message was analyzed (or analysis failed and the text is shown plain). */
+  clipped?: boolean;
 }

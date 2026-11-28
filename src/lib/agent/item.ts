@@ -21,11 +21,13 @@ export interface ItemHeaderOptions {
   brief?: Pick<BriefItem, 'category'> | null;
   /** The thread of the draft on screen (an unsent draft for this thread also counts). */
   draftThreadId?: string;
+  /** The listener's IANA zone (ctx.tz), for the read plan (invitation times). */
+  tz?: string;
 }
 
 /** Reader-text facts of the latest message (shared by the header and the intro rule). */
-export function latestFacts(thread: EmailThread): { words: number; images: number; body: string } {
-  const plan = buildReadPlan(thread);
+export function latestFacts(thread: EmailThread, tz?: string): { words: number; images: number; body: string } {
+  const plan = buildReadPlan(thread, { tz });
   const body = paragraphText(plan);
   return { words: countWords(body), images: plan.messages[0]?.images ?? 0, body };
 }
@@ -36,7 +38,7 @@ export function itemHeader(thread: EmailThread, options: ItemHeaderOptions = {})
   const last = messages[messages.length - 1];
   if (!last) return null;
   const labels = thread.labels || [];
-  const facts = latestFacts(thread);
+  const facts = latestFacts(thread, options.tz);
   const name = last.from?.name ? plainLabel(last.from.name) : '';
   const header: ItemHeader = {
     threadId: thread.id,
@@ -71,13 +73,13 @@ export function gistOf(introLine: string | null | undefined): string | null {
 }
 
 /** What the intro rule needs to know about a thread (speech-policy.ts introLine). Null without a sent message. */
-export function introFacts(thread: EmailThread, userEmail: string, gist?: string | null): IntroFacts | null {
+export function introFacts(thread: EmailThread, userEmail: string, gist?: string | null, tz?: string): IntroFacts | null {
   const messages = sentMessages(thread);
   const last = messages[messages.length - 1];
   if (!last) return null;
   const fromUser = sameEmail(last.from.email, userEmail);
   const other = fromUser ? last.to[0] || last.from : last.from;
-  const facts = latestFacts(thread);
+  const facts = latestFacts(thread, tz);
   return {
     who: plainLabel(displayName(other)) || 'someone',
     fromUser,

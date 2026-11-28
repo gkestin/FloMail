@@ -11,7 +11,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { EmailMessage, EmailThread } from '@/types';
 import { useAuth } from '@/contexts/AuthContext';
 import { authedFetch } from '@/lib/api-client';
-import { parseGmailMessage } from '@/lib/gmail';
+import { parseGmailMessage } from '@/lib/mail/gmail-message';
 import { emlToGmailMessage } from '@/lib/mail/eml';
 import { bytesToBase64, base64UrlToBytes, header as partHeader, type GmailPart } from '@/lib/mail/mime';
 import { analyzeMessage } from '@/lib/mail/analyze';
@@ -55,6 +55,11 @@ function toThread(id: string, msgs: { gmail: unknown; raw: string | null }[]): {
     const gmail = (m.gmail as { id: string; payload: GmailPart } | null) ?? (fromRaw ? { ...fromRaw, id: `${id}-${i}`, threadId: id } : null);
     if (!gmail) continue;
     const parsed = parseGmailMessage(gmail);
+    // what fetchThread's loadCalendarParts does in the app: the ICS Gmail didn't inline, from the raw message
+    if (parsed.calendarAttachmentId && !parsed.calendar && fromRaw) {
+      const cal = parseGmailMessage({ ...fromRaw, id: parsed.id });
+      if (cal.calendar) parsed.calendar = cal.calendar;
+    }
     messages.push(parsed);
     // cid / attachment bytes: from the raw message, matched by Content-ID (or by our own synthetic ids)
     if (fromRaw) {
@@ -104,7 +109,7 @@ function RefImage({ id, name, api }: { id: string; name: string; api: (url: stri
 }
 
 function Script({ thread }: { thread: EmailThread }) {
-  const plan = useMemo(() => buildReadPlan(thread), [thread]);
+  const plan = useMemo(() => buildReadPlan(thread, { tz: Intl.DateTimeFormat().resolvedOptions().timeZone }), [thread]);
   const last = thread.messages[thread.messages.length - 1];
   const doc = useMemo(() => (last ? analyzeMessage(last) : null), [last]);
   return (
@@ -144,9 +149,10 @@ function Script({ thread }: { thread: EmailThread }) {
   );
 }
 
-export function RenderLab() {
+/** `query` comes from the page's searchParams, so the server and the client render the same tree. */
+export function RenderLab({ query = {} }: { query?: Record<string, string> }) {
   const { user } = useAuth();
-  const params = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : new URLSearchParams();
+  const params = new URLSearchParams(query);
   const [items, setItems] = useState<ListItem[]>([]);
   const [signedIn, setSignedIn] = useState(false);
   const [id, setId] = useState<string | null>(params.get('id'));
@@ -161,14 +167,22 @@ export function RenderLab() {
   const [imagesReady, setImagesReady] = useState(!token);
   useEffect(() => {
     setLabDirectImages(true);
+    // Leaving the lab (in-app navigation): its module globals go back — remote images through the proxy again.
+    let alive = true;
+    const reset = (): void => {
+      alive = false;
+      setLabDirectImages(false);
+      setLabImageMapper((u) => u);
+    };
     // Batch runs (no network for remote images): map originals to the corpus image cache.
-    if (!token) return;
+    if (!token) return reset;
     void fetch(`/api/dev/render-corpus?images=1&token=${token}`)
       .then((r) => (r.ok ? r.json() : {}))
       .then((map: Record<string, string>) => {
-        setLabImageMapper((u) => (map[u] ? `/api/dev/render-corpus?img=${map[u]}&token=${token}` : u));
+        if (alive) setLabImageMapper((u) => (map[u] ? `/api/dev/render-corpus?img=${map[u]}&token=${token}` : u));
       })
       .finally(() => setImagesReady(true));
+    return reset;
   }, [token]);
 
   const api = useCallback(
@@ -180,19 +194,23 @@ export function RenderLab() {
     [user, token],
   );
 
-  const refresh = useCallback(async () => {
-    const res = await api('/api/dev/render-corpus');
-    const data = (await res.json()) as { fixtures: string[]; corpus: { id: string; subject: string; from: string; date: string; messages: number }[]; signedIn: boolean };
-    setSignedIn(data.signedIn);
-    setItems([
-      ...data.fixtures.map((f) => ({ id: `fx:${f}`, label: f, sub: 'synthetic fixture' })),
-      ...data.corpus.map((c) => ({ id: c.id, label: c.subject || '(no subject)', sub: `${c.from.replace(/<.*>/, '').trim()} · ${c.messages} msg` })),
-    ]);
-  }, [api]);
-
+  const [listVersion, setListVersion] = useState(0);
   useEffect(() => {
-    void refresh();
-  }, [refresh]);
+    let alive = true;
+    void api('/api/dev/render-corpus')
+      .then((res) => res.json() as Promise<{ fixtures: string[]; corpus: { id: string; subject: string; from: string; date: string; messages: number }[]; signedIn: boolean }>)
+      .then((data) => {
+        if (!alive) return;
+        setSignedIn(data.signedIn);
+        setItems([
+          ...data.fixtures.map((f) => ({ id: `fx:${f}`, label: f, sub: 'synthetic fixture' })),
+          ...data.corpus.map((c) => ({ id: c.id, label: c.subject || '(no subject)', sub: `${c.from.replace(/<.*>/, '').trim()} · ${c.messages} msg` })),
+        ]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [api, listVersion]);
 
   useEffect(() => {
     if (!id || !imagesReady) return;
@@ -210,7 +228,7 @@ export function RenderLab() {
       if (!alive) return;
       setLoaded({ id, thread, rawParts, references: data.references || [] });
       const last = thread.messages[thread.messages.length - 1];
-      (window as unknown as { __fmLab?: unknown }).__fmLab = { ready: true, id, plan: buildReadPlan(thread), doc: last ? analyzeMessage(last) : null };
+      (window as unknown as { __fmLab?: unknown }).__fmLab = { ready: true, id, plan: buildReadPlan(thread, { tz: Intl.DateTimeFormat().resolvedOptions().timeZone }), doc: last ? analyzeMessage(last) : null };
     })();
     return () => {
       alive = false;
@@ -229,7 +247,7 @@ export function RenderLab() {
     const res = await api('/api/dev/render-corpus', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'import' }) });
     const data = await res.json();
     setStatus(res.ok ? `Imported ${data.messages} messages in ${data.threads} threads (${data.written} new).` : `Import failed: ${data.error}`);
-    void refresh();
+    setListVersion((n) => n + 1);
   };
 
   const loadAttachment = useCallback(async (_mid: string, attachmentId: string) => loaded?.rawParts.get(attachmentId) ?? null, [loaded]);
@@ -237,13 +255,15 @@ export function RenderLab() {
   const shown = items.filter((i) => !filter || `${i.label} ${i.sub}`.toLowerCase().includes(filter.toLowerCase()));
 
   const threadPane = loaded && (
-    <div style={{ width, background: '#0a0a0b', padding: 12 }} data-testid="lab-thread">
+    // Production's geometry: the thread's px-4 and pl-11 around the message card, and this pane as the
+    // viewport (data-fm-viewport) so designed mail goes full-bleed on a phone width exactly as in the app.
+    <div style={{ width, background: '#0a0a0b', padding: '12px 16px', boxSizing: 'border-box' }} data-testid="lab-thread" data-fm-viewport="">
       {loaded.thread.messages.map((m) => (
         <div key={m.id} style={{ marginBottom: 12 }}>
           <div style={{ fontSize: 13, color: 'rgba(255,255,255,.7)', margin: '0 4px 6px' }}>
             <b style={{ color: 'rgba(255,255,255,.92)' }}>{m.from?.name || m.from?.email}</b> · {m.date}
           </div>
-          <div style={{ background: '#131316', borderRadius: 8, padding: 16, border: '1px solid rgba(255,255,255,.04)' }}>
+          <div style={{ marginLeft: 44, background: '#131316', borderRadius: 8, padding: 16, border: '1px solid rgba(255,255,255,.04)' }}>
             <EmailBody message={m} loadAttachment={loadAttachment} theme={frameTheme} directImages />
           </div>
           {m.attachments?.length ? <div style={{ fontSize: 12, color: 'rgba(255,255,255,.5)', margin: '6px 4px' }}>📎 {m.attachments.map((a) => a.filename).join(', ')}</div> : null}

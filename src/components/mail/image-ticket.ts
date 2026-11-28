@@ -26,9 +26,18 @@ export function labImageUrl(url: string): string {
 }
 let inflight: Promise<string | null> | null = null;
 const MARGIN_MS = 10 * 60 * 1000;
+/** After a failed fetch (offline, signed out) the next try. */
+const RETRY_MS = 60 * 1000;
+/** setTimeout's ceiling is ~24.8 days; a ticket lives 12 h — re-check at least daily. */
+const MAX_WAIT_MS = 24 * 60 * 60 * 1000;
+
+function freshTicket(): string | null {
+  return current && current.expiresAt - MARGIN_MS > Date.now() ? current.ticket : null;
+}
 
 export function fetchImageTicket(): Promise<string | null> {
-  if (current && current.expiresAt - MARGIN_MS > Date.now()) return Promise.resolve(current.ticket);
+  const fresh = freshTicket();
+  if (fresh) return Promise.resolve(fresh);
   if (inflight) return inflight;
   inflight = authedFetch('/api/mail/image-ticket', { method: 'POST' })
     .then(async (res) => {
@@ -43,18 +52,37 @@ export function fetchImageTicket(): Promise<string | null> {
   return inflight;
 }
 
+/**
+ * The current ticket for a mounted frame / reader, kept fresh: refreshed shortly before it expires
+ * (and when the app comes back to the foreground — timers sleep with the device), so an email left
+ * open past 12 h still loads its images ("Show images", a quote expanded later).
+ */
 export function useImageTicket(enabled = true): string | null {
-  const [ticket, setTicket] = useState<string | null>(() => (current && current.expiresAt - MARGIN_MS > Date.now() ? current.ticket : null));
+  const [ticket, setTicket] = useState<string | null>(() => freshTicket());
   useEffect(() => {
-    if (!enabled || ticket) return;
+    if (!enabled) return;
     let alive = true;
-    void fetchImageTicket().then((t) => {
-      if (alive && t) setTicket(t);
-    });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const refresh = (): void => {
+      clearTimeout(timer);
+      void fetchImageTicket().then((t) => {
+        if (!alive) return;
+        if (t) setTicket((old) => (old === t ? old : t));
+        const wait = t && current ? current.expiresAt - MARGIN_MS - Date.now() + 1000 : RETRY_MS;
+        timer = setTimeout(refresh, Math.min(MAX_WAIT_MS, Math.max(RETRY_MS / 2, wait)));
+      });
+    };
+    refresh();
+    const onVisible = (): void => {
+      if (document.visibilityState === 'visible' && !freshTicket()) refresh();
+    };
+    document.addEventListener('visibilitychange', onVisible);
     return () => {
       alive = false;
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [enabled, ticket]);
+  }, [enabled]);
   return ticket;
 }
 

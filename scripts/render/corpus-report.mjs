@@ -10,8 +10,9 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const jiti = createJiti(import.meta.url, { alias: { '@': path.join(root, 'src'), 'server-only': path.join(root, 'scripts', 'noop.cjs') } });
-const { parseGmailMessage } = await jiti.import(path.join(root, 'src/lib/gmail.ts'));
+const { parseGmailMessage } = await jiti.import(path.join(root, 'src/lib/mail/gmail-message.ts'));
 const { analyzeMessage } = await jiti.import(path.join(root, 'src/lib/mail/analyze.ts'));
+const { emlToGmailMessage } = await jiti.import(path.join(root, 'src/lib/mail/eml.ts'));
 const { buildReadPlan } = await jiti.import(path.join(root, 'src/lib/agent/read-plan.ts'));
 const { toSpeech } = await jiti.import(path.join(root, 'src/lib/voice/text.ts'));
 const CORPUS = path.join(root, '.render-corpus');
@@ -33,7 +34,13 @@ let n = 0;
 for (const id of ids) {
   const meta = JSON.parse(fs.readFileSync(path.join(CORPUS, id, 'meta.json'), 'utf8'));
   if (filter && !`${id} ${meta.subject} ${meta.from}`.toLowerCase().includes(filter.toLowerCase())) continue;
-  const messages = meta.order.map((mid) => parseGmailMessage(JSON.parse(fs.readFileSync(path.join(CORPUS, id, `${mid}.gmail.json`), 'utf8'))));
+  const messages = meta.order.map((mid) => {
+    const m = parseGmailMessage(JSON.parse(fs.readFileSync(path.join(CORPUS, id, `${mid}.gmail.json`), 'utf8')));
+    // the ICS Gmail didn't inline (the app fetches it by attachmentId): from the raw message
+    const eml = path.join(CORPUS, id, `${mid}.eml`);
+    if (m.calendarAttachmentId && !m.calendar && fs.existsSync(eml)) m.calendar = parseGmailMessage(emlToGmailMessage(fs.readFileSync(eml, 'utf8'), mid)).calendar;
+    return m;
+  });
   const thread = { id, messages };
   const t0 = performance.now();
   const plan = buildReadPlan(thread, { tz: 'America/New_York' });

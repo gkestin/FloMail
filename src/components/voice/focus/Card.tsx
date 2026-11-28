@@ -6,15 +6,18 @@
  * notes, a short email's body is what the intro reads. T1 (cyan side bar) is
  * the one thing being spoken right now; at most one at a time.
  */
-import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import type { EmailDraft, EmailMessage } from '@/types';
 import type { BatchPreviewItem, InboxBrief } from '@/lib/agent/types';
 import { FLASH_MS, visibleNotes, type VoiceCard, type VoiceNote } from '@/lib/agent/view-model';
 import type { RevealStore } from '@/lib/voice/store';
 import { useReveal } from '@/lib/voice/session';
 import { messageBodyText, stripQuotedAndSignature } from '@/lib/agent/text';
-import { ReaderBlocks } from '@/components/mail/ReaderBlocks';
+import { messageView, type MessageView } from '@/lib/agent/read-plan';
+import { ReaderBlocks, useAttachmentLoader } from '@/components/mail/ReaderBlocks';
 import { EmailBody } from '@/components/mail/EmailBody';
+import { MailErrorBoundary } from '@/components/mail/MailErrorBoundary';
 import { Icon } from './icons';
 import { NoteExtras } from './Tools';
 import { avatarColor, initialOf, readDuration, timeLabel, type CardModel } from './model';
@@ -178,6 +181,66 @@ function Earlier({ messages, onClose }: { messages: EmailMessage[]; onClose: () 
   );
 }
 
+/**
+ * "Original": a message as designed, full screen (the card's read row, the reading view's header, the
+ * "›" chips). Portalled to <body> — inside the card, the stage's `will-change: transform` would make it
+ * the containing block of a fixed sheet. Carries the focus tokens (.root) with it; cid: images Gmail did
+ * not inline load with the user's Gmail token.
+ */
+export function OriginalSheet({ message, subject, onClose }: { message: EmailMessage; subject: string; onClose: () => void }) {
+  const loadAttachment = useAttachmentLoader();
+  return createPortal(
+    <div role="dialog" aria-label="Original email" data-testid="vf-original-sheet" className={s.root} style={{ position: 'fixed', inset: 0, zIndex: 1000, background: 'var(--bg-base, #0d0d0d)', display: 'flex', flexDirection: 'column' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 12px', borderBottom: '1px solid var(--border, #242424)' }}>
+        <button className={s.tbtn} onClick={onClose} aria-label="Close the original" data-testid="vf-original-close">
+          <Icon name="x" small />
+        </button>
+        <div style={{ minWidth: 0, flex: 1, fontSize: 14, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{subject}</div>
+      </div>
+      <div style={{ flex: 1, overflowY: 'auto', padding: 12 }}>
+        <EmailBody message={message} loadAttachment={loadAttachment} />
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+/** "Original" as a quiet button (icon + hairline outline) — never the emphasized control. */
+export function OriginalButton({ label = 'Original', onClick, disabled, testId = 'vf-original' }: { label?: string; onClick: () => void; disabled?: boolean; testId?: string }) {
+  return (
+    <button className={s.origBtn} onClick={onClick} disabled={disabled} data-testid={testId} title="The email as sent">
+      <Icon name="eye" small />
+      {label}
+    </button>
+  );
+}
+
+/**
+ * What the plan left out of a message (VOICE-UX §4.3, §9.2): a quiet chip row after its last block —
+ * "Earlier messages ›" (quoted history) and "Signature ›" — each opening the original. Not read.
+ */
+export function SkippedChips({ skipped, onOpen }: { skipped: MessageView['skipped'] | null | undefined; onOpen: () => void }) {
+  if (!skipped || (!skipped.quote && !skipped.signature)) return null;
+  const open = (e: MouseEvent<HTMLButtonElement>): void => {
+    e.stopPropagation(); // the card's body tap opens the reading view
+    onOpen();
+  };
+  return (
+    <div className={s.skipRow} data-testid="vf-skipped">
+      {skipped.quote && (
+        <button className={s.skipChip} onClick={open} title="Show in the original" data-testid="vf-skipped-quote">
+          Earlier messages ›
+        </button>
+      )}
+      {skipped.signature && (
+        <button className={s.skipChip} onClick={open} title="Show in the original" data-testid="vf-skipped-signature">
+          Signature ›
+        </button>
+      )}
+    </div>
+  );
+}
+
 export interface EmailCardProps {
   model: CardModel;
   card: VoiceCard | null;
@@ -215,11 +278,16 @@ export const EmailCardContent = memo(function EmailCardContent({ model, card, dr
     window.addEventListener('resize', measure);
     return () => window.removeEventListener('resize', measure);
   });
-  const imagesOnly = model.wordCount === 0 && model.images > 0;
   // Short email (§4.2): the intro is "From <who> —" + the body verbatim; the sentence being heard is tinted
   // in the body itself (DOM attributes from the audio clock, no React state per word).
   const sentenceBody = !model.showGist && !!model.plan && !!card?.introKey;
   const planBlocks = model.plan?.messages[0]?.blocks ?? null;
+  // The reader extras of the latest message (pictures, the "›" chips, the preheader): display only.
+  const latest = model.latest && model.plan?.messages[0]?.messageId === model.latest.id ? model.latest : undefined;
+  const view = useMemo(() => (latest ? messageView(latest) : null), [latest]);
+  // Images only (§4.4): no words of the sender — only attachment lines and the "N images." line (whose
+  // own words plan.words counts) — so "N images · Original" instead of Read.
+  const imagesOnly = model.images > 0 && (planBlocks ? planBlocks.every((b) => b.kind === 'attachment') : model.wordCount === 0);
   // What the intro reads verbatim (paragraphText): paragraphs, headings and list items, in order — their
   // sentences are numbered b.0, b.1 … for the tint; other blocks (tables, images, notes) are shown, not lit.
   const SPOKEN_BY_INTRO = new Set(['paragraph', 'heading', 'list_item']);
@@ -280,13 +348,24 @@ export const EmailCardContent = memo(function EmailCardContent({ model, card, dr
       >
         {planBlocks && planBlocks.length ? (
           <div className="fm-reader">
-            <ReaderBlocks
-              blocks={planBlocks}
-              attr="data-para"
-              blockKey={(bi) => String(bi)}
-              sentenceKey={(bi, si) => (flatIndex?.has(`${bi}.${si}`) ? `b.${flatIndex.get(`${bi}.${si}`)}` : `x.${bi}.${si}`)}
-              sentenceClass={s.s}
-            />
+            {imagesOnly && view?.preheader && (
+              <p className={s.preheader} data-testid="vf-preheader">
+                {view.preheader}
+              </p>
+            )}
+            <MailErrorBoundary resetKey={`${model.threadId}:${model.latest?.id ?? ''}`} fallbackText={() => model.latest?.body || model.paragraphs.join('\n\n')}>
+              <ReaderBlocks
+                blocks={planBlocks}
+                attr="data-para"
+                blockKey={(bi) => String(bi)}
+                sentenceKey={(bi, si) => (flatIndex?.has(`${bi}.${si}`) ? `b.${flatIndex.get(`${bi}.${si}`)}` : `x.${bi}.${si}`)}
+                sentenceClass={s.s}
+                message={latest}
+                pictures={view?.pictures}
+                compact
+              />
+            </MailErrorBoundary>
+            {latest && <SkippedChips skipped={view?.skipped} onOpen={() => setOriginalOpen(true)} />}
           </div>
         ) : (
           model.paragraphs.map((p, i) => (
@@ -298,9 +377,7 @@ export const EmailCardContent = memo(function EmailCardContent({ model, card, dr
       </div>
       <div className={s.readrow}>
         {imagesOnly ? (
-          <button className={[s.tbtn, s.tbtnMuted].join(' ')} style={{ marginLeft: -10 }} onClick={() => setOriginalOpen(true)} disabled={!model.latest} data-testid="vf-original">
-            {model.images} images · Original
-          </button>
+          <OriginalButton label={`${model.images} ${model.images === 1 ? 'image' : 'images'} · Original`} onClick={() => setOriginalOpen(true)} disabled={!model.latest} />
         ) : (
           <button className={s.tbtn} onClick={onRead} data-testid="vf-read">
             <Icon name="play" small />
@@ -312,25 +389,9 @@ export const EmailCardContent = memo(function EmailCardContent({ model, card, dr
             Earlier ({model.earlier.length})
           </button>
         )}
-        {!imagesOnly && model.latest && (
-          <button className={[s.tbtn, s.tbtnMuted].join(' ')} onClick={() => setOriginalOpen(true)} data-testid="vf-original">
-            Original
-          </button>
-        )}
+        {!imagesOnly && model.latest && <OriginalButton onClick={() => setOriginalOpen(true)} />}
       </div>
-      {originalOpen && model.latest && (
-        <div role="dialog" aria-label="Original email" data-testid="vf-original-sheet" style={{ position: 'fixed', inset: 0, zIndex: 60, background: 'var(--bg-base, #0d0d0d)', display: 'flex', flexDirection: 'column' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 12px', borderBottom: '1px solid var(--border, #242424)' }}>
-            <button className={s.tbtn} onClick={() => setOriginalOpen(false)} aria-label="Close the original" data-testid="vf-original-close">
-              <Icon name="x" small />
-            </button>
-            <div style={{ minWidth: 0, flex: 1, fontSize: 14, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{model.subject}</div>
-          </div>
-          <div style={{ flex: 1, overflowY: 'auto', padding: 12 }}>
-            <EmailBody message={model.latest} />
-          </div>
-        </div>
-      )}
+      {originalOpen && model.latest && <OriginalSheet message={model.latest} subject={model.subject} onClose={() => setOriginalOpen(false)} />}
       {earlierOpen && <Earlier messages={model.earlier} onClose={() => setEarlierOpen(false)} />}
       {card && <Notes card={card} reveals={reveals} />}
       {draft && <DraftBlock draft={draft} sending={sending} speaking={false} nameFor={nameFor} />}

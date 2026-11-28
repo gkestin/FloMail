@@ -3,13 +3,25 @@
 /**
  * The reader rendering of a read plan's blocks (docs/RENDERING.md §7.7) — what the voice card's body
  * and the reading view show: exactly the sentences that are heard, each a span the audio clock can
- * light, laid out by kind: headings, list items (• or 1.), tables (the spoken summary + the table),
- * images (the picture, capped, + its alt line), notes (forward / invitation / button lines, muted),
+ * light, laid out by kind: headings, list items (• or 1.), tables (the spoken summary line, then the
+ * table with one highlight target per spoken row), images (the picture, capped, + its alt line), the
+ * pictures an "N images." line counts (thumbnails), notes (forward / invitation / button lines, muted),
  * attachments. Text blocks are <p data-block data-kind> so the reading view's highlight CSS applies.
+ * URLs inside sentences show as a host chip ("conf.example ↗") — display only: the sentence in the plan,
+ * and its span, are unchanged.
  */
-import { Fragment, type ReactNode } from 'react';
-import type { ReadBlock } from '@/lib/agent/read-plan';
+import { Fragment, useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import type { EmailMessage } from '@/types';
+import { useAuth } from '@/contexts/AuthContext';
+import { getAttachment } from '@/lib/gmail';
+import { isImagesLine, type ReadBlock } from '@/lib/agent/read-plan';
+import { registrableDomain, unwrapRedirect } from '@/lib/mail/links';
+import { openExternal } from '@/lib/native';
 import { imageProxyUrl, labDirectImages, labImageUrl, useImageTicket } from './image-ticket';
+
+export type LoadAttachment = (messageId: string, attachmentId: string) => Promise<string | null>;
+/** What cid: images and image attachments load from. */
+export type PictureMessage = Pick<EmailMessage, 'id' | 'inlineImages' | 'attachments'>;
 
 export interface ReaderBlocksProps {
   blocks: ReadBlock[];
@@ -26,63 +38,304 @@ export interface ReaderBlocksProps {
   directImages?: boolean;
   /** After each block (asides in the reading view). */
   after?: (bi: number) => ReactNode;
+  /** The message these blocks are of: its cid: images and image attachments load with the user's Gmail token. */
+  message?: PictureMessage;
+  /** The pictures the "N images." line counts (messageView().pictures), shown under that line. */
+  pictures?: string[];
+  /** The card: pictures as ≈120 px thumbnails (the reading view caps them at 40% of the viewport height). */
+  compact?: boolean;
 }
 
-function Sentences({ b, bi, sentenceKey, sentenceClass }: { b: ReadBlock; bi: number; sentenceKey: ReaderBlocksProps['sentenceKey']; sentenceClass?: string }) {
+/** Pictures shown under an "N images." line (the line says how many there are). */
+const MAX_PICTURES = 8;
+const SAFE_IMAGE_TYPE = /^image\/[a-z0-9.+-]{1,60}$/i;
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
+/** cid: / attachment pictures above this size are left to the original. */
+const MAX_PICTURE_BYTES = 15 * 1024 * 1024;
+
+/** Loads an attachment's bytes (base64) with the signed-in user's Gmail token; null when signed out. */
+export function useAttachmentLoader(): LoadAttachment {
+  const { getAccessToken } = useAuth();
+  return useCallback(
+    async (messageId: string, attachmentId: string): Promise<string | null> => {
+      const token = await getAccessToken();
+      return token ? getAttachment(token, messageId, attachmentId) : null;
+    },
+    [getAccessToken],
+  );
+}
+
+interface PicturePart {
+  attachmentId?: string;
+  data?: string;
+  mime: string;
+  size: number;
+}
+
+/** The message part behind `cid:<id>` / `att:<attachmentId>` (only image parts). */
+function partOf(message: PictureMessage | undefined, ref: string): PicturePart | null {
+  if (!message) return null;
+  let part: PicturePart | null = null;
+  if (/^cid:/i.test(ref)) {
+    const cid = ref.slice(4).toLowerCase();
+    const inline = (message.inlineImages || []).find((i) => i.contentId.toLowerCase() === cid);
+    const att = inline ? null : (message.attachments || []).find((a) => (a.contentId || '').toLowerCase() === cid);
+    if (inline) part = { attachmentId: inline.attachmentId, data: inline.data, mime: inline.mimeType, size: inline.size };
+    else if (att) part = { attachmentId: att.id, mime: att.mimeType, size: att.size };
+  } else if (/^att:/.test(ref)) {
+    const att = (message.attachments || []).find((a) => a.id === ref.slice(4));
+    if (att) part = { attachmentId: att.id, mime: att.mimeType, size: att.size };
+  }
+  return part && SAFE_IMAGE_TYPE.test(part.mime) && (part.size || 0) <= MAX_PICTURE_BYTES ? part : null;
+}
+
+/** A part Gmail returned with its bytes, as a data: URL — only a plain image type and clean base64. */
+function inlineDataUrl(part: PicturePart | null): string | null {
+  return part?.data && BASE64.test(part.data) ? `data:${part.mime};base64,${part.data}` : null;
+}
+
+/**
+ * URLs for picture refs (https: · cid: · att:): remote ones through the image proxy (or straight, in the
+ * lab), cid: parts Gmail inlined as data: URLs, the rest fetched once as attachments into blob: URLs that
+ * are revoked on unmount (as EmailFrame does). Null until a picture can be shown.
+ */
+function usePictureUrls(refs: string[], message: PictureMessage | undefined, directImages: boolean): (ref: string) => string | null {
+  const ticket = useImageTicket(!directImages && refs.some((r) => /^https?:/i.test(r)));
+  const load = useAttachmentLoader();
+  const [blobs, setBlobs] = useState<Record<string, string>>({});
+  const cache = useRef(new Map<string, Promise<string | null>>());
+  const made = useRef<string[]>([]);
+  const fetchKey = (message && refs.filter((r) => { const p = partOf(message, r); return !!p?.attachmentId && !inlineDataUrl(p); }).join('\n')) || '';
+  useEffect(() => {
+    if (!message || !fetchKey) return;
+    let alive = true;
+    for (const ref of fetchKey.split('\n')) {
+      const part = partOf(message, ref);
+      if (!part?.attachmentId) continue;
+      const key = `${message.id}\u0000${part.attachmentId}`;
+      let pending = cache.current.get(key);
+      if (!pending) {
+        const mime = part.mime;
+        pending = load(message.id, part.attachmentId)
+          .then((b64) => {
+            if (!b64) throw new Error('no data');
+            const bin = atob(b64);
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
+            made.current.push(url);
+            return url;
+          })
+          .catch(() => {
+            cache.current.delete(key); // a later render may try again
+            return null;
+          });
+        cache.current.set(key, pending);
+      }
+      void pending.then((url) => {
+        if (alive && url) setBlobs((b) => (b[key] === url ? b : { ...b, [key]: url }));
+      });
+    }
+    return () => {
+      alive = false;
+    };
+  }, [message, fetchKey, load]);
+  useEffect(() => {
+    const cached = cache.current;
+    const urls = made.current;
+    return () => {
+      for (const url of urls) URL.revokeObjectURL(url);
+      urls.length = 0;
+      cached.clear();
+    };
+  }, []);
+  return (ref: string): string | null => {
+    if (/^https?:/i.test(ref)) return directImages ? labImageUrl(ref) : ticket ? imageProxyUrl(ref, ticket) : null;
+    const part = partOf(message, ref);
+    if (!part || !message) return null;
+    return inlineDataUrl(part) ?? (part.attachmentId ? blobs[`${message.id}\u0000${part.attachmentId}`] ?? null : null);
+  };
+}
+
+// ── URLs inside sentences: a host chip ─────────────────────────────────────────
+
+/** The URLs the voice says as "a link to …" (src/lib/voice/text.ts URL_IN_TEXT). */
+const URL_IN_TEXT = /<?(?:https?:\/\/|www\.)[^\s<>()]*[^\s<>().,!?;:'"]>?/gi;
+
+function linkChip(raw: string): { href: string; host: string; title: string } | null {
+  const bare = raw.replace(/^<|>$/g, '');
+  const href = /^www\./i.test(bare) ? `https://${bare}` : bare;
+  try {
+    const u = new URL(href);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
+    const real = unwrapRedirect(href);
+    const host = new URL(real).hostname.toLowerCase();
+    return { href, host: registrableDomain(host) || host, title: real };
+  } catch {
+    return null;
+  }
+}
+
+const openLink = (e: MouseEvent<HTMLAnchorElement>): void => {
+  e.preventDefault();
+  e.stopPropagation(); // the card's body tap opens the reading view
+  const href = e.currentTarget.getAttribute('href');
+  if (href) void openExternal(href);
+};
+
+/** A sentence for the eye: URLs become "host ↗" chips (the voice says "a link to host"). */
+export function SentenceText({ text }: { text: string }): ReactNode {
+  if (!/https?:\/\/|www\./i.test(text)) return text;
+  const out: ReactNode[] = [];
+  let at = 0;
+  for (const m of text.matchAll(URL_IN_TEXT)) {
+    const chip = linkChip(m[0]);
+    if (!chip || m.index === undefined) continue;
+    if (m.index > at) out.push(text.slice(at, m.index));
+    out.push(
+      <a key={m.index} className="fm-rlink" href={chip.href} target="_blank" rel="noopener noreferrer" title={chip.title} onClick={openLink}>
+        {chip.host}
+        <span aria-hidden="true"> ↗</span>
+      </a>,
+    );
+    at = m.index + m[0].length;
+  }
+  if (at < text.length) out.push(text.slice(at));
+  return <>{out}</>;
+}
+
+function Sentences({ b, bi, only, sentenceKey, sentenceClass }: { b: ReadBlock; bi: number; only?: number[]; sentenceKey: ReaderBlocksProps['sentenceKey']; sentenceClass?: string }) {
+  const shown = only ?? b.sentences.map((_, si) => si);
   return (
     <>
-      {b.sentences.map((sentence, si) => (
+      {shown.map((si, i) => (
         <span key={si}>
           <span className={sentenceClass} data-s={sentenceKey(bi, si)}>
-            {sentence}
+            <SentenceText text={b.sentences[si]} />
           </span>
-          {si < b.sentences.length - 1 ? ' ' : ''}
+          {i < shown.length - 1 ? ' ' : ''}
         </span>
       ))}
     </>
   );
 }
 
-export function ReaderBlocks({ blocks, blockKey, sentenceKey, sentenceClass, progressClass, attr = 'data-block', directImages: direct, after }: ReaderBlocksProps) {
+// ── tables ─────────────────────────────────────────────────────────────────────
+
+const alnum = (s: string): string => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+
+/**
+ * Which sentences of a table block are spoken from which row (speak.ts reads small tables row by row:
+ * "Label: value." or "a, b, c."). Matched by their letters and digits only, in order, so the format of
+ * a row line may change without breaking this. `summary` = the sentences before the first row ("A table,
+ * 5 rows by 3 columns: …"), shown as text; `rowOf[r]` = the sentence row r carries. Null when the
+ * sentences do not map onto rows one to one (the block is then shown as text + the table).
+ */
+export function tableSentenceRows(sentences: string[], rows: string[][], header?: boolean): { summary: number[]; rowOf: (number | null)[] } | null {
+  const keys = rows.map((r) => alnum(r.join(' ')));
+  const rowOf: (number | null)[] = rows.map(() => null);
+  const summary: number[] = [];
+  let next = header ? 1 : 0;
+  let matched = false;
+  for (let si = 0; si < sentences.length; si++) {
+    const k = alnum(sentences[si]);
+    let found = -1;
+    if (k) for (let ri = next; ri < rows.length && found < 0; ri++) if (keys[ri] === k) found = ri;
+    if (found >= 0) {
+      rowOf[found] = si;
+      next = found + 1;
+      matched = true;
+    } else if (matched) return null;
+    else summary.push(si);
+  }
+  return matched ? { summary, rowOf } : null;
+}
+
+const NUMERIC = (c: string): boolean => /\d/.test(c) && !/\p{L}{2,}/u.test(c);
+
+function ReaderTable({ b, bi, rowOf, sentenceKey, sentenceClass }: { b: ReadBlock; bi: number; rowOf: (number | null)[] | null; sentenceKey: ReaderBlocksProps['sentenceKey']; sentenceClass?: string }) {
+  const rows = b.rows || [];
+  const width = Math.max(1, ...rows.map((r) => r.length));
+  // Amount columns are right-aligned; a short row (a "Subtotal" / "Total" line, whose label spanned
+  // columns in the email) lines its last cells up under the last columns: the label spans the rest.
+  const body = rows.filter((r, ri) => !(ri === 0 && b.header) && r.length === width);
+  const numericCol = Array.from({ length: width }, (_, ci) => {
+    const cells = body.map((r) => r[ci]).filter((c) => c && c.trim());
+    return cells.length > 0 && cells.every(NUMERIC);
+  });
+  return (
+    // When its rows carry the spoken row sentences the table is the text (screen readers read it); else
+    // the sentences are all in the line above and the table only repeats them.
+    <div className="fm-rtable" aria-hidden={rowOf ? undefined : 'true'}>
+      <div className="fm-rtable-x">
+        <table>
+          <tbody>
+            {rows.map((r, ri) => {
+              const si = rowOf?.[ri] ?? null;
+              const exact = b.spans?.[ri];
+              const span = width - r.length + 1;
+              let at = 0;
+              return (
+                <tr key={ri} className={[ri === 0 && b.header ? 'fm-rth' : '', si !== null && sentenceClass ? sentenceClass : ''].filter(Boolean).join(' ') || undefined} data-s={si !== null ? sentenceKey(bi, si) : undefined}>
+                  {r.map((c, ci) => {
+                    // the email's own colspans when we have them; else the label spans the leading columns
+                    const cs = exact ? (exact[ci] ?? 1) : ci === 0 ? span : 1;
+                    const col = exact ? at + cs - 1 : ci === 0 ? 0 : ci + span - 1;
+                    at += cs;
+                    return (
+                      <td key={ci} colSpan={cs > 1 ? cs : undefined} className={numericCol[col] && ci > 0 ? 'fm-rnum' : undefined}>
+                        <SentenceText text={c} />
+                      </td>
+                    );
+                  })}
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+export function ReaderBlocks({ blocks, blockKey, sentenceKey, sentenceClass, progressClass, attr = 'data-block', directImages: direct, after, message, pictures, compact }: ReaderBlocksProps) {
   const directImages = direct ?? labDirectImages();
-  const ticket = useImageTicket(!directImages && blocks.some((b) => b.kind === 'image' && b.src));
+  let imagesAt = -1;
+  for (let bi = 0; pictures?.length && bi < blocks.length; bi++) if (blocks[bi].kind === 'attachment' && isImagesLine(blocks[bi].sentences[0])) imagesAt = bi;
+  const shownPictures = imagesAt >= 0 ? (pictures || []).slice(0, MAX_PICTURES) : [];
+  const refs = [...blocks.filter((b) => b.kind === 'image' && b.src).map((b) => b.src as string), ...shownPictures];
+  const urlOf = usePictureUrls(refs, message, directImages);
   return (
     <>
       {blocks.map((b, bi) => {
         const props = { [attr]: blockKey(bi), 'data-kind': b.kind, dir: b.rtl ? 'rtl' : undefined } as Record<string, string | undefined>;
         const prog = progressClass ? <i className={progressClass} data-prog="1" aria-hidden="true" /> : null;
-        let extra: ReactNode = null;
-        if (b.kind === 'table' && b.rows?.length) {
-          extra = (
-            <div className="fm-rtable" aria-hidden="true">
-              <table>
-                <tbody>
-                  {b.rows.map((r, ri) => (
-                    <tr key={ri} className={ri === 0 && b.header ? 'fm-rth' : undefined}>
-                      {r.map((c, ci) => (
-                        <td key={ci}>{c}</td>
-                      ))}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          );
-        }
-        if (b.kind === 'image' && b.src && (directImages || ticket)) {
-          // eslint-disable-next-line @next/next/no-img-element
-          extra = <img className="fm-rimg" src={directImages ? labImageUrl(b.src) : imageProxyUrl(b.src, ticket as string)} alt="" referrerPolicy="no-referrer" loading="lazy" />;
-        }
         const marker = b.kind === 'list_item' ? <span className="fm-rmark" aria-hidden="true">{b.ordered ? `${b.index ?? ''}.` : '•'}</span> : null;
+        // Tables (§7.7): the summary line as text, then the table — each spoken row is its own highlight target.
+        const layout = b.kind === 'table' && b.rows?.length ? tableSentenceRows(b.sentences, b.rows, b.header) : null;
+        const table = b.kind === 'table' && b.rows?.length ? <ReaderTable b={b} bi={bi} rowOf={layout?.rowOf ?? null} sentenceKey={sentenceKey} sentenceClass={sentenceClass} /> : null;
+        const imgUrl = b.kind === 'image' && b.src ? urlOf(b.src) : null;
+        const shown = imagesAt === bi ? shownPictures.map((ref) => urlOf(ref)).filter((u): u is string => !!u) : [];
         return (
           <Fragment key={bi}>
-            {b.kind === 'image' && extra}
-            <p {...props} style={b.kind === 'list_item' && (b.level ?? 1) > 1 ? { marginLeft: ((b.level ?? 1) - 1) * 16 } : undefined}>
+            {imgUrl && (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img className={compact ? 'fm-rimg fm-rimg-sm' : 'fm-rimg'} src={imgUrl} alt="" referrerPolicy="no-referrer" loading="lazy" />
+            )}
+            <p {...props} data-bare={layout && !layout.summary.length ? '1' : undefined} style={b.kind === 'list_item' && (b.level ?? 1) > 1 ? { marginLeft: ((b.level ?? 1) - 1) * 16 } : undefined}>
               {prog}
               {marker}
-              <Sentences b={b} bi={bi} sentenceKey={sentenceKey} sentenceClass={sentenceClass} />
+              <Sentences b={b} bi={bi} only={layout?.summary} sentenceKey={sentenceKey} sentenceClass={sentenceClass} />
             </p>
-            {b.kind === 'table' && extra}
+            {table}
+            {shown.length > 0 && (
+              <div className={compact ? 'fm-rpics fm-rpics-sm' : 'fm-rpics'} aria-hidden="true">
+                {shown.map((url, i) => (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img key={i} className="fm-rpic" src={url} alt="" referrerPolicy="no-referrer" loading="lazy" />
+                ))}
+              </div>
+            )}
             {after?.(bi)}
           </Fragment>
         );

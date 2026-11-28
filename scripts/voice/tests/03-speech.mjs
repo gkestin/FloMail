@@ -97,7 +97,7 @@ export async function run({ test, load, assert }) {
     queue.pushFinal('a1', "I didn't catch that — say it again?");
     queue.pushSpeak('a2', '**Klarna**: see https://klarna.example/offer for details.');
     queue.endTurn();
-    assert.deepEqual(tts.spoken(), ["I didn't catch that — say it again?", "Klarna: see there's a link for details."]);
+    assert.deepEqual(tts.spoken(), ["I didn't catch that — say it again?", "Klarna: see a link to klarna.example for details."]);
   });
 
   await test('queue: a model step with no final:true is finished by a tool start or by the next caption', () => {

@@ -40,7 +40,15 @@ export function ProfessionalEmailRenderer({ message, isReply = false, depth = 0,
   const isMetadataOnly = !!message._metadataOnly;
 
   // What Copy and Listen use: the sender's own text (no quoted history, no footers).
-  const ttsContent = useMemo(() => (isMetadataOnly ? message.body || message.snippet : readerText(message)), [message, isMetadataOnly]);
+  // A message the pipeline cannot handle falls back to its plain text here too (the body shows a notice).
+  const ttsContent = useMemo(() => {
+    if (isMetadataOnly) return message.body || message.snippet;
+    try {
+      return readerText(message);
+    } catch {
+      return message.body || message.snippet;
+    }
+  }, [message, isMetadataOnly]);
 
   const loadAttachment = useCallback(
     async (messageId: string, attachmentId: string): Promise<string | null> => {

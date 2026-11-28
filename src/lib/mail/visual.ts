@@ -32,6 +32,21 @@ export interface VisualOptions {
   directImages?: boolean;
   lang?: string;
   rtl?: boolean;
+  /**
+   * The app's origin for the CSP's img-src (proxied images). `'self'` inside an about:srcdoc frame is
+   * not resolved the same way by every engine (WebKit in the iOS shell); an explicit origin is.
+   */
+  imageOrigin?: string;
+}
+
+/** The only data-fm-* attributes that may enter the frame: the analyzer's (senders' are stripped in clean()). */
+const ANALYZER_ATTRS = new Set(['data-fm-zone', 'data-fm-body', 'data-fm-mixed']);
+/** Set by the hooks below, never taken from the input. */
+const HOOK_ATTRS = ['data-fm-suspicious', 'data-fm-blocked', 'data-fm-cid'];
+
+/** A URL placed inside url("…"): no quote, backslash or newline can end the string. */
+function cssString(u: string): string {
+  return u.replace(/["\\\n\r]/g, (c) => encodeURIComponent(c));
 }
 
 export interface VisualResult {
@@ -48,7 +63,7 @@ const FONT = `-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica 
 
 export function baseCss(theme: FrameTheme): string {
   const common = `
-html,body{margin:0;padding:0}
+html,body{margin:0;padding:0;height:auto!important;min-height:0!important}
 body{-webkit-text-size-adjust:100%;text-size-adjust:100%;overflow-wrap:break-word;word-wrap:break-word}
 img{max-width:100%;height:auto}
 img[data-fm-blocked],img[data-fm-cid]{background:rgba(127,127,127,.12);min-width:24px;min-height:24px}
@@ -69,6 +84,7 @@ table{border-collapse:collapse;max-width:100%}
 td,th{border-color:rgba(255,255,255,.14)}
 [data-fm-zone=signature],[data-fm-zone=mua]{opacity:.62;font-size:.92em}
 [data-fm-zone=quote]{opacity:.9}
+[data-fm-zone=forward] blockquote,blockquote[data-fm-zone=forward]{color:inherit;opacity:1;border-left-color:rgba(124,180,255,.45)}
 .fm-chip{background:rgba(255,255,255,.1);color:rgba(255,255,255,.75)}
 p.MsoNormal,li.MsoNormal,div.MsoNormal{margin:0}
 `;
@@ -79,11 +95,12 @@ p.MsoNormal,li.MsoNormal,div.MsoNormal{margin:0}
 .fm-chip{background:rgba(127,127,127,.25);color:inherit}
 `;
   }
-  // paper / recolor: the email as designed (recolor adapts its colours in the hooks)
+  // paper / recolor: the email as designed (recolor adapts its colours in the hooks); a small inset so
+  // text never touches the card's rounded edge — the page behind it takes the email's own background
   return `${common}
 :root{color-scheme:${theme === 'recolor' ? 'dark' : 'light'}}
 html{background:${theme === 'recolor' ? '#131316' : '#ffffff'}}
-body{font-family:${FONT}${theme === 'recolor' ? ';color:#e6e6e8' : ''}}
+body{font-family:${FONT};padding:8px 10px!important${theme === 'recolor' ? ';color:#e6e6e8' : ''}}
 .fm-chip{background:rgba(0,0,0,.08);color:#444}
 `;
 }
@@ -92,16 +109,16 @@ function cssUrl(value: string, opts: VisualOptions, counter: { blocked: number }
   return value.replace(/url\(\s*(['"]?)(.*?)\1\s*\)/gi, (_m, _q: string, u: string) => {
     if (/^cid:/i.test(u)) {
       const r = opts.cid(u.slice(4));
-      return r ? `url("${r}")` : 'none';
+      return r ? `url("${cssString(r)}")` : 'none';
     }
     if (/^https?:/i.test(u)) {
       if (opts.images === 'block') {
         counter.blocked++;
         return 'none';
       }
-      return `url("${opts.imageUrl(u).replace(/"/g, '%22')}")`;
+      return `url("${cssString(opts.imageUrl(u))}")`;
     }
-    if (/^data:image\/(png|jpe?g|gif|webp)/i.test(u)) return `url("${u}")`;
+    if (/^data:image\/(png|jpe?g|gif|webp)/i.test(u)) return `url("${cssString(u)}")`;
     return 'none';
   });
 }
@@ -132,22 +149,45 @@ function makeTransform(opts: VisualOptions, counter: { blocked: number }): DeclT
   };
 }
 
+/** A colour safe to put in CSS (parsed and re-serialized). */
+function pageColor(c: string): string {
+  const p = parseColor(c);
+  return p ? `rgb(${p.r},${p.g},${p.b})` : '#ffffff';
+}
+
 /** The srcdoc for one email. */
 export function buildSrcdoc(annotatedHtml: string, emailCss: string[], opts: VisualOptions): VisualResult {
   const purify = DOMPurify(window);
   const counter = { blocked: 0 };
   let suspicious = 0;
+  /** The email's own page colour (body bgcolor moved onto data-fm-body), painted behind the inset. */
+  let pageBg: string | null = null;
+  let pageBgDone = false;
   const pendingCids: string[] = [];
   const transform = makeTransform(opts, counter);
   const adapt = opts.theme === 'native' || opts.theme === 'recolor';
 
   purify.addHook('uponSanitizeAttribute', (_node, data) => {
-    if (data.attrName.startsWith('data-fm-')) data.forceKeepAttr = true;
+    if (ANALYZER_ATTRS.has(data.attrName)) data.forceKeepAttr = true;
   });
   purify.addHook('afterSanitizeAttributes', (node) => {
     const el = node as Element;
     if (!el.getAttribute) return;
+    for (const a of HOOK_ATTRS) el.removeAttribute(a);
     const tag = el.tagName.toLowerCase();
+    // the page colour: the body's (moved onto data-fm-body), else the first full-width wrapper's
+    // (newsletters paint the page with an outer <table width="100%" bgcolor>)
+    if (pageBg === null || (pageBg === '' && !pageBgDone && /^(table|td|div|center)$/.test(tag))) {
+      const st = el.getAttribute('style') || '';
+      const full = el.hasAttribute('data-fm-body') || el.getAttribute('width') === '100%' || /(?:^|;)\s*width\s*:\s*100%/i.test(st);
+      if (full) {
+        const bg = el.getAttribute('bgcolor') || /(?:^|;)\s*background(?:-color)?\s*:\s*(#[0-9a-f]{3,8}|rgba?\([^)]*\)|[a-z]+)\s*(?:;|$|!)/i.exec(st)?.[1] || '';
+        if (parseColor(bg)) {
+          pageBg = bg;
+          pageBgDone = true;
+        } else if (pageBg === null) pageBg = '';
+      } else if (pageBg === '' && (tag === 'table' || tag === 'div')) pageBgDone = true; // a narrower box first: no page colour
+    }
     // inline style: safe + rewritten
     const style = el.getAttribute('style');
     if (style !== null) {
@@ -184,7 +224,12 @@ export function buildSrcdoc(annotatedHtml: string, emailCss: string[], opts: Vis
       el.setAttribute('decoding', 'async');
       const src = el.getAttribute('src') || '';
       if (/^cid:/i.test(src)) {
-        const id = decodeURIComponent(src.slice(4));
+        let id = src.slice(4);
+        try {
+          id = decodeURIComponent(id);
+        } catch {
+          /* keep the raw id */
+        }
         const resolved = opts.cid(id);
         if (resolved) el.setAttribute('src', resolved);
         else {
@@ -201,7 +246,7 @@ export function buildSrcdoc(annotatedHtml: string, emailCss: string[], opts: Vis
         }
       } else if (!/^(data:image\/|blob:)/i.test(src)) el.removeAttribute('src');
     }
-    if (tag === 'a') {
+    if (tag === 'a' || tag === 'area') {
       const href = el.getAttribute('href');
       if (href) {
         el.setAttribute('target', '_blank');
@@ -227,10 +272,12 @@ export function buildSrcdoc(annotatedHtml: string, emailCss: string[], opts: Vis
   }) as string;
   purify.removeAllHooks();
 
-  const sheet = emailCss.map((c) => sanitizeStylesheet(c, transform)).join('\n');
   const theme = opts.theme;
-  const imgSrc = opts.directImages ? "'self' https: data: blob:" : "'self' data: blob:";
+  // the sender's dark styles apply only when we render the sender's dark design
+  const sheet = emailCss.map((c) => sanitizeStylesheet(c, transform, 0, theme === 'sender' ? 'dark' : 'light')).join('\n');
+  const self = opts.imageOrigin && /^https?:\/\/[\w.-]+(:\d+)?$/.test(opts.imageOrigin) ? `'self' ${opts.imageOrigin}` : "'self'";
+  const imgSrc = opts.directImages ? `${self} https: data: blob:` : `${self} data: blob:`;
   const csp = `default-src 'none'; img-src ${imgSrc}; style-src 'unsafe-inline'; font-src data:; media-src 'none'; base-uri 'none'; form-action 'none'`;
-  const srcdoc = `<!DOCTYPE html><html${opts.lang ? ` lang="${opts.lang.replace(/"/g, '')}"` : ''}${opts.rtl ? ' dir="rtl"' : ''}><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="no-referrer"><base target="_blank"><style>${baseCss(theme)}</style>${sheet ? `<style>${sheet.replace(/<\/style/gi, '<\\/style')}</style>` : ''}</head><body class="fm-${theme}">${body}</body></html>`;
+  const srcdoc = `<!DOCTYPE html><html${opts.lang ? ` lang="${opts.lang.replace(/"/g, '')}"` : ''}${opts.rtl ? ' dir="rtl"' : ''}><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="no-referrer"><base target="_blank"><style>${baseCss(theme)}${pageBg && (theme === 'paper' || theme === 'sender') ? `html{background:${pageColor(pageBg)}}` : ''}</style>${sheet ? `<style>${sheet.replace(/<\/style/gi, '<\\/style')}</style>` : ''}</head><body class="fm-${theme}">${body}</body></html>`;
   return { srcdoc, blockedImages: counter.blocked, pendingCids, suspicious };
 }

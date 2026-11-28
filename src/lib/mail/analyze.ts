@@ -4,14 +4,39 @@
  */
 import type { EmailMessage } from '@/types';
 import { analyzeHtml, parseHeaderLines, type HtmlAnalysis } from './html';
-import { isForwardLine, isHeaderCluster, isAttribution } from './lexicon';
+import { footerScore, isForwardLine, isHeaderCluster, isAttribution } from './lexicon';
 import { analyzePlain } from './plain';
 import type { MailBlock, MailDoc } from './types';
 
-export type AnalyzableMessage = Pick<EmailMessage, 'body' | 'bodyHtml'> & Partial<Pick<EmailMessage, 'id' | 'subject' | 'from' | 'listUnsubscribe'>>;
+export type AnalyzableMessage = Pick<EmailMessage, 'body' | 'bodyHtml'> & Partial<Pick<EmailMessage, 'id' | 'subject' | 'from' | 'listUnsubscribe' | 'reaction'>>;
 
-const CACHE = new Map<string, MailDoc & { html?: HtmlAnalysis }>();
+const CACHE = new Map<string, { doc: MailDoc & { html?: HtmlAnalysis }; bytes: number }>();
 const CACHE_MAX = 64;
+/** The memo is bounded by size too: a few multi-megabyte newsletters must not fill a 512 MiB instance. */
+const CACHE_MAX_BYTES = 12_000_000;
+const CACHE_SKIP_BYTES = 600_000;
+let cacheBytes = 0;
+/**
+ * HTML beyond this is not analyzed (Gmail clips messages over 102 KB; real mail rarely passes 300 KB).
+ * parse5 closes whatever the cut leaves open.
+ */
+export const MAX_HTML_CHARS = 1_500_000;
+const MAX_TEXT_CHARS = 500_000;
+const SERVER = typeof window === 'undefined';
+
+function remember(key: string, doc: MailDoc & { html?: HtmlAnalysis }, inputBytes: number): void {
+  // the server never renders: it keeps only what the read plan and the agent use
+  if (SERVER && doc.html) doc.html = { ...doc.html, annotatedHtml: '', css: [] };
+  const bytes = SERVER ? Math.round(inputBytes * 0.5) : inputBytes * 3;
+  if (inputBytes > CACHE_SKIP_BYTES) return;
+  while (CACHE.size && (CACHE.size >= CACHE_MAX || cacheBytes + bytes > CACHE_MAX_BYTES)) {
+    const oldest = CACHE.keys().next().value as string;
+    cacheBytes -= CACHE.get(oldest)?.bytes ?? 0;
+    CACHE.delete(oldest);
+  }
+  CACHE.set(key, { doc, bytes });
+  cacheBytes += bytes;
+}
 
 function djb2(s: string): string {
   let h = 5381;
@@ -105,12 +130,62 @@ function reflowPre(blocks: MailBlock[], fromName?: string): MailBlock[] {
   return out;
 }
 
+/**
+ * Delivery failures (Outlook NDRs, Gmail "Delivery Status Notification", mailer-daemon): the opening
+ * explanation is the message; the admin sections (error details, hops, original headers) are
+ * technical — shown, never spoken.
+ */
+const BOUNCE_SUBJECT = /^(undeliverable|undelivered|delivery (status notification|has failed|failure|incomplete)|mail delivery (failed|subsystem)|returned mail|failure notice|message not delivered)/i;
+const BOUNCE_SECTION = /^(more info for email admins|original message details|error details|notification details|message hops|original message headers|diagnostic information for administrators|technical details of (permanent|temporary) failure|the response (from the remote server )?was:|reporting-mta:|final-recipient:)/i;
+function technicalBounceSections(blocks: MailBlock[], subject?: string, fromEmail?: string): void {
+  if (!BOUNCE_SUBJECT.test((subject || '').trim()) && !/^(mailer-daemon|postmaster)@/i.test(fromEmail || '')) return;
+  let on = false;
+  for (const b of blocks) {
+    if (!on && (b.zone === 'body' || b.zone === 'forward') && BOUNCE_SECTION.test(b.text.trim())) on = true;
+    if (on && (b.zone === 'body' || b.zone === 'forward' || b.zone === 'footer')) b.zone = 'technical';
+  }
+}
+
 export function analyzeMessage(message: AnalyzableMessage): MailDoc & { html?: HtmlAnalysis } {
-  const html = message.bodyHtml && message.bodyHtml.trim() ? message.bodyHtml : '';
-  const text = message.body || '';
-  const key = `${message.id ?? ''}|${html.length}:${djb2(html)}|${text.length}:${djb2(text)}|${message.subject ?? ''}`;
+  const fullHtml = message.bodyHtml && message.bodyHtml.trim() ? message.bodyHtml : '';
+  const fullText = message.body || '';
+  const key = `${message.id ?? ''}|${fullHtml.length}:${djb2(fullHtml)}|${fullText.length}:${djb2(fullText)}|${message.subject ?? ''}|${message.reaction ?? ''}`;
   const hit = CACHE.get(key);
-  if (hit) return hit;
+  if (hit) {
+    // most recently used last
+    CACHE.delete(key);
+    CACHE.set(key, hit);
+    return hit.doc;
+  }
+  if (message.reaction) {
+    // Gmail shows a reaction as a chip under the message it reacts to; its HTML alternative ("X reacted
+    // via Gmail") is for other mail apps. The emoji is the content.
+    const doc: MailDoc = { style: 'plain', blocks: [{ kind: 'paragraph', zone: 'body', text: message.reaction }], darkReady: true, trackers: 0, remoteImages: 0, quoteMessages: 0, suspiciousLinks: 0, reaction: message.reaction };
+    remember(key, doc, 64);
+    return doc;
+  }
+  let doc: MailDoc & { html?: HtmlAnalysis };
+  try {
+    doc = analyze(message, fullHtml.slice(0, MAX_HTML_CHARS), fullText.slice(0, MAX_TEXT_CHARS));
+    if (fullHtml.length > MAX_HTML_CHARS || fullText.length > MAX_TEXT_CHARS) doc.clipped = true;
+  } catch (e) {
+    // Never let one hostile or broken email take the screen (or the server's read plan) down: read it
+    // as plain text. The visual falls back to the plain body too (no `html`).
+    console.warn('[mail] analysis failed; plain-text fallback', e instanceof Error ? e.message : e);
+    const plain = fullText || fullHtml.replace(/<style[\s\S]*?<\/style>|<script[\s\S]*?<\/script>/gi, ' ').replace(/<[^>]*>/g, ' ');
+    const blocks = plain
+      .slice(0, 50_000)
+      .split(/\n\s*\n/)
+      .map((t) => t.replace(/[ \t]+/g, ' ').trim())
+      .filter(Boolean)
+      .map((t): MailBlock => ({ kind: 'paragraph', zone: 'body', text: t }));
+    doc = { style: 'plain', blocks, darkReady: true, trackers: 0, remoteImages: 0, quoteMessages: 0, suspiciousLinks: 0, clipped: true };
+  }
+  remember(key, doc, fullHtml.length + fullText.length);
+  return doc;
+}
+
+function analyze(message: AnalyzableMessage, html: string, text: string): MailDoc & { html?: HtmlAnalysis } {
   const fromName = message.from?.name || message.from?.email?.split('@')[0];
   const ctx = { subject: message.subject, fromName, fromEmail: message.from?.email, hasUnsubscribe: !!message.listUnsubscribe };
   let doc: MailDoc & { html?: HtmlAnalysis };
@@ -121,8 +196,16 @@ export function analyzeMessage(message: AnalyzableMessage): MailDoc & { html?: H
     const junkText = /[{;]\s*\n?\s*[a-z-]+\s*:\s*[^;{}]+;|@media|@font-face/i.test(text);
     if (authorChars(blocks) < 20 && text.trim().length >= 50 && !/<[a-z][\s\S]*>/i.test(text) && !junkText) {
       const plainBlocks = structure(analyzePlain(text, ctx));
-      const images = blocks.filter((b) => b.kind === 'image' && (b.zone === 'body' || b.zone === 'forward'));
-      blocks = [...plainBlocks, ...images];
+      // ESPs generate a text part for image-only mail that is just its links: not worth reading.
+      const prose = plainBlocks
+        .filter((b) => (b.zone === 'body' || b.zone === 'forward') && footerScore(b.text) === 0)
+        .map((b) => b.text.replace(/\(https?:[^)\s]*\)|<https?:[^>\s]*>|\bhttps?:\/\/\S+/g, ''))
+        .join('')
+        .replace(/[^\p{L}]+/gu, '');
+      if (prose.length >= 30) {
+        const images = blocks.filter((b) => b.kind === 'image' && (b.zone === 'body' || b.zone === 'forward'));
+        blocks = [...plainBlocks, ...images];
+      }
     }
     doc = {
       style: a.style,
@@ -141,11 +224,11 @@ export function analyzeMessage(message: AnalyzableMessage): MailDoc & { html?: H
     const blocks = structure(analyzePlain(text, ctx));
     doc = { style: 'plain', blocks, darkReady: true, trackers: 0, remoteImages: 0, quoteMessages: blocks.some((b) => b.zone === 'quote') ? 1 : 0, suspiciousLinks: 0 };
   }
-  if (CACHE.size >= CACHE_MAX) CACHE.delete(CACHE.keys().next().value as string);
-  CACHE.set(key, doc);
+  technicalBounceSections(doc.blocks, message.subject, message.from?.email);
   return doc;
 }
 
 export function clearAnalysisCache(): void {
   CACHE.clear();
+  cacheBytes = 0;
 }

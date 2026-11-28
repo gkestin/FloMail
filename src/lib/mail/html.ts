@@ -67,7 +67,7 @@ export interface HtmlContext {
   fromEmail?: string;
 }
 
-const DROP_TAGS = new Set(['script', 'iframe', 'frame', 'frameset', 'object', 'embed', 'applet', 'svg', 'math', 'canvas', 'template', 'audio', 'video', 'source', 'track', 'input', 'select', 'textarea', 'option', 'optgroup', 'datalist', 'meter', 'progress', 'base', 'link', 'meta', 'title', 'portal', 'dialog', 'noembed', 'noframes', 'param', 'xml']);
+const DROP_TAGS = new Set(['script', 'iframe', 'frame', 'frameset', 'object', 'embed', 'applet', 'svg', 'math', 'canvas', 'template', 'audio', 'video', 'source', 'track', 'input', 'select', 'textarea', 'option', 'optgroup', 'datalist', 'meter', 'progress', 'base', 'link', 'meta', 'title', 'portal', 'dialog', 'noembed', 'noframes', 'noscript', 'param', 'xml']);
 const UNWRAP_TAGS = new Set(['form', 'button', 'label', 'fieldset', 'legend', 'output', 'font-face', 'blink', 'marquee', 'nobr']);
 const URL_ATTRS = new Set(['href', 'src', 'action', 'formaction', 'background', 'poster', 'cite', 'longdesc', 'lowsrc', 'dynsrc', 'xlink:href', 'srcset', 'data']);
 
@@ -156,6 +156,8 @@ function clean(doc: PDocument): { css: string[]; colorScheme?: string; trackers:
       node.attrs = node.attrs.filter((a) => {
         const n = a.name.toLowerCase();
         if (n.startsWith('on') || n === 'srcdoc' || n === 'formaction' || n === 'xmlns' || n.startsWith('xmlns:')) return false;
+        // our own marks (zones, link warnings, cid holders) are never taken from the sender
+        if (n.startsWith('data-fm-')) return false;
         if (URL_ATTRS.has(n) && badUrl(a.value)) return false;
         if (n === 'style' && /expression\s*\(|javascript:|behavior\s*:|-moz-binding/i.test(a.value)) return false;
         return true;
@@ -551,8 +553,9 @@ function isDataTableUncached(t: PElement): boolean {
   return score >= 2;
 }
 
-function tableRows(t: PElement): { rows: string[][]; header: boolean } {
+function tableRows(t: PElement): { rows: string[][]; header: boolean; spans?: number[][] } {
   const rows: string[][] = [];
+  const spans: number[][] = [];
   let header = false;
   for (const tr of findAll(t, (e) => e.tagName === 'tr')) {
     if (closest(tr.parentNode as PNode, (x) => x.tagName === 'table') !== t) continue;
@@ -563,8 +566,9 @@ function tableRows(t: PElement): { rows: string[][]; header: boolean } {
     if (!rows.length && (cells.every((c) => c.tagName === 'th') || closest(tr, (x) => x.tagName === 'thead'))) header = true;
     if (!rows.length && !header && cells.every((c) => c.tagName === 'th' || find(c, (x) => x.tagName === 'b' || x.tagName === 'strong') || /bold|[6-9]00/.test(styleOf(c).get('font-weight') || ''))) header = cells.length > 1 && texts.every((x) => x.length <= 30);
     rows.push(texts);
+    spans.push(cells.map((c) => Math.max(1, Math.min(20, parseInt(attr(c, 'colspan') || '1', 10) || 1))));
   }
-  return { rows, header };
+  return { rows, header, ...(spans.some((r) => r.some((n) => n > 1)) ? { spans } : {}) };
 }
 
 function imgAlts(el: PElement): string {
@@ -688,6 +692,9 @@ function walkBlocks(root: PElement, rules: DisplayRules): MailBlock[] {
     if (tag === 'head' || tag === 'style' || tag === 'script' || tag === 'title') return;
     const z = (attr(el, ZONE) as Zone | undefined) || zone;
     if (bb.hidden(el)) return;
+    // struck-through text is what no longer applies (the old price, the cancelled item): shown in the
+    // frame, not read or shown in the reader
+    if (tag === 's' || tag === 'strike' || tag === 'del' || /line-through/i.test(styleOf(el).get('text-decoration') || styleOf(el).get('text-decoration-line') || '')) return;
     const isStrong = strong || tag === 'b' || tag === 'strong' || /bold|[6-9]00/.test(styleOf(el).get('font-weight') || '');
     const rtl = isRtl(el);
 
@@ -762,9 +769,9 @@ function walkBlocks(root: PElement, rules: DisplayRules): MailBlock[] {
     }
     if (tag === 'table') {
       if (isDataTable(el)) {
-        const { rows, header } = tableRows(el);
+        const { rows, header, spans } = tableRows(el);
         if (rows.length) {
-          bb.push({ kind: 'table', zone: z, text: rows.map((r) => r.join(' · ')).join('\n'), rows, header });
+          bb.push({ kind: 'table', zone: z, text: rows.map((r) => r.join(' · ')).join('\n'), rows, header, ...(spans ? { spans } : {}) });
           return;
         }
       }
@@ -780,7 +787,14 @@ function walkBlocks(root: PElement, rules: DisplayRules): MailBlock[] {
       const filled = texts.filter((t) => t.length > 0);
       if (cells.length >= 2 && filled.length === 2 && filled.every((t) => t.length === 1) && !find(el, (e) => e.tagName === 'img' || e.tagName === 'table' || (e.tagName === 'a' && isButtonLink(e)))) {
         const [label, value] = filled.map((t) => t[0]);
-        if (label.length <= 32 && value.length <= 80 && !/[.!?]$/.test(label) && /\p{L}/u.test(label)) {
+        // two links side by side ("Your Orders | Your Account") are navigation, not a label and its value
+        const filledCells = cells.filter((_c, k) => texts[k].length > 0);
+        const linkOnly = (c: PElement): boolean => {
+          const a = find(c, (e) => e.tagName === 'a' && !!attr(e, 'href'));
+          return !!a && cleanText(textContent(a)).length >= cleanText(textContent(c)).length * 0.9;
+        };
+        const navPair = filledCells.every(linkOnly);
+        if (!navPair && label.length <= 32 && value.length <= 80 && !/[.!?]$/.test(label) && /\p{L}/u.test(label)) {
           bb.flush();
           bb.text(`${label.replace(/\s*:$/, '')}: ${value}`, z, false, rtl);
           bb.flush();

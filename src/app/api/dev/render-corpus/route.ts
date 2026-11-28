@@ -1,5 +1,6 @@
 /**
- * Render-lab corpus (docs/RENDERING.md §9). DEVELOPMENT ONLY: 404 in production builds.
+ * Render-lab corpus (docs/RENDERING.md §9). DEVELOPMENT ONLY: 404 whenever NODE_ENV is 'production' —
+ * no override (the corpus is real mail; next.config.ts also keeps it out of the build's file tracing).
  *
  *   GET                       list: synthetic fixtures + the local corpus (.render-corpus/, git-ignored)
  *   GET  ?id=fx:<name>        one fixture as Gmail-shaped messages (+ raw .eml)
@@ -33,7 +34,7 @@ function notFound(): Response {
 }
 
 function devOnly(): boolean {
-  return process.env.NODE_ENV !== 'production' || process.env.RENDER_LAB === '1';
+  return process.env.NODE_ENV !== 'production';
 }
 
 async function authorize(req: NextRequest): Promise<{ uid?: string } | null> {

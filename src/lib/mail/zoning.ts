@@ -122,13 +122,24 @@ export function zoneTextBlocks(input: MailBlock[], opts: ZoningOptions): MailBlo
       }
     }
     // social rows: icons linking to social networks, or a line of network names
-    for (const i of run) {
+    const socialOnly = (b: MailBlock | undefined): boolean => b?.kind === 'paragraph' && b.text.length < 30 && isSocialWord(b.text.trim());
+    for (const [k, i] of run.entries()) {
       const b = blocks[i];
-      if (b.kind === 'image' && (isSocialHost(hostOf(b.href)) || isSocialWord(b.alt || '')) && (b.width ?? 0) <= 64) setZone(i, 'nav');
+      const alt = (b.alt || '').trim();
+      const socialAlt = isSocialWord(alt) || (alt.length <= 48 && /^(visit|follow|find|join|like|connect with|watch)\b/i.test(alt) && alt.split(/\s+/).some((w) => isSocialWord(w)));
+      if (b.kind === 'image' && (isSocialHost(hostOf(b.href)) || socialAlt) && (b.width ?? 0) <= 120) setZone(i, 'nav');
       if (b.kind === 'paragraph' && b.text.length < 120) {
         const words = b.text.split(/\s*[|•·,/]\s*|\s+/).filter(Boolean);
         if (words.length >= 2 && words.every((w) => isSocialWord(w) || /^(follow|us|on|and|&)$/i.test(w))) setZone(i, 'nav');
+        // one network per cell ("Facebook" / "Twitter" / "YouTube" stacked): a run of two or more
+        else if (socialOnly(b) && (socialOnly(blocks[run[k - 1]]) || socialOnly(blocks[run[k + 1]]))) setZone(i, 'nav');
       }
+    }
+    // "Follow Acme" / "Connect with us" right above a social row is part of it
+    for (const [k, i] of run.entries()) {
+      const b = blocks[i];
+      const next = blocks[run[k + 1]];
+      if (b.kind === 'paragraph' && b.text.length <= 40 && /^(follow|connect with|stay connected|find us|join us)\b/i.test(b.text.trim()) && next?.zone === 'nav') setZone(i, 'nav');
     }
     // bounces' raw headers; meeting join / dial-in boilerplate; an invitation's guest list
     for (const [k, i] of run.entries()) {
@@ -143,13 +154,31 @@ export function zoneTextBlocks(input: MailBlock[], opts: ZoningOptions): MailBlo
     }
     if (opts.second) {
       // Navigation links of designed mail ("MY ACCOUNT", "Read online", "Support"): a paragraph that is one short link.
-      for (const i of run) {
+      // Between the first and last sentences of the message a lone link is content ("…the following
+      // shared folder:" / "Budget 2027") unless it reads like navigation.
+      const prose = run.filter((i) => blocks[i].kind === 'paragraph' && AUTHOR.has(blocks[i].zone) && blocks[i].text.length > 60 && /[a-z]{2,}[.!?]/i.test(blocks[i].text));
+      const firstProse = prose.length ? run.indexOf(prose[0]) : -1;
+      const lastProse = prose.length ? run.indexOf(prose[prose.length - 1]) : -1;
+      for (const [k, i] of run.entries()) {
         const b = blocks[i];
         if (b.kind !== 'paragraph' || !b.links?.length) continue;
         const linkChars = b.links.reduce((n, l) => n + l.text.replace(/\s+/g, '').length, 0);
         const chars = b.text.replace(/\s+/g, '').length;
+        const prev = blocks[run[k - 1]];
+        if (prev && /:\s*$/.test(prev.text)) continue; // the object of "…the following folder:"
         // one short link ("MY ACCOUNT"), or a row of links ("Release · Allow sender · Block sender")
-        if ((b.text.length <= 30 && b.links.length === 1 && linkChars >= chars * 0.95) || (b.links.length >= 2 && b.text.length <= 120 && linkChars >= chars * 0.85)) setZone(i, 'nav');
+        // A lone link is navigation only when it reads like a control (≤ 3 words or ALL CAPS), not like a
+        // headline in a digest ("Intergroup violence in bursts").
+        const control = b.text.trim().split(/\s+/).length <= 3 || (/[A-Z]/.test(b.text) && b.text === b.text.toUpperCase());
+        const outside = firstProse < 0 || k < firstProse || k > lastProse;
+        const lone = b.text.length <= 30 && control && b.links.length === 1 && linkChars >= chars * 0.95 && (outside || NAV_WORDS.test(b.text.trim()));
+        if (lone || (b.links.length >= 2 && b.text.length <= 120 && linkChars >= chars * 0.85)) setZone(i, 'nav');
+      }
+      // UI chrome and engagement counts: "Read more", "Download the app", "12 likes · 3 comments", "+5"
+      for (const i of run) {
+        const b = blocks[i];
+        if (b.kind !== 'paragraph' || !AUTHOR.has(b.zone) || b.text.length > 60) continue;
+        if (CHROME.test(b.text.trim()) || COUNTS.test(b.text.trim())) setZone(i, 'nav');
       }
       footer(blocks, run, true);
       continue;
@@ -193,9 +222,22 @@ export function zoneTextBlocks(input: MailBlock[], opts: ZoningOptions): MailBlo
 }
 
 /** The sign-off line of a run: the last "Thanks," / "Best," in its last blocks. */
+/** The tail of a run where a sign-off can sit: the last 16 blocks, at most ~1,200 characters of them. */
+function tail(blocks: MailBlock[], run: number[]): number[] {
+  let chars = 0;
+  let k = run.length;
+  while (k > 0 && run.length - k < 16) {
+    const n = blocks[run[k - 1]].text.length;
+    if (chars + n > 1200 && run.length - k >= 3) break;
+    chars += n;
+    k--;
+  }
+  return run.slice(k);
+}
+
 function findSignoff(blocks: MailBlock[], run: number[]): { at: number; line: number } | null {
   let hit: { at: number; line: number } | null = null;
-  for (const i of run.slice(-8)) {
+  for (const i of tail(blocks, run)) {
     const b = blocks[i];
     if (b.kind !== 'paragraph' || !AUTHOR.has(b.zone)) continue;
     b.text.split('\n').forEach((l, k) => {
@@ -239,33 +281,48 @@ function signoff(blocks: MailBlock[], run: number[], fromName?: string): void {
     const ls = blocks[hit.at].text.split('\n');
     const next = blocks[run[from]];
     if (hit.line === ls.length - 1 && next && next.kind === 'paragraph' && next.text.split('\n').length === 1 && looksLikeName(next.text, fromName) && signatureScore(next.text) === 0) from++;
-    // Blocks after the sign-off: contact-ish short blocks are the signature; a P.S. or real text stays.
+    // After "Warm regards, / Name": the signature runs to the end of the run — title, pronouns, office,
+    // phone, hours, a motto, one line per block in Outlook — unless a P.S. or a real paragraph of prose
+    // comes back (that stays the author's).
     for (const i of run.slice(from)) {
       const nb = blocks[i];
       if (!AUTHOR.has(nb.zone)) continue;
       if (nb.kind === 'paragraph' && /^p\.?\s?s\.?\b/i.test(nb.text)) break;
-      const ls2 = lines(nb);
-      const score = ls2.reduce((n, l) => n + signatureScore(l), 0);
-      const shortLines = ls2.every((l) => l.length <= 80);
-      if (nb.kind === 'image' && (nb.width ?? 999) <= 300) {
-        nb.zone = 'signature';
+      if (nb.kind === 'image') {
+        if ((nb.width ?? 999) <= 300) nb.zone = 'signature';
+        else break;
         continue;
       }
-      if ((nb.kind === 'paragraph' || nb.kind === 'table') && shortLines && (score >= 2 || looksLikeName(ls2[0] || '', fromName)) && nb.text.length < 400) nb.zone = 'signature';
-      else if (nb.kind === 'paragraph' && footerScore(nb.text) >= 1) continue;
+      if (nb.kind === 'paragraph' && footerScore(nb.text) >= 1 && signatureScore(nb.text) === 0) continue;
+      const ls2 = lines(nb);
+      const prose = nb.text.length > 220 || (ls2.length === 1 && nb.text.length > 120 && /[a-z]{3,}[.!?]\s+[A-Z][a-z]/.test(nb.text));
+      if ((nb.kind === 'paragraph' || nb.kind === 'table' || nb.kind === 'list_item') && !prose && ls2.every((l) => l.length <= 140)) nb.zone = 'signature';
       else break;
     }
     return;
   }
-  // No sign-off: a trailing block of contact lines (≥ 4 contact features over 2–8 short lines).
-  const last = run[run.length - 1];
-  const b = blocks[last];
-  if (b && b.kind === 'paragraph' && footerScore(b.text) === 0) {
+  // No sign-off: a trailing run of short contact lines — one block of 2–8 lines, or up to 15 one-line
+  // blocks (Outlook) — with enough contact features (phone, address, title, links).
+  let k = run.length;
+  let score = 0;
+  let count = 0;
+  while (k > 1 && run.length - k < 15) {
+    const b = blocks[run[k - 1]];
+    if (b.kind !== 'paragraph' || !AUTHOR.has(b.zone) || footerScore(b.text) > 0) break;
     const ls = lines(b);
-    const score = ls.reduce((n, l) => n + signatureScore(l), 0);
-    if (ls.length >= 2 && ls.length <= 8 && ls.every((l) => l.length <= 70) && score >= 4 && run.length > 1) b.zone = 'signature';
+    if (ls.length > 8 || !ls.every((l) => l.length <= 70)) break;
+    score += ls.reduce((n, l) => n + signatureScore(l), 0);
+    count += ls.length;
+    k--;
   }
+  if (k >= 1 && count >= 2 && score >= Math.max(4, Math.ceil(count / 3))) for (const i of run.slice(k)) blocks[i].zone = 'signature';
 }
+
+/** Lone links that are navigation wherever they sit. */
+const NAV_WORDS = /^(my |your )?(account|orders?|order status|help|help center|support|customer service|shop|shop now|menu|home|deals|sale|stores?|store locator|view (online|in browser|order|details|more|all)|preferences|settings|sign in|log ?in|log ?out|contact( us)?|faq|blog|careers|about( us)?|unsubscribe|privacy( policy)?|terms|get the app|download|gift cards?|rewards|wishlist|cart|my cart|returns?)\.?$/i;
+/** Interface words standing alone. */
+const CHROME = /^(read|see|learn|show|view|find out|discover) (more|all|less|details|now|the (full )?(story|article|post))[.!›»→>]*$|^(share( this)?( with a friend)?|forward to a friend|download (the|our) app|get the app|contact (us|support)|help center|switch( account)?|reply|like|comment|subscribe|follow|open in app|view in app|read in app|continue reading|keep reading|(watch|listen|shop|buy|order|donate|register|book|apply|join|play|stream|claim|redeem|explore|try it|start) now|sign up( now| today| free)?|get started|try (it )?(for )?free|start (your )?free trial|support provided by|sponsored by|presented by|advertisement|sponsored|paid post|promoted)[.!›»→>➜]*$/i;
+const COUNTS = /^(\+\d+|(\d[\d,.]*[km]?\s*(likes?|comments?|reactions?|reposts?|shares?|views?|replies|days? ago|hours? ago|minutes? ago)\s*[·•|,]?\s*)+(\s*[\p{L} .'-]{0,40})?)$/iu;
 
 /**
  * Trailing footer: from the end, blocks with footer evidence, and the short sentence-less bits between
@@ -275,6 +332,16 @@ function signoff(blocks: MailBlock[], run: number[], fromName?: string): void {
 function footer(blocks: MailBlock[], run: number[], designed: boolean): void {
   const live = run.filter((i) => AUTHOR.has(blocks[i].zone) || blocks[i].zone === 'signature' || blocks[i].zone === 'nav');
   if (!live.length) return;
+  // Small print is a footer signal only when it stands out: a digest set entirely in 11 px type is
+  // small throughout, and then size says nothing.
+  let smallChars = 0;
+  let allChars = 0;
+  for (const i of live) {
+    if (blocks[i].kind !== 'paragraph') continue;
+    allChars += blocks[i].text.length;
+    if (blocks[i].small) smallChars += blocks[i].text.length;
+  }
+  const smallIsSignal = designed && smallChars < allChars * 0.5;
   let evidence = 0;
   const marked: number[] = [];
   let pending: number[] = [];
@@ -286,7 +353,7 @@ function footer(blocks: MailBlock[], run: number[], designed: boolean): void {
       continue;
     }
     if (b.zone === 'signature') break;
-    const score = footerScore(b.text) + (designed && b.small ? 1 : 0);
+    const score = footerScore(b.text) + (smallIsSignal && b.small ? 0.5 : 0);
     const isEvidence = (score >= (designed ? 1 : 2) || (score >= 1 && b.text.length <= 400)) && b.kind !== 'heading' && b.kind !== 'table' && b.kind !== 'list_item';
     if (isEvidence) {
       evidence += score;
@@ -299,15 +366,56 @@ function footer(blocks: MailBlock[], run: number[], designed: boolean): void {
       pending = [];
       break;
     }
-    // Before any evidence, only short trailing bits may sit below the footer (a lone logo, "©").
-    const small = b.text.length <= (designed ? 100 : 80) && !/[a-z]{3,}[.!?](\s|$)/i.test(b.text);
+    // Before any evidence, only short trailing bits may sit below the footer (a lone logo, "©"). Once the
+    // footer has started, a short sentence between two pieces of evidence ("Your invoice can be accessed
+    // here.") is held too — it joins only if more evidence follows within 3 blocks.
+    const small = (b.text.length <= (designed ? 100 : 80) && !/[a-z]{3,}[.!?](\s|$)/i.test(b.text)) || (evidence > 0 && b.text.length <= 160);
     if ((b.kind === 'paragraph' && small) || b.kind === 'image' || b.kind === 'separator') {
       pending.push(i);
-      if (pending.length > 3) break;
+      // badges and icon rows (app stores, social) don't count against the gap; text does
+      const texts = pending.filter((k) => blocks[k].kind !== 'image').length;
+      if (texts > 3 || pending.length > 12) break;
       continue;
     }
     break;
   }
   // Short bits directly above the topmost evidence join the footer only if they are 1–2 lines of a link row.
   if (evidence >= (designed ? 1 : 2)) for (const i of marked) if (AUTHOR.has(blocks[i].zone)) blocks[i].zone = 'footer';
+  if (designed) legalTail(blocks, run);
+}
+
+/** Strong footer evidence: what only legal and list-management text says. */
+const STRONG = /©|\bcopyright\b|\ball rights reserved\b|\btrademarks? (of|are)\b|\bor its affiliates\b|\bmember fdic\b|\bis not a bank\b|\ba subsidiary of\b|\bis a service provider (of|for)\b|\bsubject to credit approval\b|\bunsubscribe\b|\bp\.?o\.? box \d/i;
+/** Legal register: offers' fine print, card and bank disclosures, sales tax, eligibility. */
+const LEGAL = /\b(llc|inc\.|ltd|n\.a\.|bank|terms|conditions|subject to|eligib\w*|offer (is |valid|ends|expires)|apr\b|credit|issued by|services? provided by|affiliates?|trademarks?|sales tax|restrictions|void where|not valid|may (vary|change|be withdrawn)|at (its|our) (sole )?discretion|privacy|consent|regulat\w+|license[ds]?|disclosure)\b/i;
+
+/**
+ * Designed mail often ends in pages of legal text with a few plain sentences mixed in, which the
+ * evidence walk above stops at. From the first strong piece of evidence in the second half of the
+ * blocks (or the last 60% of the text),
+ * if what follows is mostly legal or footer text and holds no heading, table or button, it is all footer.
+ */
+function legalTail(blocks: MailBlock[], run: number[]): void {
+  const live = run.filter((i) => AUTHOR.has(blocks[i].zone) || blocks[i].zone === 'footer' || blocks[i].zone === 'nav');
+  const total = live.reduce((n, i) => n + blocks[i].text.length, 0);
+  if (total < 200) return;
+  let seen = 0;
+  for (let k = 0; k < live.length; k++) {
+    const b = blocks[live[k]];
+    const start = seen;
+    seen += b.text.length;
+    if ((start < total * 0.4 && k < live.length * 0.5) || !AUTHOR.has(b.zone) || !STRONG.test(b.text)) continue;
+    const rest = live.slice(k);
+    if (rest.some((i) => ['heading', 'table', 'button'].includes(blocks[i].kind) && AUTHOR.has(blocks[i].zone))) continue;
+    let legal = 0;
+    let all = 0;
+    for (const i of rest) {
+      const t = blocks[i].text;
+      all += t.length;
+      if (blocks[i].zone !== 'body' && blocks[i].zone !== 'forward') legal += t.length;
+      else if (footerScore(t) > 0 || STRONG.test(t) || LEGAL.test(t)) legal += t.length;
+    }
+    if (legal >= all * 0.6) for (const i of rest) if (AUTHOR.has(blocks[i].zone)) blocks[i].zone = 'footer';
+    return;
+  }
 }

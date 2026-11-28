@@ -149,6 +149,7 @@ async function frameMetrics(page) {
   });
 }
 
+process.on('exit', () => server.stop());
 const ids = await list();
 const scorecard = {};
 console.log(`${ids.length} messages × ${PANES.length} panes × ${VIEWPORTS.length} viewports × ${THEMES.length} themes → ${path.relative(root, OUT)}`);
@@ -165,8 +166,15 @@ for (const id of ids) {
         const themeParam = theme === 'light' ? 'paper' : 'auto';
         const url = `${server.url}/dev/render-lab?id=${encodeURIComponent(id)}&solo=${pane}&w=${w}&theme=${themeParam}&token=${token}`;
         const t0 = Date.now();
-        await page.goto(url, { waitUntil: 'domcontentloaded' });
-        await page.waitForFunction(() => window.__fmLab?.ready === true, null, { timeout: 60_000 });
+        try {
+          await page.goto(url, { waitUntil: 'domcontentloaded' });
+          // The first page of each pane compiles on demand (webpack in a worktree on a busy box: slow).
+          await page.waitForFunction(() => window.__fmLab?.ready === true, null, { timeout: 180_000 });
+        } catch (e) {
+          console.log(`  ${id} ${pane} ${vp.name} ${theme}: not ready (${String(e.message).split('\n')[0]})`);
+          scorecard[id].failed = [...(scorecard[id].failed || []), `${pane}/${vp.name}/${theme}`];
+          continue;
+        }
         await page.waitForLoadState('networkidle', { timeout: 15_000 }).catch(() => undefined);
         await page.addStyleTag({ content: 'nextjs-portal, [data-nextjs-toast], [data-next-badge-root] { display: none !important; }' }).catch(() => undefined);
         await page.waitForTimeout(400);
@@ -190,6 +198,7 @@ for (const id of ids) {
     ...v.filter((f) => f.lowContrast > 0).map((f) => `low contrast ×${f.lowContrast} (${f.theme})`),
     ...v.filter((f) => f.broken > 0).map((f) => `broken images ×${f.broken}`),
     ...(scorecard[id].voice?.issues || []).map((i) => `voice: ${i.check}`),
+    ...(scorecard[id].failed || []).map((f) => `not rendered: ${f}`),
   ];
   scorecard[id].flags = [...new Set(flags)];
   console.log(`${id}  ${scorecard[id].flags.length ? scorecard[id].flags.join(' · ') : 'ok'}`);

@@ -12,8 +12,45 @@ export type PText = DefaultTreeAdapterTypes.TextNode;
 export type PParent = DefaultTreeAdapterTypes.ParentNode;
 export type PDocument = DefaultTreeAdapterTypes.Document;
 
+/** Deeper than this, nesting carries no layout worth keeping (the real corpus peaks at 83; Chromium caps at 512). */
+export const MAX_DEPTH = 160;
+
 export function parseHtml(html: string): PDocument {
-  return parse(html, { scriptingEnabled: false });
+  const doc = parse(html, { scriptingEnabled: false });
+  flattenDeep(doc);
+  return doc;
+}
+
+/**
+ * Elements nested deeper than MAX_DEPTH lose their wrappers: their descendants' text and leaf elements
+ * (img, br, hr) are re-parented, in order, under the element at the limit. Keeps every recursive walk
+ * bounded (a 17 KB email of 500 nested tables would otherwise overflow the stack). Iterative.
+ */
+function flattenDeep(doc: PDocument): void {
+  const stack: { node: PParent; depth: number }[] = [{ node: doc, depth: 0 }];
+  while (stack.length) {
+    const { node, depth } = stack.pop()!;
+    if (depth >= MAX_DEPTH) {
+      const flat: PNode[] = [];
+      const todo: PNode[] = [...node.childNodes].reverse();
+      while (todo.length) {
+        const n = todo.pop()!;
+        if (isElement(n) && n.childNodes.length) {
+          for (let i = n.childNodes.length - 1; i >= 0; i--) todo.push(n.childNodes[i]);
+          if (BLOCK_TAGS.has(n.tagName) || n.tagName === 'tr' || n.tagName === 'td') flat.push({ nodeName: '#text', value: ' ', parentNode: null } as unknown as PNode);
+          continue;
+        }
+        flat.push(n);
+      }
+      for (const n of flat) (n as { parentNode: PParent | null }).parentNode = node;
+      node.childNodes = flat as PParent['childNodes'];
+      continue;
+    }
+    for (const c of node.childNodes) if (isElement(c) && c.childNodes.length) stack.push({ node: c, depth: depth + 1 });
+    // <template> content is a separate fragment in parse5
+    const content = (node as { content?: PParent }).content;
+    if (content && content.childNodes.length) stack.push({ node: content, depth: depth + 1 });
+  }
 }
 
 export { serialize, serializeOuter };

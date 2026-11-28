@@ -403,5 +403,40 @@ add(
   ),
 );
 
+// 21 — A Gmail emoji reaction: text and HTML for other apps, plus Gmail's machine part with the emoji.
+add(
+  '21-gmail-reaction',
+  message(
+    { ...base('Dana Ruiz <dana.ruiz@example.org>', 'greg@example.com', 'Re: Lunch Thursday?', 'Thu, 26 Nov 2026 12:05:00 +0000', 'rx21'), 'In-Reply-To': '<pp01@fixtures.flomail.test>' },
+    multi('alternative', [
+      leaf('text/plain', '👍\n\nDana Ruiz reacted via Gmail <https://www.google.com/gmail/about/?utm_source=gmail-in-product&utm_medium=et&utm_campaign=emojireactionemail#app>'),
+      leaf('text/vnd.google.email-reaction+json', '{\n  "emoji": "👍",\n  "version": 1\n}'),
+      leaf('text/html', '<html><body><p style="font-size:50px;margin:15px 0">👍</p><span style="color:#5e5e5e">Dana Ruiz reacted via <a href="https://www.google.com/gmail/about/?utm_source=gmail-in-product&amp;utm_medium=et&amp;utm_campaign=emojireactionemail#app" style="color:#5e5e5e">Gmail</a></span></body></html>'),
+    ]),
+  ),
+);
+
+// 22 — Designed mail with PARTIAL dark-mode styles (DoorDash-style): its dark media query turns the
+// panel navy but leaves the body copy dark. On our white paper card, under a dark OS, none of the dark
+// rules may apply; the "Dark" (sender) theme applies them.
+add(
+  '22-partial-dark-styles',
+  message(
+    base('Snackbox <hello@snackbox.example>', 'greg@example.com', 'Come back for 50% off', 'Thu, 26 Nov 2026 14:00:00 +0000', 'pd22', { 'List-Unsubscribe': '<https://snackbox.example/u>' }),
+    leaf('text/html', `<!doctype html><html><head><meta name="color-scheme" content="light dark"><style>
+.panel{background:#bfe3ff;padding:24px}
+.copy{color:#1d1d1f;font-family:Arial,sans-serif;font-size:16px;line-height:22px}
+@media (prefers-color-scheme: dark){ .panel{background:#0b1f3a !important} .headline{color:#ff3b30 !important} }
+@media only screen and (max-width:600px){ .panel{padding:16px !important} }
+</style></head><body style="margin:0"><table role="presentation" width="100%"><tr><td align="center"><table role="presentation" width="600" class="panel" data-test="panel"><tr><td>
+<h1 class="headline" style="font-family:Arial;color:#e0201b">COME BACK FOR 50% OFF</h1>
+<p class="copy" data-test="copy">Use code SNACK50 on your next three orders. Valid until December 9.</p>
+<p class="copy"><a href="https://snackbox.example/order" style="background:#e0201b;color:#fff;padding:10px 18px;border-radius:20px;text-decoration:none">Order now</a></p>
+</td></tr></table>
+<p style="font-size:11px;color:#777">You are receiving this because you have a Snackbox account. <a href="https://snackbox.example/u">Unsubscribe</a>. Snackbox Inc., 1 Market St, San Francisco, CA 94105.</p>
+</td></tr></table></body></html>`),
+  ),
+);
+
 for (const [name, text] of Object.entries(fixtures)) fs.writeFileSync(path.join(out, `${name}.eml`), text);
 console.log(`wrote ${Object.keys(fixtures).length} fixtures to ${path.relative(process.cwd(), out)}`);

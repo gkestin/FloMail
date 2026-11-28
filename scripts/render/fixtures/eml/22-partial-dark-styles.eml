@@ -1,0 +1,33 @@
+MIME-Version: 1.0
+From: Snackbox <hello@snackbox.example>
+To: greg@example.com
+Subject: Come back for 50% off
+Date: Thu, 26 Nov 2026 14:00:00 +0000
+Message-ID: <pd22@fixtures.flomail.test>
+List-Unsubscribe: <https://snackbox.example/u>
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+<!doctype html><html><head><meta name=3D"color-scheme" content=3D"light dar=
+k"><style>
+.panel{background:#bfe3ff;padding:24px}
+.copy{color:#1d1d1f;font-family:Arial,sans-serif;font-size:16px;line-height=
+:22px}
+@media (prefers-color-scheme: dark){ .panel{background:#0b1f3a !important} =
+.headline{color:#ff3b30 !important} }
+@media only screen and (max-width:600px){ .panel{padding:16px !important} }
+</style></head><body style=3D"margin:0"><table role=3D"presentation" width=
+=3D"100%"><tr><td align=3D"center"><table role=3D"presentation" width=3D"60=
+0" class=3D"panel" data-test=3D"panel"><tr><td>
+<h1 class=3D"headline" style=3D"font-family:Arial;color:#e0201b">COME BACK =
+FOR 50% OFF</h1>
+<p class=3D"copy" data-test=3D"copy">Use code SNACK50 on your next three or=
+ders. Valid until December 9.</p>
+<p class=3D"copy"><a href=3D"https://snackbox.example/order" style=3D"backg=
+round:#e0201b;color:#fff;padding:10px 18px;border-radius:20px;text-decorati=
+on:none">Order now</a></p>
+</td></tr></table>
+<p style=3D"font-size:11px;color:#777">You are receiving this because you h=
+ave a Snackbox account. <a href=3D"https://snackbox.example/u">Unsubscribe<=
+/a>. Snackbox Inc., 1 Market St, San Francisco, CA 94105.</p>
+</td></tr></table></body></html>

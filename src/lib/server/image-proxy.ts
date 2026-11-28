@@ -74,3 +74,57 @@ export function allowRequest(uid: string, now = Date.now()): boolean {
   if (buckets.size > 5000) buckets.clear();
   return true;
 }
+
+/**
+ * Per-user upstream concurrency (per instance): at most MAX_INFLIGHT images fetched at once for one user;
+ * the rest of a long newsletter waits its turn (FIFO) instead of tying up the instance's request slots
+ * on slow senders. A wait past MAX_WAIT_MS, or a queue past MAX_QUEUED, is refused.
+ */
+export const MAX_INFLIGHT = 6;
+const MAX_QUEUED = 300;
+const MAX_WAIT_MS = 15_000;
+const slots = new Map<string, { active: number; queue: Array<() => void> }>();
+
+/** A slot for one upstream fetch: resolves to its release function (idempotent), or null when refused / aborted. */
+export function acquireImageSlot(uid: string, signal?: AbortSignal): Promise<(() => void) | null> {
+  let s = slots.get(uid);
+  if (!s) {
+    s = { active: 0, queue: [] };
+    slots.set(uid, s);
+  }
+  const entry = s;
+  const release = (): void => {
+    entry.active--;
+    const next = entry.queue.shift();
+    if (next) next();
+    else if (entry.active <= 0 && slots.get(uid) === entry) slots.delete(uid);
+  };
+  const grant = (): (() => void) => {
+    entry.active++;
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      release();
+    };
+  };
+  if (entry.active < MAX_INFLIGHT && !entry.queue.length) return Promise.resolve(grant());
+  if (entry.queue.length >= MAX_QUEUED || signal?.aborted) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const turn = (): void => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', give);
+      resolve(grant());
+    };
+    const give = (): void => {
+      const i = entry.queue.indexOf(turn);
+      if (i >= 0) entry.queue.splice(i, 1);
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', give);
+      resolve(null);
+    };
+    const timer = setTimeout(give, MAX_WAIT_MS);
+    signal?.addEventListener('abort', give, { once: true });
+    entry.queue.push(turn);
+  });
+}

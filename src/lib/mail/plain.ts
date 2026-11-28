@@ -42,11 +42,11 @@ function zoneLines(text: string, subject?: string): { line: string; zone: Zone; 
   const out: { line: string; zone: Zone; depth: number }[] = [];
   let mode: Zone = 'body';
   let forwardFrom = -1;
+  const plainLines = lines.map((l) => l.text.trim());
   for (let i = 0; i < lines.length; i++) {
     const { text: t, depth } = lines[i];
     const trimmed = t.trim();
     if (mode === 'body' || mode === 'forward') {
-      const plainLines = lines.map((l) => l.text.trim());
       const startsQuoteHistory =
         (depth === 0 && isAttribution(trimmed) && lines.slice(i + 1, i + 4).some((l) => l.depth > 0 || !l.text.trim())) ||
         (depth === 0 && isOriginalMessageLine(trimmed)) ||
