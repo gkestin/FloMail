@@ -2,8 +2,8 @@
   "$schema": "FloMail voice contract fixture v2 — tools layer (docs/VOICE-TOOLS.md §14). match \"partial\": types and order exact; given fields must match; others unchecked.",
   "name": "tools-catch-up-archive-fyi",
   "milestone": "S8",
-  "match": "partial",
-  "description": "Full: the catch-up (C0.1): its count line carries ref {resultsId}, the intro of the row it opens ref {threadId, resultsId, row:'r1'} (the client moves the T1 bar with the audio). The FYI row's \"Archive all\" is a card_action archive_rows {refs} (resultsId absent = the most recent set): one batch on the undo stack, one receipt (\"Archived 2\"), the rows flagged handled in the queue being walked.",
+  "match": "exact",
+  "description": "Full: the catch-up (C0.1): its count line carries ref {resultsId}, the intro of the row it opens ref {threadId, resultsId, row:'r1'} (the client moves the T1 bar with the audio). The FYI row's \"Archive all\" is a card_action archive_rows {refs} (resultsId absent = the most recent set): one batch on the undo stack, one receipt (\"Archived 2\"), the rows flagged handled in the queue being walked; \"Undo.\" brings both back (one entry).",
   "volatile": [
     "undoUntil",
     "undo.id",
@@ -152,18 +152,44 @@
         {
           "type": "item",
           "header": {
-            "threadId": "fx-parth"
+            "threadId": "fx-parth",
+            "from": {
+              "name": "Parth Nikumbh",
+              "email": "parth@example.edu"
+            },
+            "subject": "Thanks for the class",
+            "date": 1795730400000,
+            "snippet": "Hi Greg,\n\nThanks for a great class today. Could we talk abou",
+            "messageCount": 1,
+            "unread": true,
+            "starred": false,
+            "hasAttachments": false,
+            "latestMessageId": "fx-parth-m1",
+            "inInbox": true,
+            "wordCount": 22,
+            "hasUnsubscribe": false,
+            "hasDraft": false,
+            "imageCount": 0,
+            "position": {
+              "index": 1,
+              "total": 1
+            }
           }
         },
         {
           "type": "speak",
+          "text": "From Parth Nikumbh — Hi Greg, Thanks for a great class today. Could we talk about my final project during office hours on Thursday? Best, Parth",
           "kind": "intro",
           "ref": {
             "threadId": "fx-parth"
           }
         },
         {
-          "type": "turn_metrics"
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
         },
         {
           "type": "turn_done"
@@ -199,8 +225,11 @@
         {
           "type": "tool_started",
           "name": "inbox_overview",
+          "label": "Checking what’s new…",
+          "threadId": "fx-parth",
           "callId": "toolu_fx_catch_fyi",
-          "readOnly": true
+          "readOnly": true,
+          "spokenLabel": "One sec — checking what’s new."
         },
         {
           "type": "tool_status",
@@ -210,31 +239,122 @@
         {
           "type": "results",
           "results": {
+            "id": "res-zig1rl",
             "kind": "catch_up",
+            "since": 1795788000000,
+            "filterLine": "Since 9:00 · 3 new · 1 needs you",
+            "query": {
+              "where": "inbox",
+              "when": {
+                "phrase": "since 9"
+              }
+            },
             "rows": [
               {
                 "ref": "r1",
-                "threadId": "fx-dana"
+                "threadId": "fx-dana",
+                "messageId": "fx-dana-m1",
+                "from": {
+                  "name": "Dana Wu",
+                  "email": "dana@corp.com"
+                },
+                "date": 1795789800000,
+                "subject": "Quarterly numbers",
+                "label": "Quarterly numbers",
+                "snippet": "Hello Greg, The quarterly numbers are in and revenue is up",
+                "messageCount": 1,
+                "unread": true,
+                "hasAttachments": false,
+                "badges": [
+                  "inbox"
+                ]
               },
               {
                 "ref": "r2",
-                "threadId": "fx-promo"
+                "threadId": "fx-promo",
+                "messageId": "fx-promo-m1",
+                "from": {
+                  "name": "Campus Store",
+                  "email": "deals@store.example"
+                },
+                "date": 1795791600000,
+                "subject": "Black Friday: 30% off hoodies",
+                "label": "Black Friday 30 off hoodies",
+                "snippet": "Thirty percent off every hoodie today only.",
+                "messageCount": 1,
+                "unread": true,
+                "hasAttachments": false,
+                "badges": [
+                  "inbox"
+                ]
               },
               {
                 "ref": "r3",
-                "threadId": "fx-news"
+                "threadId": "fx-news",
+                "messageId": "fx-news-m1",
+                "from": {
+                  "name": "Physics Dept",
+                  "email": "newsletter@physics.example"
+                },
+                "date": 1795790700000,
+                "subject": "Weekly colloquium digest",
+                "label": "Weekly colloquium digest",
+                "snippet": "This week in the department: colloquium on Thursday, new lab",
+                "messageCount": 1,
+                "unread": true,
+                "hasAttachments": false,
+                "badges": [
+                  "inbox"
+                ]
               }
             ],
+            "total": 3,
+            "hasMore": false,
+            "confident": false,
             "mode": "queue",
-            "since": 1795788000000
+            "at": 1795793880000
           }
         },
         {
           "type": "focus",
           "focus": {
+            "folder": "inbox",
+            "subject": "email",
             "threadId": "fx-dana",
+            "queue": [
+              "fx-dana",
+              "fx-promo",
+              "fx-news"
+            ],
+            "index": 0,
             "queueSource": "results",
-            "index": 0
+            "resultsId": "res-zig1rl",
+            "handled": [],
+            "stack": [
+              {
+                "folder": "inbox",
+                "threadId": "fx-parth",
+                "queue": [
+                  "fx-parth"
+                ],
+                "index": 0,
+                "queueSource": "voice",
+                "handled": []
+              },
+              {
+                "folder": "inbox",
+                "subject": "results",
+                "resultsId": "res-zig1rl",
+                "queue": [
+                  "fx-dana",
+                  "fx-promo",
+                  "fx-news"
+                ],
+                "index": -1,
+                "queueSource": "results",
+                "handled": []
+              }
+            ]
           }
         },
         {
@@ -247,29 +367,65 @@
         {
           "type": "item",
           "header": {
-            "threadId": "fx-dana"
+            "threadId": "fx-dana",
+            "from": {
+              "name": "Dana Wu",
+              "email": "dana@corp.com"
+            },
+            "subject": "Quarterly numbers",
+            "date": 1795789800000,
+            "snippet": "Hello Greg,\n\nThe quarterly numbers are in and revenue is up ",
+            "messageCount": 1,
+            "unread": true,
+            "starred": false,
+            "hasAttachments": false,
+            "latestMessageId": "fx-dana-m1",
+            "inInbox": true,
+            "wordCount": 22,
+            "hasUnsubscribe": false,
+            "hasDraft": false,
+            "imageCount": 0,
+            "position": {
+              "index": 1,
+              "total": 3
+            }
           }
         },
         {
           "type": "tool_finished",
           "name": "inbox_overview",
-          "ok": true
+          "label": "Checking what’s new since 9:00…",
+          "ok": true,
+          "summary": "volatile",
+          "threadId": "fx-parth",
+          "callId": "toolu_fx_catch_fyi",
+          "action": "catch_up",
+          "trace": "Caught up since 9:00 → 3 new, 1 needs you"
         },
         {
           "type": "speak",
+          "text": "Since 9: three new, one needs you — Dana.",
           "kind": "canned",
-          "text": "Since 9: three new, one needs you — Dana."
+          "ref": {
+            "resultsId": "res-zig1rl"
+          }
         },
         {
           "type": "speak",
+          "text": "From Dana Wu — Hello Greg, The quarterly numbers are in and revenue is up three percent. Can you look at the summary before Monday? Dana",
           "kind": "intro",
           "ref": {
             "threadId": "fx-dana",
+            "resultsId": "res-zig1rl",
             "row": "r1"
           }
         },
         {
-          "type": "turn_metrics"
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
         },
         {
           "type": "turn_done"
@@ -297,7 +453,10 @@
       "events": [
         {
           "type": "tool_started",
-          "name": "archive_rows"
+          "name": "archive_rows",
+          "label": "Archiving them…",
+          "threadId": "fx-dana",
+          "callId": "toolu_reflex_volatile"
         },
         {
           "type": "action",
@@ -306,32 +465,241 @@
             "fx-promo",
             "fx-news"
           ],
-          "label": "Archived 2"
+          "label": "Archived 2",
+          "undoUntil": 1795793885000,
+          "undo": {
+            "id": "u-volatile",
+            "expiresAt": 1795794480000
+          }
         },
         {
           "type": "speak",
-          "kind": "ack",
           "text": "Archived two.",
+          "kind": "ack",
+          "ref": {
+            "threadId": "fx-promo"
+          },
           "earcon": "done"
         },
         {
           "type": "focus",
           "focus": {
+            "folder": "inbox",
             "threadId": "fx-dana",
+            "queue": [
+              "fx-dana",
+              "fx-promo",
+              "fx-news"
+            ],
+            "index": 0,
             "queueSource": "results",
+            "subject": "email",
+            "resultsId": "res-zig1rl",
             "handled": [
               "fx-promo",
               "fx-news"
+            ],
+            "stack": [
+              {
+                "folder": "inbox",
+                "threadId": "fx-parth",
+                "queue": [
+                  "fx-parth"
+                ],
+                "index": 0,
+                "queueSource": "voice",
+                "handled": []
+              },
+              {
+                "folder": "inbox",
+                "subject": "results",
+                "resultsId": "res-zig1rl",
+                "queue": [
+                  "fx-dana",
+                  "fx-promo",
+                  "fx-news"
+                ],
+                "index": -1,
+                "queueSource": "results",
+                "handled": []
+              }
             ]
           }
         },
         {
           "type": "tool_finished",
           "name": "archive_rows",
-          "ok": true
+          "label": "Archiving them…",
+          "ok": true,
+          "summary": "volatile",
+          "threadId": "fx-dana",
+          "callId": "toolu_reflex_volatile",
+          "trace": "Archived 2"
         },
         {
-          "type": "turn_metrics"
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    },
+    {
+      "request": {
+        "sessionId": "voice:fx-catch-fyi",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "text": "Undo.",
+        "voice": {
+          "attention": "eyes-free",
+          "turnId": "fx-catch-fyi-3",
+          "displayedThreadId": "fx-dana"
+        }
+      },
+      "events": [
+        {
+          "type": "tool_started",
+          "name": "undo",
+          "label": "Undoing…",
+          "threadId": "fx-dana",
+          "callId": "toolu_reflex_volatile"
+        },
+        {
+          "type": "undone",
+          "label": "Archived 2",
+          "kind": "batch",
+          "undoId": "u-volatile",
+          "threadIds": [
+            "fx-promo",
+            "fx-news"
+          ],
+          "refocused": false
+        },
+        {
+          "type": "speak",
+          "text": "Undid the batch — two emails are back.",
+          "kind": "ack",
+          "ref": {
+            "threadId": "fx-promo"
+          },
+          "earcon": "undo"
+        },
+        {
+          "type": "focus",
+          "focus": {
+            "folder": "inbox",
+            "threadId": "fx-dana",
+            "queue": [
+              "fx-dana",
+              "fx-promo",
+              "fx-news"
+            ],
+            "index": 0,
+            "queueSource": "results",
+            "subject": "email",
+            "resultsId": "res-zig1rl",
+            "handled": [],
+            "stack": [
+              {
+                "folder": "inbox",
+                "threadId": "fx-parth",
+                "queue": [
+                  "fx-parth"
+                ],
+                "index": 0,
+                "queueSource": "voice",
+                "handled": []
+              },
+              {
+                "folder": "inbox",
+                "subject": "results",
+                "resultsId": "res-zig1rl",
+                "queue": [
+                  "fx-dana",
+                  "fx-promo",
+                  "fx-news"
+                ],
+                "index": -1,
+                "queueSource": "results",
+                "handled": []
+              }
+            ]
+          }
+        },
+        {
+          "type": "item",
+          "header": {
+            "threadId": "fx-promo",
+            "from": {
+              "name": "Campus Store",
+              "email": "deals@store.example"
+            },
+            "subject": "Black Friday: 30% off hoodies",
+            "date": 1795791600000,
+            "snippet": "Thirty percent off every hoodie today only.",
+            "messageCount": 1,
+            "unread": true,
+            "starred": false,
+            "hasAttachments": false,
+            "latestMessageId": "fx-promo-m1",
+            "inInbox": true,
+            "wordCount": 7,
+            "hasUnsubscribe": true,
+            "hasDraft": false,
+            "imageCount": 0,
+            "position": {
+              "index": 2,
+              "total": 3
+            }
+          }
+        },
+        {
+          "type": "item",
+          "header": {
+            "threadId": "fx-news",
+            "from": {
+              "name": "Physics Dept",
+              "email": "newsletter@physics.example"
+            },
+            "subject": "Weekly colloquium digest",
+            "date": 1795790700000,
+            "snippet": "This week in the department: colloquium on Thursday, new lab",
+            "messageCount": 1,
+            "unread": true,
+            "starred": false,
+            "hasAttachments": false,
+            "latestMessageId": "fx-news-m1",
+            "inInbox": true,
+            "wordCount": 11,
+            "hasUnsubscribe": true,
+            "hasDraft": false,
+            "imageCount": 0,
+            "position": {
+              "index": 3,
+              "total": 3
+            }
+          }
+        },
+        {
+          "type": "tool_finished",
+          "name": "undo",
+          "label": "Undoing…",
+          "ok": true,
+          "summary": "volatile",
+          "threadId": "fx-dana",
+          "callId": "toolu_reflex_volatile",
+          "trace": "Undid: Archived 2"
+        },
+        {
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
         },
         {
           "type": "turn_done"

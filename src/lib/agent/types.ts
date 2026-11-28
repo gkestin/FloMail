@@ -857,6 +857,10 @@ export interface ToolResult {
    * the ack or to `spoken`). Honoured with `endTurn`, like `spoken`.
    */
   intro?: { threadId: string; text: string };
+  /** The `spoken` line is about a results set or one of its rows (SpeakRef.resultsId / row). */
+  spokenRef?: SpeakRef;
+  /** More canned lines after `spoken`, each its own speak segment with its own ref (one per row spoken about). */
+  lines?: Array<{ text: string; ref?: SpeakRef }>;
   /** A failure that may pass on a second try (Gmail refused or timed out); the client may re-send it. */
   retryable?: boolean;
   /** A failure in words: what was not done ("archive Parth's email") — tool_finished.what. */

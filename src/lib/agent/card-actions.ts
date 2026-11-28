@@ -55,6 +55,8 @@ export function cardCall(action: CardAction): CardCall | { error: string } {
       return { tool: 'close_results', args: action.resultsId ? { results_id: action.resultsId } : {} };
     case 'back':
       return { tool: 'go_back', args: {} };
+    case 'archive_rows':
+      return action.refs?.length ? { tool: 'archive_rows', args: { refs: action.refs, ...(action.resultsId ? { results_id: action.resultsId } : {}) } } : { error: 'Which ones?' };
     case 'follow_up':
       if (!action.threadId) return { error: 'Which email?' };
       return { tool: 'follow_up_email', args: { thread_id: action.threadId, ...(action.option === 'custom' && action.customDate ? { custom_date: action.customDate } : isSnoozeOptionId(action.option) ? { option: action.option } : {}) } };
@@ -102,6 +104,6 @@ export function retryFor(tool: string, args: Record<string, unknown>, threadId: 
 /** What the card action turn records as the user's part (no mail text: ids and the button only). */
 export function cardNote(action: CardAction): string {
   const extra = action.kind === 'snooze' && action.option ? ` (${action.option})` : '';
-  const where = action.threadId ? ` on the card of thread ${action.threadId}` : action.ref ? ` (${action.ref})` : '';
+  const where = action.threadId ? ` on the card of thread ${action.threadId}` : action.ref ? ` (${action.ref})` : action.refs?.length ? ` (${action.refs.join(', ')})` : '';
   return `[The user pressed ${action.kind.replace(/_/g, ' ')}${extra}${where}${action.retry ? ' — a retry' : ''}.]`;
 }

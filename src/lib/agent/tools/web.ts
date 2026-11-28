@@ -16,7 +16,7 @@
  */
 import { browseUrl, BrowseError } from '@/lib/server/browse';
 import { hostOf, searchWeb, WebSearchError, type WebHit } from '@/lib/server/web-search';
-import { buildPagePlan, firstPlace, isPlace, type ReadBlock } from '../read-plan';
+import { buildPagePlan, firstPlace, isPlace, type ReadBlock, type ReadPlace, type ReadPlan } from '../read-plan';
 import { isBrief } from '../speech-policy';
 import { asData, plainLabel } from '../text';
 import { FOCUS_STACK_MAX, type AgentContext, type AgentSession, type AgentTool, type PageView, type SessionFocus, type ToolResult, type WebSource } from '../types';
@@ -188,16 +188,28 @@ export const openPageTool: AgentTool = {
   execute: openPage,
 };
 
-async function readPage(ctx: AgentContext): Promise<ToolResult> {
+/**
+ * Where a read of this page stands: the reader's report of THIS turn (paused or still going),
+ * else — for "keep reading" — the session's page cursor (loop.ts followReader). Null: from the top.
+ */
+export function pagePlace(ctx: Pick<AgentContext, 'reading' | 'session'>, plan: ReadPlan, resume: boolean): ReadPlace | null {
+  const report = ctx.reading;
+  if (report && report.source === 'page' && report.threadId === plan.threadId && report.hash === plan.hash && report.state !== 'ended' && isPlace(plan, report.place)) return report.place;
+  const cursor = ctx.session.readCursor;
+  if (resume && cursor && cursor.threadId === plan.threadId && cursor.hash === plan.hash && cursor.state !== 'ended' && isPlace(plan, cursor.place)) return cursor.place;
+  return null;
+}
+
+async function readPage(ctx: AgentContext, args: Record<string, unknown> = {}): Promise<ToolResult> {
   const page = (ctx.session as WebSession).page;
   if (!page) return fail('No web page is open.');
   const view = pageViewOf(page);
   const start = firstPlace(view.plan);
   if (!start) return { content: 'The page has no readable text.', spoken: "There's nothing on that page I can read.", endTurn: true };
-  // "Keep reading": the reader's own place in this page, when it reported one.
-  const report = ctx.reading;
-  const resume = report && report.source === 'page' && report.hash === view.plan.hash && report.state !== 'ended' && isPlace(view.plan, report.place);
-  ctx.emit({ type: 'reading', plan: view.plan, startAt: resume ? report!.place : start, reason: resume ? 'resume' : 'tool' });
+  // "Keep reading": from where the listener is (the reader's report, else the page cursor).
+  const place = pagePlace(ctx, view.plan, args.resume === true);
+  ctx.emit({ type: 'reading', plan: view.plan, startAt: place ?? start, reason: place ? 'resume' : 'tool' });
+  ctx.patchSession({ readCursor: { threadId: view.plan.threadId, which: 'all', hash: view.plan.hash, place: place ?? start, state: 'reading', at: Date.now() } });
   ctx.log({ kind: 'read', label: `Read ${page.host} aloud (${view.plan.words} words)` });
   return { content: `The reader is reading ${page.host} (${view.plan.words} words, ${view.minutes} min); do not repeat it.`, endTurn: true, trace: `Read ${page.host} aloud` };
 }

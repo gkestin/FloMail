@@ -183,7 +183,7 @@ export async function run(h) {
     const r = await turn({ sessionId: sid, toolset: 'v2', userText: 'Find the email from Maya.', voice: { attention: 'eyes-free', reading }, mail: fakeBackend(fakeThreads, () => ['fk-1', 'fk-2'], []) }, [{ toolCalls: [{ id: 'toolu_read', name: 'search_mail', args: { person: 'Maya' } }] }]);
     assert.equal(doc(sid).focus.threadId, 'fk-cur');
     assert.equal(r.of('focus').length, 0);
-    assert.match(r.of('speak')[0].text, /^Two from Maya: [\w ]+, December lab schedule; [\w ]+, Coffee\.$/);
+    assert.match(r.of('speak').map((e) => e.text).join(' '), /^Two from Maya: [\w ]+, December lab schedule\. [\w ]+, Coffee\.$/, 'one segment per row (C0.1)');
   });
 
   await testAsync('S4 · intent "answer": the rows go to the model, the app says nothing; the state block lists the refs; a client focus patch cannot touch the results queue or the stack', async () => {

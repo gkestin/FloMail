@@ -368,14 +368,19 @@
         {
           "type": "speak",
           "text": "Since 9: two new, one needs you — Dana.",
-          "kind": "canned"
+          "kind": "canned",
+          "ref": {
+            "resultsId": "res-1no0bvv"
+          }
         },
         {
           "type": "speak",
           "text": "From Dana Wu — Hello Greg, The quarterly numbers are in and revenue is up three percent. Can you look at the summary before Monday? Dana",
           "kind": "intro",
           "ref": {
-            "threadId": "fx-dana"
+            "threadId": "fx-dana",
+            "resultsId": "res-1no0bvv",
+            "row": "r1"
           }
         },
         {
@@ -501,7 +506,9 @@
           "text": "Next, from Campus Store — Thirty percent off every hoodie today only.",
           "kind": "intro",
           "ref": {
-            "threadId": "fx-promo"
+            "threadId": "fx-promo",
+            "resultsId": "res-1no0bvv",
+            "row": "r2"
           }
         },
         {

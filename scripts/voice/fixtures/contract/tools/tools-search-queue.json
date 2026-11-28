@@ -461,14 +461,19 @@
         {
           "type": "speak",
           "text": "Five from the registrar — best match first.",
-          "kind": "canned"
+          "kind": "canned",
+          "ref": {
+            "resultsId": "res-t9nhm2"
+          }
         },
         {
           "type": "speak",
           "text": "From Registrar — Registrar notice 1. Please read the details on the student portal.",
           "kind": "intro",
           "ref": {
-            "threadId": "fx-reg-1"
+            "threadId": "fx-reg-1",
+            "resultsId": "res-t9nhm2",
+            "row": "r1"
           }
         },
         {
@@ -601,7 +606,9 @@
           "text": "Next, from Registrar — Registrar notice 2. Please read the details on the student portal.",
           "kind": "intro",
           "ref": {
-            "threadId": "fx-reg-2"
+            "threadId": "fx-reg-2",
+            "resultsId": "res-t9nhm2",
+            "row": "r2"
           }
         },
         {
@@ -682,7 +689,10 @@
         {
           "type": "speak",
           "text": "Back to the five results — say next or narrow it.",
-          "kind": "canned"
+          "kind": "canned",
+          "ref": {
+            "resultsId": "res-t9nhm2"
+          }
         },
         {
           "type": "turn_metrics",

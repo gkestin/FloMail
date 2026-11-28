@@ -49,9 +49,9 @@ export function parseTurnEvent(value: unknown): VoiceTurnEvent | undefined {
 }
 
 const THREAD_ID = /^[A-Za-z0-9_-]{1,64}$/;
-const CARD_KINDS: readonly CardActionKind[] = ['archive', 'snooze', 'star', 'unstar', 'move_to_inbox', 'skip', 'previous', 'read', 'read_draft', 'undo', 'send', 'discard_draft', 'open_result', 'results_more', 'close_results', 'unsubscribe', 'follow_up', 'accept_offer', 'back'];
+const CARD_KINDS: readonly CardActionKind[] = ['archive', 'snooze', 'star', 'unstar', 'move_to_inbox', 'skip', 'previous', 'read', 'read_draft', 'undo', 'send', 'discard_draft', 'open_result', 'results_more', 'close_results', 'unsubscribe', 'follow_up', 'accept_offer', 'back', 'archive_rows'];
 /** Card actions that are not about one email (docs/VOICE-TOOLS.md §14 contract: threadId optional). */
-const THREADLESS_KINDS: ReadonlySet<CardActionKind> = new Set(['open_result', 'results_more', 'close_results', 'accept_offer', 'back', 'undo']);
+const THREADLESS_KINDS: ReadonlySet<CardActionKind> = new Set(['open_result', 'results_more', 'close_results', 'accept_offer', 'back', 'undo', 'archive_rows']);
 
 function threadIdOf(value: unknown): string | undefined {
   return typeof value === 'string' && THREAD_ID.test(value) ? value : undefined;
@@ -65,7 +65,11 @@ function index(value: unknown): number | undefined {
 export function parseReadingReport(value: unknown): ReadingReport | undefined {
   const r = asRecord(value);
   const place = asRecord(r.place);
-  const threadId = threadIdOf(r.threadId);
+  // A page plan's id is `page:<ref>` (docs/VOICE-TOOLS.md §4.4): only with source 'page' and that same ref.
+  const pageRef = typeof r.pageRef === 'string' && /^w\d{1,3}$/.test(r.pageRef) ? r.pageRef : undefined;
+  const pageId = r.source === 'page' && pageRef && r.threadId === `page:${pageRef}` ? r.threadId : undefined;
+  if (r.source === 'page' && !pageId) return undefined;
+  const threadId = pageId ?? threadIdOf(r.threadId);
   const hash = typeof r.hash === 'string' && /^\d{1,9}:[0-9a-z]{1,13}$/.test(r.hash) ? r.hash : undefined;
   const [message, block, sentence] = [index(place.message), index(place.block), index(place.sentence)];
   const state = r.state === 'reading' || r.state === 'paused' || r.state === 'ended' ? r.state : undefined;
@@ -75,8 +79,8 @@ export function parseReadingReport(value: unknown): ReadingReport | undefined {
   if (r.which === 'latest' || r.which === 'all' || r.which === 'message') report.which = r.which;
   const messageId = shortId(r.messageId);
   if (messageId) report.messageId = messageId;
-  if (r.source === 'page' || r.source === 'email') report.source = r.source;
-  if (typeof r.pageRef === 'string' && /^w\d{1,3}$/.test(r.pageRef)) report.pageRef = r.pageRef;
+  if (pageId) Object.assign(report, { source: 'page' as const, pageRef, which: 'all' as const });
+  else if (r.source === 'email') report.source = 'email';
   return report;
 }
 
@@ -91,6 +95,10 @@ export function parseCardAction(value: unknown): CardAction | undefined {
   if (ref) action.ref = ref;
   const resultsId = typeof a.resultsId === 'string' && /^res-[0-9a-z]{1,13}$/.test(a.resultsId) ? a.resultsId : undefined;
   if (resultsId) action.resultsId = resultsId;
+  if (Array.isArray(a.refs)) {
+    const refs = [...new Set((a.refs as unknown[]).filter((r): r is string => typeof r === 'string' && /^r\d{1,3}$/.test(r)))].slice(0, 50);
+    if (refs.length) action.refs = refs;
+  }
   if (isSnoozeOptionId(a.option)) action.option = a.option;
   if (typeof a.customDate === 'string' && a.customDate.length <= 64) action.customDate = a.customDate;
   const undoId = shortId(a.undoId);

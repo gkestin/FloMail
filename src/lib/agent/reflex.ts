@@ -208,7 +208,8 @@ export function matchReflex(text: string, state: ReflexState): ReflexAction | nu
   const ordinal = ordinalAction(utterance, state);
   if (ordinal) return ordinal;
   // "Read it" means the page on screen; right after web results it could mean either — ask once (§14.4).
-  if (state.onPage && (READ.test(utterance) || KEEP_READING.test(utterance))) return tool('read_page');
+  if (state.onPage && KEEP_READING.test(utterance)) return tool('read_page', { resume: true });
+  if (state.onPage && READ.test(utterance)) return tool('read_page');
   if (state.webJustShown && READ.test(utterance)) return { kind: 'say', text: 'The email or the web page?' };
   if (BACK.test(utterance)) return tool('go_back');
   return threadAction(utterance, state);
