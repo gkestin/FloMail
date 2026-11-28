@@ -161,6 +161,10 @@ export function parseVoiceExtras(value: unknown): VoiceTurnExtras | undefined {
   if (displayed) extras.displayedThreadId = displayed;
   const reading = parseReadingReport(v.reading);
   if (reading) extras.reading = reading;
+  if (v.ui === 'v2') extras.ui = 'v2';
+  const heard = asRecord(v.summarySentence);
+  const heardThread = threadIdOf(heard.threadId);
+  if (heardThread && Number.isInteger(heard.sentence) && (heard.sentence as number) >= 0 && (heard.sentence as number) < 10) extras.summarySentence = { threadId: heardThread, sentence: heard.sentence as number };
   return extras;
 }
 
@@ -216,6 +220,8 @@ export function parseDraftPatch(value: unknown): EmailDraft | null | undefined {
     references: typeof d.references === 'string' ? d.references : undefined,
     attachments: Array.isArray(d.attachments) ? (d.attachments as EmailDraft['attachments']) : undefined,
     gmailDraftId: typeof d.gmailDraftId === 'string' ? d.gmailDraftId : undefined,
+    // The AI-added phrases the card still marks (§11.5); absent = as stored while the body is unchanged (draft-builder carryAdded).
+    ...(Array.isArray(d.added) ? { added: d.added.filter((p): p is string => typeof p === 'string').slice(0, 20) } : {}),
   };
 }
 

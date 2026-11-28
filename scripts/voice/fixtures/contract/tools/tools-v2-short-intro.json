@@ -1,0 +1,332 @@
+{
+  "$schema": "FloMail voice contract fixture v2 — tools layer (docs/VOICE-TOOLS.md §14). match \"partial\": types and order exact; given fields must match; others unchecked.",
+  "name": "tools-v2-short-intro",
+  "milestone": "S10",
+  "match": "exact",
+  "description": "Voice v2 (VOICE-UX-V2 §10.12, §11.2; the client sends voice.ui 'v2'): a short email (≤ 60 words) is introduced by being READ — `reading` { reason 'intro', lead \"From Parth Nikumbh —\" } (the reader speaks the lead, then the email, tinted in place) and no `speak intro` holding the body. After \"Archive it.\", the next short email the same way, after the receipt. The session's read cursor follows it like any read.",
+  "volatile": [
+    "undoUntil",
+    "undo.id",
+    "undo.expiresAt",
+    "undoId",
+    "summary",
+    "metrics",
+    "callId",
+    "results.at",
+    "pending.commitAt",
+    "pending.createdAt"
+  ],
+  "setup": {
+    "now": "2026-11-27T15:38:00.000Z",
+    "tz": "America/New_York",
+    "userEmail": "greg@example.com",
+    "toolset": "v2",
+    "threads": [
+      {
+        "id": "fx-parth",
+        "from": "Parth Nikumbh <parth@example.edu>",
+        "subject": "Thanks for the class",
+        "labels": [
+          "INBOX",
+          "UNREAD"
+        ],
+        "date": "2026-11-26T22:00:00.000Z",
+        "body": "Hi Greg,\n\nThanks for a great class today. Could we talk about my final project during office hours on Thursday?\n\nBest,\nParth"
+      },
+      {
+        "id": "fx-bob",
+        "from": "Bob Stone <bob@corp.com>",
+        "subject": "Lunch Friday?",
+        "labels": [
+          "INBOX",
+          "UNREAD"
+        ],
+        "date": "2026-11-27T10:00:00.000Z",
+        "body": "Are you free for lunch on Friday? The usual place at noon."
+      }
+    ]
+  },
+  "turns": [
+    {
+      "request": {
+        "sessionId": "voice:fx-v2-short",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "event": "open",
+        "focus": {
+          "folder": "inbox",
+          "threadId": "fx-parth",
+          "queue": [
+            "fx-parth",
+            "fx-bob"
+          ],
+          "index": 0,
+          "queueSource": "folder"
+        },
+        "voice": {
+          "attention": "eyes-free",
+          "turnId": "fx-v2-short-open",
+          "ui": "v2"
+        }
+      },
+      "events": [
+        {
+          "type": "focus",
+          "focus": {
+            "folder": "inbox",
+            "threadId": "fx-parth",
+            "queue": [
+              "fx-parth",
+              "fx-bob"
+            ],
+            "index": 0,
+            "queueSource": "voice",
+            "handled": []
+          }
+        },
+        {
+          "type": "item",
+          "header": {
+            "threadId": "fx-parth",
+            "from": {
+              "name": "Parth Nikumbh",
+              "email": "parth@example.edu"
+            },
+            "subject": "Thanks for the class",
+            "date": 1795730400000,
+            "snippet": "Hi Greg,\n\nThanks for a great class today. Could we talk abou",
+            "messageCount": 1,
+            "unread": true,
+            "starred": false,
+            "hasAttachments": false,
+            "latestMessageId": "fx-parth-m1",
+            "inInbox": true,
+            "wordCount": 22,
+            "hasUnsubscribe": false,
+            "hasDraft": false,
+            "imageCount": 0,
+            "position": {
+              "index": 1,
+              "total": 2
+            },
+            "readState": {
+              "seen": false,
+              "newCount": 1
+            }
+          }
+        },
+        {
+          "type": "reading",
+          "plan": {
+            "version": 1,
+            "threadId": "fx-parth",
+            "which": "latest",
+            "messages": [
+              {
+                "messageId": "fx-parth-m1",
+                "from": "Parth Nikumbh",
+                "blocks": [
+                  {
+                    "kind": "paragraph",
+                    "sentences": [
+                      "Hi Greg,"
+                    ]
+                  },
+                  {
+                    "kind": "paragraph",
+                    "sentences": [
+                      "Thanks for a great class today.",
+                      "Could we talk about my final project during office hours on Thursday?"
+                    ]
+                  },
+                  {
+                    "kind": "paragraph",
+                    "sentences": [
+                      "Best, Parth"
+                    ]
+                  }
+                ],
+                "words": 22,
+                "images": 0
+              }
+            ],
+            "words": 22,
+            "hash": "173:btkntx"
+          },
+          "startAt": {
+            "message": 0,
+            "block": 0,
+            "sentence": 0
+          },
+          "reason": "intro",
+          "lead": "From Parth Nikumbh —"
+        },
+        {
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    },
+    {
+      "request": {
+        "sessionId": "voice:fx-v2-short",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "text": "Archive it.",
+        "voice": {
+          "attention": "eyes-free",
+          "turnId": "fx-v2-short-1",
+          "ui": "v2",
+          "displayedThreadId": "fx-parth"
+        }
+      },
+      "events": [
+        {
+          "type": "tool_started",
+          "name": "mail_act",
+          "label": "Archiving…",
+          "threadId": "fx-parth",
+          "callId": "toolu_reflex_volatile",
+          "action": "archive"
+        },
+        {
+          "type": "action",
+          "action": "archive",
+          "threadIds": [
+            "fx-parth"
+          ],
+          "label": "Archived 'Thanks for the class' from Parth Nikumbh",
+          "undoUntil": 1795793885000,
+          "undo": {
+            "id": "u-volatile",
+            "expiresAt": 1795794480000
+          }
+        },
+        {
+          "type": "speak",
+          "text": "Archived.",
+          "kind": "ack",
+          "ref": {
+            "threadId": "fx-parth"
+          },
+          "earcon": "done"
+        },
+        {
+          "type": "focus",
+          "focus": {
+            "folder": "inbox",
+            "threadId": "fx-bob",
+            "queue": [
+              "fx-parth",
+              "fx-bob"
+            ],
+            "index": 1,
+            "queueSource": "voice",
+            "handled": [
+              "fx-parth"
+            ]
+          }
+        },
+        {
+          "type": "navigate",
+          "target": {
+            "kind": "thread",
+            "threadId": "fx-bob"
+          }
+        },
+        {
+          "type": "item",
+          "header": {
+            "threadId": "fx-bob",
+            "from": {
+              "name": "Bob Stone",
+              "email": "bob@corp.com"
+            },
+            "subject": "Lunch Friday?",
+            "date": 1795773600000,
+            "snippet": "Are you free for lunch on Friday? The usual place at noon.",
+            "messageCount": 1,
+            "unread": true,
+            "starred": false,
+            "hasAttachments": false,
+            "latestMessageId": "fx-bob-m1",
+            "inInbox": true,
+            "wordCount": 12,
+            "hasUnsubscribe": false,
+            "hasDraft": false,
+            "imageCount": 0,
+            "position": {
+              "index": 2,
+              "total": 2
+            },
+            "readState": {
+              "seen": false,
+              "newCount": 1
+            }
+          }
+        },
+        {
+          "type": "tool_finished",
+          "name": "mail_act",
+          "label": "Archiving…",
+          "ok": true,
+          "summary": "volatile",
+          "threadId": "fx-parth",
+          "callId": "toolu_reflex_volatile",
+          "action": "archive",
+          "trace": "Archived 'Thanks for the class' from Parth Nikumbh"
+        },
+        {
+          "type": "reading",
+          "plan": {
+            "version": 1,
+            "threadId": "fx-bob",
+            "which": "latest",
+            "messages": [
+              {
+                "messageId": "fx-bob-m1",
+                "from": "Bob Stone",
+                "blocks": [
+                  {
+                    "kind": "paragraph",
+                    "sentences": [
+                      "Are you free for lunch on Friday?",
+                      "The usual place at noon."
+                    ]
+                  }
+                ],
+                "words": 12,
+                "images": 0
+              }
+            ],
+            "words": 12,
+            "hash": "85:1vz50vq"
+          },
+          "startAt": {
+            "message": 0,
+            "block": 0,
+            "sentence": 0
+          },
+          "reason": "intro",
+          "lead": "Next, from Bob Stone —"
+        },
+        {
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    }
+  ]
+}

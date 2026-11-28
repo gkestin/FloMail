@@ -7,6 +7,7 @@
  *   flight is never clobbered).
  */
 import type { NextRequest } from 'next/server';
+import { carryAdded } from '@/lib/agent/draft-builder';
 import { parseDraftPatch, parseFocusPatch, parseMode, readJson, requireSessionId } from '@/lib/agent/http';
 import { mergeFocus } from '@/lib/agent/loop';
 import { createSessionDoc, defaultFocus, getSession, newSession, replaceSessionFields } from '@/lib/agent/session';
@@ -41,7 +42,7 @@ export async function PATCH(req: NextRequest): Promise<Response> {
     // While a send is pending the client has no draft card and reports `null`; the stored draft is the
     // email about to go out and what Undo must restore, so it is not cleared here.
     const parsedDraft = parseDraftPatch(body.draft);
-    const draft = parsedDraft === null && session.pendingSend ? undefined : parsedDraft;
+    const draft = parsedDraft === null && session.pendingSend ? undefined : parsedDraft ? carryAdded(session.draft, parsedDraft) : parsedDraft;
     const focus = focusPatch ? mergeFocus(session.focus || defaultFocus(sessionId), focusPatch) : undefined;
     await replaceSessionFields(user.uid, sessionId, {
       focus,

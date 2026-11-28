@@ -189,6 +189,10 @@
             "position": {
               "index": 1,
               "total": 2
+            },
+            "readState": {
+              "seen": false,
+              "newCount": 1
             }
           }
         },
@@ -445,6 +449,11 @@
             "position": {
               "index": 1,
               "total": 5
+            },
+            "readState": {
+              "seen": true,
+              "newCount": 0,
+              "lastReadAt": 1795705200000
             }
           }
         },
@@ -456,7 +465,8 @@
           "summary": "volatile",
           "threadId": "fx-parth",
           "callId": "toolu_fx_search_queue",
-          "trace": "Searched all mail: from Registrar → 5 results"
+          "trace": "Searched all mail: from Registrar → 5 results",
+          "note": "Found 5 from Registrar"
         },
         {
           "type": "speak",
@@ -587,6 +597,11 @@
             "position": {
               "index": 2,
               "total": 5
+            },
+            "readState": {
+              "seen": true,
+              "newCount": 0,
+              "lastReadAt": 1795186800000
             }
           }
         },

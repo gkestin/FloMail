@@ -24,9 +24,10 @@ import { mailOf, restMailBackend, type MailBackend } from './mail-backend';
 import { adminDb } from '@/lib/server/firebase-admin';
 import { topUpPeople } from './people';
 import { lastListOf, listLines } from './tools/results';
+import { carryAdded } from './draft-builder';
 import { pendingView } from './tools/unsubscribe';
 import { isClaimed, newestPending, pendingUnsubscribesOf } from './pending';
-import { buildPagePlan } from './read-plan';
+import { buildPagePlan, buildReadPlan, firstPlace, type ReadPlace, type ReadPlan } from './read-plan';
 import { getCachedBrief } from '@/lib/intelligence/brief';
 import { briefToSpoken } from '@/lib/intelligence/brief-text';
 import { getAccessTokenForUser } from '@/lib/server/google-tokens';
@@ -34,7 +35,7 @@ import type { ClientTurnMetrics, ServerTurnMetrics, VoiceTurnEvent, VoiceTurnExt
 import { loadStableUserContext, loadThreadContactNotes, loadVoiceStyle, touchFocusThreadContacts } from './context';
 import { recordAgentError, recordTurnMetrics } from './diagnostics';
 import type { EventSink } from './events';
-import { introNow } from './intros';
+import { introNow, summaryOf } from './intros';
 import {
   appendAssistant,
   appendToolResults,
@@ -67,7 +68,8 @@ import { cardCall, cardNote, failureWords, retryFor } from './card-actions';
 import { gateCall, gateKindOf } from './gate';
 import { emailLinks } from './links';
 import { offerRun } from './offers';
-import { failureLine } from './speech-policy';
+import { failureLine, INTRO_VERBATIM_MAX_WORDS } from './speech-policy';
+import { introFacts } from './item';
 import { asData, plainLabel } from './text';
 import { describeThread, spokenFirstName } from './tools/helpers';
 import { findRun, joinRun, replayRun, runInterrupted, runKey, runSink, startRun, supersedeOrphans, type TurnRun } from './turn-runs';
@@ -82,6 +84,7 @@ import type {
   AgentMode,
   AgentSession,
   Earcon,
+  EmailSummary,
   HistoryToolCall,
   LastOffer,
   LedgerEntry,
@@ -90,6 +93,7 @@ import type {
   SessionFocus,
   SpeakKind,
   SpeakRef,
+  SpokenSummary,
   ToolResult,
   UIEvent,
 } from './types';
@@ -268,7 +272,7 @@ function applyDraftPatch(session: AgentSession, patch: EmailDraft | null | undef
   // While a send is pending the screen shows no draft card, so the client reports `null` — but the
   // stored draft IS the email about to go out, and what Undo must put back. Never drop it here.
   if (patch === null && session.pendingSend) return;
-  session.draft = patch ?? undefined;
+  session.draft = patch ? carryAdded(session.draft, patch) : undefined;
   dirty.add('draft');
 }
 
@@ -317,7 +321,7 @@ function buildContext(params: ContextParams, session: AgentSession, accessToken:
 }
 
 /** Fields another request may have changed meanwhile: the document wins unless this request set them. */
-const DOC_WINS_UNLESS_DIRTY = ['draft', 'focus', 'segment', 'receipts', 'lastOffer', 'readCursor', 'pendingBatch', 'results', 'lastList', 'previousVoiceSessionAt', 'voiceStartedAt', 'web', 'page'] as const;
+const DOC_WINS_UNLESS_DIRTY = ['draft', 'focus', 'segment', 'receipts', 'lastOffer', 'readCursor', 'pendingBatch', 'results', 'lastList', 'previousVoiceSessionAt', 'voiceStartedAt', 'web', 'page', 'lastSummary'] as const;
 
 /**
  * What to store, given this request's session (`mine`) and the document as it
@@ -487,6 +491,23 @@ interface TurnState {
   offered: ReadonlySet<string>;
   /** The user's words this turn (model and reflex paths): what the T5 gate holds the model's calls to. */
   userText?: string;
+  /** A call of the previous step moved the focus to this email and said no intro: the next model words introduce it (assistant_text.purpose 'intro'). */
+  introDue?: string;
+  /** A call changed something this turn (a receipt, a draft …): short model words after it are an ack (purpose 'ack', §11.4). */
+  acted?: boolean;
+}
+
+/** Model words that are only an acknowledgement ("Done.", "Archived it.") — ≤ ACK_MAX_WORDS, no question. */
+const ACK_MAX_WORDS = 6;
+export function isShortAck(text: string): boolean {
+  const t = text.trim();
+  return !!t && !t.includes('?') && t.split(/\s+/).length <= ACK_MAX_WORDS;
+}
+
+/** assistant_text.purpose for model words of this step (VOICE-UX-V2 §10.19, §11.4). */
+function purposeOf(state: TurnState, about: string | null, text: string): 'intro' | 'ack' | undefined {
+  if (state.introDue && state.introDue === about) return 'intro';
+  return state.acted && isShortAck(text) ? 'ack' : undefined;
 }
 
 const sessionTails = new Map<string, Promise<void>>();
@@ -697,7 +718,8 @@ async function executeToolCall(ctx: AgentContext, call: HistoryToolCall, run?: I
   const retry = !ok && result.retryable && ctx.mode === 'voice' ? retryFor(internal.name, args, threadId) : undefined;
   const what = ok ? undefined : await failureWhat(ctx, internal, result, threadId);
   const trace = result.trace ?? (ok ? logged : undefined);
-  ctx.emit({ type: 'tool_finished', name: call.name, label, ok, summary, threadId, ...ids, ...(retry ? { retry } : {}), ...(what ? { what } : {}), ...(trace ? { trace } : {}) });
+  const note = ok ? result.note : undefined;
+  ctx.emit({ type: 'tool_finished', name: call.name, label, ok, summary, threadId, ...ids, ...(retry ? { retry } : {}), ...(what ? { what } : {}), ...(trace ? { trace } : {}), ...(note ? { note } : {}) });
   if (!ok) console.warn('[agent/loop] tool failed', internal.name, result.content);
   // "It" meant the email on screen only until the focus moves: a further call acts on the focus.
   if (ctx.session.focus.threadId !== focusBefore) ctx.pronounThreadId = undefined;
@@ -728,19 +750,44 @@ function maybeEmitModelNotice(ctx: AgentContext, notice: string | undefined): vo
  * an `ack` may be sound only ('' + earcon). Text: plain assistant text (acks are
  * voice only). Every word said is recorded as what the agent said this turn.
  */
-function say(state: TurnState, text: string, kind: SpeakKind = 'canned', ref?: SpeakRef, earcon?: Earcon): void {
+function say(state: TurnState, text: string, kind: SpeakKind = 'canned', ref?: SpeakRef, earcon?: Earcon, summary?: EmailSummary): void {
   const line = text.trim();
   // The intro of an email in a results set being walked names its row (the client's T1 bar follows the audio).
   if (kind === 'intro' && ref?.threadId && !ref.row) ref = withResultsRow(state.ctx.session, ref);
   if (!line && !(earcon && state.ctx.mode === 'voice')) return;
   if (state.ctx.mode === 'voice') {
-    state.ctx.emit({ type: 'speak', text: line, kind, ...(ref ? { ref } : {}), ...(earcon ? { earcon } : {}) });
+    const spoken = summary ? spokenSummary(line, summary) : null;
+    state.ctx.emit({ type: 'speak', text: line, kind, ...(ref ? { ref } : {}), ...(earcon ? { earcon } : {}), ...(spoken ? { summary: spoken } : {}) });
+    // "Where does it say that?" on a later turn points at what was heard (tools/read.ts show_passage).
+    if (spoken && ref?.threadId) state.ctx.patchSession({ lastSummary: { threadId: ref.threadId, messageId: spoken.messageId, sentences: spoken.sentences, at: Date.now() } });
   } else if (kind !== 'ack') {
     state.ctx.emit({ type: 'assistant_text', text: line, final: true });
   } else {
     return;
   }
   if (line) state.spoken.push(line);
+}
+
+/**
+ * The summary as spoken in `text` (VOICE-UX-V2 §12.7.1): each sentence's exact range, in order
+ * (the "From Maya —" prefix outside them). Null when the line does not speak every sentence as
+ * written (another line, a cut one) — then no sentence is claimed.
+ */
+export function spokenSummary(text: string, summary: EmailSummary): SpokenSummary | null {
+  const spans: Array<[number, number]> = [];
+  const sentences: EmailSummary['sentences'] = [];
+  let from = 0;
+  for (const s of summary.sentences) {
+    let said = s.text;
+    let at = text.indexOf(said, from);
+    // The short-intro style capitalizes the line's first letter (speech-policy introLine).
+    if (at < 0 && !spans.length) at = text.indexOf((said = `${s.text.charAt(0).toUpperCase()}${s.text.slice(1)}`), from);
+    if (at < 0) return null;
+    spans.push([at, at + said.length]);
+    sentences.push(said === s.text ? s : { ...s, text: said });
+    from = at + said.length;
+  }
+  return spans.length ? { ...summary, sentences, spans } : null;
 }
 
 /** The row of the walked results set that `ref.threadId` is, when there is one. */
@@ -764,10 +811,47 @@ function cannedOf(result: ToolResult): CannedLine[] {
  * now in focus. Lines without a ref are one segment (as always); a line tied to a results set or
  * row is its own segment, so the screen can follow it.
  */
-function sayToolEnding(state: TurnState, spoken: CannedLine[], intro: ToolResult['intro']): void {
+async function sayToolEnding(state: TurnState, spoken: CannedLine[], intro: ToolResult['intro']): Promise<void> {
   if (spoken.length && spoken.every((l) => !l.ref)) say(state, spoken.map((l) => l.text).join(' '));
   else for (const l of spoken) say(state, l.text, 'canned', l.ref);
-  if (intro) say(state, intro.text, 'intro', { threadId: intro.threadId });
+  if (intro) await sayIntro(state, intro.threadId, intro.text);
+}
+
+/**
+ * A short email's intro is the email itself, read (VOICE-UX-V2 §10.12, §11.2): when the intro
+ * line is "<prefix> — <the latest message's body verbatim>" (≤ 60 words, speech-policy.ts
+ * introLine), the read plan of that message with the prefix as the reader's lead ("From
+ * Parth —"). Null for any other line (a summary, "Ready when you are."). Pure.
+ */
+export function introReadOf(thread: EmailThread, userEmail: string, text: string): { plan: ReadPlan; startAt: ReadPlace; lead?: string } | null {
+  const facts = introFacts(thread, userEmail);
+  if (!facts || facts.words === 0 || facts.words > INTRO_VERBATIM_MAX_WORDS) return null;
+  const body = facts.body.trim();
+  const cut = text.indexOf(' — ');
+  const content = (cut >= 0 ? text.slice(cut + 3) : text).trim();
+  if (!body || content !== body) return null;
+  const plan = buildReadPlan(thread, { which: 'latest' });
+  const startAt = firstPlace(plan);
+  if (!startAt) return null;
+  return { plan, startAt, ...(cut >= 0 ? { lead: `${text.slice(0, cut).trim()} —` } : {}) };
+}
+
+/**
+ * Speaks the intro of `threadId`. Voice on a v2 screen, a short email: a `reading` (reason 'intro', the lead
+ * "From Parth —") instead of a `speak` — the reader says the lead, then the email, tinted in
+ * place; the lane gets "Read Parth’s email" (the client's note). Otherwise a `speak intro`.
+ */
+async function sayIntro(state: TurnState, threadId: string, text: string): Promise<void> {
+  const { ctx } = state;
+  // Only a v2 screen reads the email in place (C0.1 voice.ui); the v1 screen keeps the speak intro.
+  const thread = ctx.mode === 'voice' && state.params.voice?.ui === 'v2' ? await ctx.getThread(threadId).catch(() => null) : null;
+  const read = thread ? introReadOf(thread, ctx.userEmail, text) : null;
+  if (!read) return say(state, text, 'intro', { threadId }, undefined, summaryOf(ctx, threadId));
+  ctx.emit({ type: 'reading', plan: read.plan, startAt: read.startAt, reason: 'intro', ...(read.lead ? { lead: read.lead } : {}) });
+  const messageId = read.plan.messages[0]?.messageId;
+  ctx.patchSession({ readCursor: { threadId, which: read.plan.which, ...(messageId ? { messageId } : {}), hash: read.plan.hash, place: read.startAt, at: Date.now(), state: 'reading' } });
+  // What the user heard is the agent's words of this turn (the conversation remembers the email was read out).
+  state.spoken.push(text.trim());
 }
 
 // ---------------------------------------------------------------------------
@@ -1057,6 +1141,7 @@ async function runToolCalls(state: TurnState, calls: HistoryToolCall[], early: R
   const finish = (call: HistoryToolCall, run: ToolRun): void => {
     const { result, internal } = run;
     outcomes.push({ id: call.id, content: result.content, isError: isFailure(result) });
+    if (!isFailure(result) && !getTool(internal.name)?.readOnly) state.acted = true;
     if (WEB_TOOLS.has(internal.name) && !isFailure(result)) ctx.session.segment.webTainted = true;
     if (result.endTurn) {
       endTurn = true;
@@ -1126,7 +1211,10 @@ async function runToolCalls(state: TurnState, calls: HistoryToolCall[], early: R
     finish(call, run);
   }
   // Speak first: the canned line and the intro must not wait for bookkeeping.
-  if (endTurn) sayToolEnding(state, canned, intro);
+  if (endTurn) await sayToolEnding(state, canned, intro);
+  // The focus moved and no tool introduced the new email: the model's next words do (purpose 'intro').
+  const focusNow = ctx.session.focus.threadId;
+  state.introDue = !endTurn && !interrupted && focusNow && focusNow !== focusBefore ? focusNow : undefined;
   await handover(state, focusBefore, outcomes, endTurn || interrupted);
   // What the app said for the tools (acks, canned lines, the intro) is the assistant's words of this turn.
   const appSaid = state.spoken.slice(said).join(' ');
@@ -1165,7 +1253,9 @@ async function runModelSteps(state: TurnState, system: string): Promise<void> {
         maxTokens: MAX_TOKENS,
         signal: params.signal,
         onText: (delta) => {
-          ctx.emit({ type: 'assistant_text', text: delta, final: false, threadId: about, ...(webId ? { webId } : {}) });
+          // The purpose of the words so far (provisional; the final event decides).
+          const purpose = purposeOf(state, about, partial + delta);
+          ctx.emit({ type: 'assistant_text', text: delta, final: false, threadId: about, ...(webId ? { webId } : {}), ...(purpose ? { purpose } : {}) });
           params.onSpokenDelta?.(!partial && state.spoken.length ? ` ${delta}` : delta);
           partial += delta;
         },
@@ -1187,9 +1277,11 @@ async function runModelSteps(state: TurnState, system: string): Promise<void> {
     }
     timer.modelCall(resolved.modelId, step, callStartedAt);
     if (step.text) {
-      ctx.emit({ type: 'assistant_text', text: step.text, final: true, threadId: about, ...(webId ? { webId } : {}) });
+      const purpose = purposeOf(state, about, step.text);
+      ctx.emit({ type: 'assistant_text', text: step.text, final: true, threadId: about, ...(webId ? { webId } : {}), ...(purpose ? { purpose } : {}) });
       state.spoken.push(step.text);
     }
+    state.introDue = undefined; // only the step right after the move introduces
     const index = appendAssistant(seg, step.text, step.toolCalls);
     if (!step.toolCalls.length) break;
     if (index >= 0 && step.carried.length) carry.set(index, step.carried);
@@ -1257,7 +1349,18 @@ function reflexFor(state: TurnState, text: string): ReflexAction | null {
     list: listState(session),
     onPage: session.focus.subject === 'page',
     webJustShown: session.focus.subject !== 'page' && lastListOf(session, Date.now())?.kind === 'web' && Date.now() - (session.lastList?.at ?? 0) < 2 * 60_000,
+    hasSummary: hasSummaryOnScreen(state),
   });
+}
+
+/** A summary of the email on screen was spoken (session.lastSummary) or the client reports one of its sentences. */
+function hasSummaryOnScreen(state: TurnState): boolean {
+  const { session } = state.ctx;
+  const threadId = state.ctx.pronounThreadId || session.focus.threadId;
+  if (!threadId) return false;
+  if (state.params.voice?.summarySentence?.threadId === threadId) return true;
+  const last = session.lastSummary;
+  return !!last && last.threadId === threadId && last.sentences.some((s) => !!s.quote);
 }
 
 /** The most recent list for ordinals: its kind and size (mail results or web sources). */
@@ -1297,13 +1400,13 @@ async function runReflexTool(state: TurnState, call: HistoryToolCall, run: Inter
     const failure = await failureSpeech(state, internal, result, about);
     say(state, failure.text, 'canned', failure.ref, failure.earcon);
   } else {
-    sayToolEnding(state, cannedOf(result), result.intro);
+    await sayToolEnding(state, cannedOf(result), result.intro);
   }
   const focusNow = ctx.session.focus.threadId;
   if (!result.intro && !result.endTurn && focusNow && focusNow !== focusBefore) {
     // No model here to introduce the email that came on screen: its intro is written now (fast model, or code).
     const intro = await introNow(ctx, focusNow, internal.name === 'go_to_previous_email' || internal.name === 'go_back' ? 'back' : true);
-    if (intro) say(state, intro, 'intro', { threadId: focusNow });
+    if (intro) await sayIntro(state, focusNow, intro);
   }
   return result;
 }
@@ -1422,7 +1525,7 @@ async function runEventTurn(state: TurnState, event: VoiceTurnEvent): Promise<vo
   const arrival = threadId ? await arriveAt(ctx, threadId) : undefined;
   if (!threadId) say(state, await briefLine(ctx.uid, ctx.now.getTime()));
   else if (event === 'open' && alreadyCovered) say(state, READY_LINE);
-  else say(state, introLineFor(ctx, arrival, false) ?? (await introNow(ctx, threadId, false)) ?? READY_LINE, 'intro', { threadId });
+  else await sayIntro(state, threadId, introLineFor(ctx, arrival, false) ?? (await introNow(ctx, threadId, false)) ?? READY_LINE);
   const lead = await ensureOpened(state);
   appendUserBlocks(seg, [...lead, textBlock(EVENT_NOTES[event])]);
   appendAssistant(seg, state.spoken.join(' '));
@@ -1596,6 +1699,7 @@ async function executeTurn(params: RunTurnParams, turnId: string | undefined, ru
         // Brief (looking) or Full (listening only), as the client measured it; absent = Full (VOICE-UX §10).
         ctx.attention = params.voice?.attention;
         ctx.reading = params.voice?.reading;
+        ctx.summarySentence = params.voice?.summarySentence;
         ctx.voiceStyle = await style;
         // "It" / "this" = the email whose card the user saw when they started speaking (VOICE-UX §16.6b).
         const shown = params.voice?.displayedThreadId;

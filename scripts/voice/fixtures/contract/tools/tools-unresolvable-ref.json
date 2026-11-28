@@ -146,6 +146,10 @@
             "position": {
               "index": 1,
               "total": 1
+            },
+            "readState": {
+              "seen": false,
+              "newCount": 1
             }
           }
         },
@@ -304,7 +308,8 @@
           "summary": "volatile",
           "threadId": "fx-parth",
           "callId": "toolu_fx_bad_ref_search",
-          "trace": "Searched all mail: from Maya Chen, about “lab” → 2 results"
+          "trace": "Searched all mail: from Maya Chen, about “lab” → 2 results",
+          "note": "Found 2 from Maya about lab"
         },
         {
           "type": "speak",

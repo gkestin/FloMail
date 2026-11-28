@@ -15,6 +15,7 @@ import { newestPending } from '../pending';
 import { catchUpArgs } from './results';
 import { sendEmailTool } from './send';
 import { setVoicePreferenceTool } from './preference';
+import { ADDED_FIELD } from '../draft-builder';
 
 export type ToolsetId = 'v1' | 'v2';
 
@@ -200,16 +201,22 @@ export const readAloudTool: AgentTool = {
 
 export const getEmailTool: AgentTool = {
   name: 'get_email',
-  description: 'The text of the email on screen, for your own answer (quotes and signatures removed). message: "last" (default), "all", 1-based index or id. show "summary" with your 2–4 sentence summary puts it on the card.',
+  description:
+    'The text of the email on screen, for your own answer (quotes and signatures removed). message: "last" (default), "all", 1-based index or id. show "summary" with your 2–4 sentence summary puts it on the card. show "source" ("where does it say that?") shows the email marked at the passage (ends your turn; the app speaks): sentence = which sentence of the AI summary last spoken (1-based), or about = its words, or quote = exact words of the email.',
   input_schema: schema({
     message: { type: 'string' },
-    show: { type: 'string', enum: ['summary'] },
+    show: { type: 'string', enum: ['summary', 'source'] },
     summary: { type: 'string' },
+    sentence: { type: 'integer' },
+    about: { type: 'string' },
+    quote: { type: 'string' },
   }),
-  statusLabel: 'Reading the thread…',
+  statusLabel: (args) => (args.show === 'source' ? 'Finding it…' : 'Reading the thread…'),
+  startLabel: 'Reading the thread…',
   readOnly: true,
   route(args) {
     if (str(args, 'show') === 'summary') return { name: 'show_summary', args: { summary: str(args, 'summary') || '', ...pick(args, ['source_message_ids']) } };
+    if (str(args, 'show') === 'source') return { name: 'show_passage', args: pick(args, ['sentence', 'about', 'quote']) };
     return { name: 'get_email_content', args: str(args, 'message') ? { message_number: str(args, 'message') } : {} };
   },
   execute: routedOnly,
@@ -229,6 +236,7 @@ export const draftTool: AgentTool = {
       bcc: { type: 'string' },
       subject: { type: 'string' },
       body: { type: 'string' },
+      added: ADDED_FIELD,
       careful: { type: 'boolean', description: 'A long or delicate message.' },
     },
     ['action'],
@@ -238,7 +246,7 @@ export const draftTool: AgentTool = {
   statusLabel: 'Drafting…',
   route(args) {
     const action = str(args, 'action') || 'reply';
-    const fields = pick(args, ['to', 'cc', 'bcc', 'subject', 'body']);
+    const fields = pick(args, ['to', 'cc', 'bcc', 'subject', 'body', 'added']);
     if (action === 'revise') return { name: 'update_draft', args: fields };
     if (action === 'discard') return { name: 'discard_draft', args: {} };
     if (action === 'show') return { name: 'get_draft_content', args: {} };
@@ -477,8 +485,9 @@ export const V1_TO_V2: Readonly<Record<string, Alias>> = {
   read_page: (a) => ({ name: 'read_aloud', args: { what: a.resume === true ? 'resume' : 'page' } }),
   get_email_content: (a) => ({ name: 'get_email', args: str(a, 'message_number') ? { message: str(a, 'message_number') } : {} }),
   show_summary: (a) => ({ name: 'get_email', args: { show: 'summary', summary: str(a, 'summary') || '' } }),
-  prepare_draft: (a) => ({ name: 'draft', args: { action: str(a, 'type') === 'new' ? 'new' : str(a, 'type') === 'forward' ? 'forward' : 'reply', ...pick(a, ['to', 'cc', 'bcc', 'subject', 'body']) } }),
-  update_draft: (a) => ({ name: 'draft', args: { action: 'revise', ...pick(a, ['to', 'cc', 'bcc', 'subject', 'body']) } }),
+  show_passage: (a) => ({ name: 'get_email', args: { show: 'source', ...pick(a, ['sentence', 'about', 'quote']) } }),
+  prepare_draft: (a) => ({ name: 'draft', args: { action: str(a, 'type') === 'new' ? 'new' : str(a, 'type') === 'forward' ? 'forward' : 'reply', ...pick(a, ['to', 'cc', 'bcc', 'subject', 'body', 'added']) } }),
+  update_draft: (a) => ({ name: 'draft', args: { action: 'revise', ...pick(a, ['to', 'cc', 'bcc', 'subject', 'body', 'added']) } }),
   discard_draft: () => ({ name: 'draft', args: { action: 'discard' } }),
   get_draft_content: () => ({ name: 'draft', args: { action: 'show' } }),
   send_email: (a) => ({ name: 'send_email', args: { confirm: str(a, 'confirm') || 'confirmed' } }),

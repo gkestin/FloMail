@@ -146,6 +146,10 @@
             "position": {
               "index": 1,
               "total": 2
+            },
+            "readState": {
+              "seen": false,
+              "newCount": 1
             }
           }
         },
@@ -399,7 +403,8 @@
           "threadId": "fx-parth",
           "callId": "toolu_reflex_volatile",
           "action": "open",
-          "trace": "Opened weather.com"
+          "trace": "Opened weather.com",
+          "note": "Opened weather.com"
         },
         {
           "type": "speak",
@@ -510,7 +515,8 @@
           "threadId": "fx-parth",
           "callId": "toolu_reflex_volatile",
           "action": "page",
-          "trace": "Read weather.com aloud"
+          "trace": "Read weather.com aloud",
+          "note": "Read weather.com"
         },
         {
           "type": "turn_metrics",

@@ -11,7 +11,8 @@
  */
 import { getCachedBrief } from '@/lib/intelligence/brief';
 import type { EmailThread } from '@/types';
-import { cachedIntroFor } from '../intros';
+import { cachedIntroEntry } from '../intros';
+import { readStateOf } from '../intro-text';
 import { gistOf, introFacts, itemHeader } from '../item';
 import { introLine, introPrefix } from '../speech-policy';
 import type { AgentContext, InboxBrief, SessionFocus } from '../types';
@@ -127,17 +128,20 @@ export interface Arrival {
  */
 export async function arriveAt(ctx: AgentContext, threadId: string): Promise<Arrival> {
   const voice = ctx.mode === 'voice';
-  const [thread, cachedIntro, brief] = await Promise.all([
+  const [thread, cached, brief] = await Promise.all([
     ctx.getThread(threadId).catch(() => null),
-    voice ? cachedIntroFor(ctx, threadId).catch(() => null) : Promise.resolve(null),
+    voice ? cachedIntroEntry(ctx, threadId).catch(() => null) : Promise.resolve(null),
     voice ? briefOnce(ctx) : Promise.resolve(null),
   ]);
+  const cachedIntro = cached?.line ?? null;
   if (voice && thread) {
     const header = itemHeader(thread, {
       focus: ctx.session.focus,
       gist: gistOf(cachedIntro),
       brief: brief?.items.find((i) => i.threadId === threadId) ?? null,
       draftThreadId: ctx.session.draft?.threadId,
+      summary: cached?.summary,
+      readState: readStateOf(thread, ctx.userEmail),
     });
     if (header) ctx.emit({ type: 'item', header });
   }

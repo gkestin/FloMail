@@ -21,10 +21,10 @@ import { messageBodyText } from '../prompt';
 import { draftSignature } from '../memory';
 import { plainLabel, splitParagraphs, stripQuotedAndSignature, wordCount } from '../text';
 import { buildReadPlan, firstPlace, isPlace, paragraphsOf, sentencesOf, step, wordsFrom, type ReadPlace, type ReadPlan, type ReadWhich } from '../read-plan';
-import { changedSentences, isBrief, numberWord, sendQuestion } from '../speech-policy';
+import { addedClause, changedSentences, isBrief, numberWord, sendQuestion } from '../speech-policy';
 import type { AgentContext, AgentTool, ReadCursor, ToolResult } from '../types';
 import { currentDraft } from './draft';
-import { boolArg, describeThread, draftThread, fail, isToolResult, requireTargetThread, stringArg } from './helpers';
+import { boolArg, describeThread, draftThread, fail, isToolResult, requireTargetThread, spokenOtherName, stringArg } from './helpers';
 
 /** At most this many spoken parts of a draft per read-back. */
 export const MAX_PARTS_PER_READ = 40;
@@ -160,11 +160,17 @@ async function readEmailAloud(ctx: AgentContext, args: Record<string, unknown>):
   return {
     content: `Reading ${words} words aloud (${scope}, word for word from the source${reason === 'resume' ? ', from where the user stopped' : ''}). The app reads it and the user controls it (pause, go on, repeat, skip); do not read, summarise or continue it yourself.`,
     endTurn: true,
+    ...(reason === 'tool' ? { note: `Read ${possessive(spokenOtherName(thread, ctx.userEmail))} email${plan.messages.length > 1 ? ` · ${plan.messages.length} messages` : ''}` } : {}),
   };
 }
 
+/** "Maya’s", "James’" — a possessive for a lane note (the typographic apostrophe, as the client's own notes). */
+export function possessive(name: string): string {
+  return /s$/i.test(name) ? `${name}’` : `${name}’s`;
+}
+
 /** How to say a recipient: the name the thread knows them by (any message that names them), else the mailbox name. */
-function nameFor(address: string, thread: EmailThread | null): string {
+export function nameFor(address: string, thread: EmailThread | null): string {
   const lower = address.toLowerCase();
   const seen = thread ? [...thread.messages.flatMap((m) => [m.from, ...m.to, ...(m.cc || [])]), ...thread.participants] : [];
   const named = seen.find((p) => p.email.toLowerCase() === lower && p.name?.trim());
@@ -237,16 +243,22 @@ async function readDraftAloud(ctx: AgentContext, args: Record<string, unknown>):
   });
   if (all.length > parts.length) ctx.emit({ type: 'speak', text: 'The rest of the draft is on screen.', kind: 'canned' });
   const question = sendQuestionFor(current.draft, thread);
-  const words = parts.reduce((n, p) => n + wordCount(p), 0) + wordCount(question);
+  // Full: the phrases the AI added (the user did not say them) in one clause before the question (§11.5);
+  // after an edit, only the ones the edit added. Brief: the card marks them.
+  const announced = new Set(read ? [] : ctx.draftRevision?.before.added ?? []);
+  const clause = isBrief(ctx.attention) ? null : addedClause((current.draft.added ?? []).filter((p) => !announced.has(p)));
+  const asked = clause ? `${clause} ${question}` : question;
+  const words = parts.reduce((n, p) => n + wordCount(p), 0) + wordCount(asked);
   // The app's own literal question, about exactly this draft: the only way a bare "yes" may send (types.ts LastOffer).
   const heardInMs = words * MS_PER_WORD;
   const now = Date.now();
   ctx.patchSession({ lastOffer: { kind: 'send', threadId: ctx.session.focus.threadId, draftSig: draftSignature(current.draft), at: now + heardInMs, notBefore: now + heardInMs / 2 } });
   const said = parts.length ? `Reading ${words} words of the draft aloud (word for word)` : 'The draft is on screen; nothing of it was read aloud';
   return {
-    content: `${said}, then asking "${question}". The user can interrupt.`,
+    content: `${said}, then asking "${asked}". The user can interrupt.`,
     endTurn: true,
-    spoken: question,
+    spoken: asked,
+    ...(parts.length ? { note: read ? 'Read the draft' : ctx.draftRevision?.before ? 'Read the change' : 'Read the draft' } : {}),
   };
 }
 

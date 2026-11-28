@@ -1,12 +1,16 @@
 /**
  * Reading tools for the model's own reasoning: get_email_content (verbatim,
- * quotes + signatures stripped), show_summary (summary card with sources) and
- * get_session_ledger. Reading OUT LOUD is tools/read-aloud.ts.
+ * quotes + signatures stripped), show_summary (summary card with sources),
+ * show_passage ("where does it say that?") and get_session_ledger. Reading OUT
+ * LOUD is tools/read-aloud.ts.
  */
 import type { EmailMessage, EmailThread } from '@/types';
+import { locateQuote, readerText } from '../intro-text';
+import { cachedIntroEntry } from '../intros';
 import { messageBodyText } from '../prompt';
+import { isBrief } from '../speech-policy';
 import { stripQuotedAndSignature } from '../text';
-import type { AgentContext, AgentTool, ToolResult } from '../types';
+import type { AgentContext, AgentTool, SummarySentence, ToolResult } from '../types';
 import { currentThreadId, fail, isToolResult, ok, requireTargetThread, stringArg, stringArrayArg } from './helpers';
 
 const MAX_READ_CHARS = 6000;
@@ -55,6 +59,143 @@ async function showSummary(ctx: AgentContext, args: Record<string, unknown>): Pr
   ctx.log({ kind: 'summary', label: 'Showed a summary card', threadId });
   return ok('Summary card shown on screen. Speak or write the summary briefly now.');
 }
+
+// ---------------------------------------------------------------------------
+// "Where does it say that?" (VOICE-UX-V2 §12.7.1)
+// ---------------------------------------------------------------------------
+
+export interface PassagePick {
+  /** The passage as it stands in message `messageId`'s reader text. */
+  quote: string;
+  messageId?: string;
+  /** The summary sentence (0-based) it is the pointer of. */
+  sentence?: number;
+}
+
+export interface PassageAsk {
+  /** Exact words of the email the model quotes ("where does it say the room changed?"). */
+  quote?: string;
+  /** The summary sentence the user means, 0-based. */
+  sentence?: number;
+  /** Words of the summary sentence the user means ("where does it say the 14th?"). */
+  about?: string;
+  /** The sentence the client says the user last heard or tapped (voice.summarySentence), 0-based. */
+  heard?: number;
+}
+
+const ABOUT_STOP = new Set(['the', 'and', 'that', 'this', 'she', 'he', 'they', 'it', 'is', 'was', 'are', 'for', 'with', 'about', 'from', 'where', 'does', 'say', 'says', 'said', 'what', 'you', 'your', 'her', 'his', 'their', 'there', 'part']);
+
+function wordsOf(text: string): string[] {
+  return text.toLowerCase().replace(/['’]/g, '').split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 2 && !ABOUT_STOP.has(w));
+}
+
+/** The passage `quote` names in the thread (newest message first), as it stands there. */
+function locateInThread(thread: Pick<EmailThread, 'messages'>, quote: string, messageId?: string): { quote: string; messageId: string } | null {
+  const messages = messageId ? thread.messages.filter((m) => m.id === messageId) : [...thread.messages].reverse();
+  for (const m of messages) {
+    const hit = locateQuote(readerText(m), quote);
+    if (hit) return { quote: hit, messageId: m.id };
+  }
+  return null;
+}
+
+/** The sentence `about` names: the most shared words (≥ 1), the later sentence on a tie. */
+function sentenceAbout(sentences: SummarySentence[], about: string): number | undefined {
+  const asked = new Set(wordsOf(about));
+  let best: number | undefined;
+  let bestScore = 0;
+  sentences.forEach((s, i) => {
+    const score = wordsOf(`${s.text} ${s.quote ?? ''}`).filter((w) => asked.has(w)).length;
+    if (score > 0 && score >= bestScore) {
+      best = i;
+      bestScore = score;
+    }
+  });
+  return best;
+}
+
+/**
+ * The passage "where does it say that?" means, in this order: the model's own `quote` (exact words of
+ * the email, located in a message's reader text — a quote found nowhere points at nothing); the summary
+ * sentence asked for (`sentence`, or the one `about` names); the one the client reports as last heard or
+ * tapped; else the last sentence spoken. A sentence without a pointer, or whose quote is no longer in its
+ * message, points at nothing. Null: say so — never a nearby passage instead. Pure.
+ */
+export function pickPassage(thread: Pick<EmailThread, 'messages'>, sentences: SummarySentence[] | null, ask: PassageAsk): PassagePick | null {
+  const list = sentences ?? [];
+  if (ask.quote) {
+    const hit = locateInThread(thread, ask.quote);
+    if (hit) {
+      const sentence = list.findIndex((s) => !!s.quote && (s.messageId ?? hit.messageId) === hit.messageId && (locateQuote(s.quote, hit.quote) || locateQuote(hit.quote, s.quote)));
+      return { ...hit, ...(sentence >= 0 ? { sentence } : {}) };
+    }
+    if (ask.sentence === undefined && !ask.about) return null;
+  }
+  const valid = (i: number | undefined): i is number => typeof i === 'number' && Number.isInteger(i) && i >= 0 && i < list.length;
+  const index = valid(ask.sentence) ? ask.sentence : ask.about ? sentenceAbout(list, ask.about) : valid(ask.heard) ? ask.heard : list.length ? list.length - 1 : undefined;
+  if (!valid(index)) return null;
+  const chosen = list[index];
+  if (!chosen.quote) return null;
+  const hit = locateInThread(thread, chosen.quote, chosen.messageId);
+  return hit ? { ...hit, sentence: index } : null;
+}
+
+const MAX_SPOKEN_QUOTE_WORDS = 40;
+export const NO_PASSAGE_LINE = 'I can’t point to one passage for that.';
+
+/** Brief: nothing (the marked passage is the answer). Full: the passage itself, as the email says it. */
+export function passageLine(attention: AgentContext['attention'], quote: string): string | null {
+  if (isBrief(attention)) return null;
+  const words = quote.replace(/\s+/g, ' ').trim().split(' ');
+  const said = words.length > MAX_SPOKEN_QUOTE_WORDS ? `${words.slice(0, MAX_SPOKEN_QUOTE_WORDS).join(' ')}…` : words.join(' ');
+  return `It says: “${said}”`;
+}
+
+/** The summary of `threadId` the user can mean: the one spoken last, else the one on its card (the cached intro). */
+async function summarySentencesOf(ctx: AgentContext, threadId: string): Promise<SummarySentence[] | null> {
+  const last = ctx.session.lastSummary;
+  if (last && last.threadId === threadId) return last.sentences;
+  const entry = await cachedIntroEntry(ctx, threadId).catch(() => null);
+  return entry?.summary?.sentences ?? null;
+}
+
+async function showPassage(ctx: AgentContext, args: Record<string, unknown>): Promise<ToolResult> {
+  const thread = await requireTargetThread(ctx, args);
+  if (isToolResult(thread)) return thread;
+  const sentences = await summarySentencesOf(ctx, thread.id);
+  const n = typeof args.sentence === 'number' ? args.sentence : Number.parseInt(String(args.sentence ?? ''), 10);
+  const heard = ctx.summarySentence && ctx.summarySentence.threadId === thread.id ? ctx.summarySentence.sentence : undefined;
+  const pick = pickPassage(thread, sentences, {
+    quote: stringArg(args, 'quote'),
+    // The model counts from 1 ("the second sentence"); the client's index counts from 0.
+    sentence: Number.isFinite(n) ? n - 1 : undefined,
+    about: stringArg(args, 'about'),
+    heard,
+  });
+  if (!pick) return { content: 'There is no passage to point at for that (no summary sentence with a quote, or the quote is not in the email). Nothing was shown; the app told the user.', spoken: NO_PASSAGE_LINE, endTurn: true };
+  ctx.emit({ type: 'passage', threadId: thread.id, ...(pick.messageId ? { messageId: pick.messageId } : {}), quote: pick.quote, ...(pick.sentence !== undefined ? { sentence: pick.sentence } : {}) });
+  const spoken = passageLine(ctx.attention, pick.quote);
+  return { content: `The email is on screen scrolled to the passage, marked: "${pick.quote}". The app ${spoken ? 'read it out' : 'said nothing'}.`, endTurn: true, ...(spoken ? { spoken } : {}), note: 'Showed where it says that' };
+}
+
+export const showPassageTool: AgentTool = {
+  name: 'show_passage',
+  description: 'Show where the email says something: the email scrolled to the passage, marked (code-only; v2: get_email show=source).',
+  input_schema: {
+    type: 'object',
+    properties: {
+      sentence: { type: 'integer', description: 'The summary sentence the user means, 1-based.' },
+      about: { type: 'string' },
+      quote: { type: 'string' },
+      thread_id: { type: 'string' },
+    },
+    required: [],
+  },
+  statusLabel: 'Finding it…',
+  readOnly: true,
+  modes: ['voice'],
+  execute: showPassage,
+};
 
 function getSessionLedger(ctx: AgentContext): ToolResult {
   const entries = ctx.session.ledger || [];

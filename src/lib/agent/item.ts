@@ -9,7 +9,7 @@ import { displayName, sameEmail, spokenSubject } from '@/lib/intelligence/heuris
 import { buildReadPlan, countWords, paragraphText } from './read-plan';
 import { INTRO_VERBATIM_MAX_WORDS, type IntroFacts } from './speech-policy';
 import { isDraftMessage, plainLabel, sentMessages } from './text';
-import type { BriefItem, ItemHeader, SessionFocus } from './types';
+import type { BriefItem, EmailSummary, ItemHeader, SessionFocus, ThreadReadState } from './types';
 
 export { INTRO_VERBATIM_MAX_WORDS };
 
@@ -21,6 +21,10 @@ export interface ItemHeaderOptions {
   brief?: Pick<BriefItem, 'category'> | null;
   /** The thread of the draft on screen (an unsent draft for this thread also counts). */
   draftThreadId?: string;
+  /** The cached AI summary, read state applied (intros.ts cachedIntroEntry). */
+  summary?: EmailSummary;
+  /** What Greg has seen of the thread (intro-text.ts readStateOf). */
+  readState?: ThreadReadState & { newIds?: string[] };
 }
 
 /** Reader-text facts of the latest message (shared by the header and the intro rule). */
@@ -60,6 +64,8 @@ export function itemHeader(thread: EmailThread, options: ItemHeaderOptions = {})
   const gist = options.gist?.trim();
   if (gist && facts.words > INTRO_VERBATIM_MAX_WORDS) header.gist = gist;
   if (options.brief?.category) header.category = options.brief.category;
+  if (options.summary && facts.words > INTRO_VERBATIM_MAX_WORDS) header.summary = options.summary;
+  if (options.readState) header.readState = { seen: options.readState.seen, newCount: options.readState.newCount, ...(options.readState.lastReadAt ? { lastReadAt: options.readState.lastReadAt } : {}) };
   return header;
 }
 

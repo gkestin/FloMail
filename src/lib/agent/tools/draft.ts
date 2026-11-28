@@ -11,10 +11,13 @@
 import type { DraftAttachment, EmailDraft } from '@/types';
 import { mailOf, type FullGmailDraft } from '../mail-backend';
 import { isDraftMessage } from '../prompt';
-import { applyDraftPatch, buildDraft, type DraftArgs, type DraftPatch } from '../draft-builder';
+import { ADDED_FIELD, applyDraftPatch, buildDraft, keepAdded, withAdded, type DraftArgs, type DraftPatch } from '../draft-builder';
 import { attachRefsFromGmailDraft, draftForStorage, needsAttachmentFetch } from '../draft-storage';
 import type { AgentContext, AgentTool, ToolResult } from '../types';
 import { isBrief } from '../speech-policy';
+import { draftedNote, updatedNote } from '../notes';
+import { plainLabel } from '../text';
+import { nameFor } from './read-aloud';
 import { currentThread, currentThreadId, describeThread, errorText, fail, ok, stringArg } from './helpers';
 
 /**
@@ -148,7 +151,9 @@ async function prepareDraft(ctx: AgentContext, args: Record<string, unknown>): P
   const thread = await currentThread(ctx, args);
   const type = a.type === 'new' ? 'new' : a.type;
   const previous = ctx.session.draft;
+  // The phrases the user did not say (§11.5): only exact substrings of the body survive.
   let draft = buildDraft({ ...a, type }, type === 'new' ? undefined : thread || undefined, ctx.userEmail);
+  draft = withAdded(draft, keepAdded(draft.body, args.added));
   if (draft.to.length === 0) return fail('No recipient. Provide "to".');
   if (previous) {
     ctx.emit({ type: 'draft_cleared', reason: 'replaced' });
@@ -163,7 +168,12 @@ async function prepareDraft(ctx: AgentContext, args: Record<string, unknown>): P
   }
   setDraft(ctx, draft);
   ctx.log({ kind: 'draft', label: `Drafted a ${draft.type} to ${draft.to.join(', ')}${thread ? ` re ${describeThread(thread)}` : ''}`, threadId: draft.threadId });
-  return ok(`${summarise(draft)}${unsaved}`);
+  return { ...ok(`${summarise(draft)}${unsaved}`), note: draftedNote(draft, firstNameOf(thread)) };
+}
+
+/** A recipient as a note names them: the first name the thread knows, else the mailbox name. */
+function firstNameOf(thread: import('@/types').EmailThread | null): (address: string) => string {
+  return (address) => plainLabel(nameFor(address, thread)).split(/\s+/)[0] || address.split('@')[0];
 }
 
 async function updateDraft(ctx: AgentContext, args: Record<string, unknown>): Promise<ToolResult> {
@@ -177,7 +187,9 @@ async function updateDraft(ctx: AgentContext, args: Record<string, unknown>): Pr
     body: stringArg(args, 'body'),
   };
   if (Object.values(patch).every((v) => v === undefined)) return fail('update_draft needs at least one field (to, cc, bcc, subject, body).');
+  // The AI-added phrases still in the body, plus the ones this edit adds (§11.5).
   let next = applyDraftPatch(current, patch);
+  next = withAdded(next, keepAdded(next.body, [...(current.added ?? []), ...(Array.isArray(args.added) ? args.added : [])]));
   if (next.to.length === 0) return fail('A draft needs at least one recipient.');
   let unsaved = '';
   try {
@@ -190,7 +202,8 @@ async function updateDraft(ctx: AgentContext, args: Record<string, unknown>): Pr
   ctx.draftRevision = { before: current };
   const changed = Object.entries(patch).filter(([, v]) => v !== undefined).map(([k]) => k).join(', ');
   ctx.log({ kind: 'draft', label: `Updated the draft (${changed})`, threadId: next.threadId });
-  return ok(`Draft updated (${changed}). ${summarise(next)}${unsaved}`);
+  const thread = next.threadId ? await ctx.getThread(next.threadId).catch(() => null) : null;
+  return { ...ok(`Draft updated (${changed}). ${summarise(next)}${unsaved}`), note: updatedNote(current, next, firstNameOf(thread)) };
 }
 
 async function discardDraft(ctx: AgentContext): Promise<ToolResult> {
@@ -226,6 +239,7 @@ const DRAFT_FIELDS = {
     type: 'string',
     description: 'The new message text only. Quoted / forwarded content is added automatically — never include "---------- Forwarded message ----------" or the original text.',
   },
+  added: ADDED_FIELD,
 } as const;
 
 export const prepareDraftTool: AgentTool = {

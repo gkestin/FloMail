@@ -275,6 +275,28 @@ export function sendQuestion(to: string, cc?: string): string {
   return `Send it to ${to}${cc ? `, copying ${cc}` : ''}?`;
 }
 
+const MAX_ADDED_SPOKEN = 3;
+const MAX_ADDED_PHRASE_WORDS = 12;
+
+/**
+ * The AI-added phrases of a draft in ONE clause, said before "Send it?" in Full (VOICE-UX-V2 §11.5):
+ * "I added “see you at 3” and “I'll bring the rubric”." At most three, each ≤ 12 words; null for none.
+ */
+export function addedClause(phrases: readonly string[]): string | null {
+  const said = phrases
+    .map((p) => p.trim().replace(/[\s.,;:!?]+$/u, ''))
+    .filter(Boolean)
+    .map((p) => {
+      const words = p.split(/\s+/);
+      return `“${words.length > MAX_ADDED_PHRASE_WORDS ? `${words.slice(0, MAX_ADDED_PHRASE_WORDS - 2).join(' ')}…` : p}”`;
+    });
+  if (!said.length) return null;
+  const shown = said.slice(0, MAX_ADDED_SPOKEN);
+  const more = said.length - shown.length;
+  if (more) return `I added ${shown.join(', ')} and ${numberWord(more)} more.`;
+  return `I added ${shown.length > 1 ? `${shown.slice(0, -1).join(', ')} and ${shown[shown.length - 1]}` : shown[0]}.`;
+}
+
 /** Normalised sentence key, to tell which sentences of a revised draft are new. */
 function sentenceKey(s: string): string {
   return s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();

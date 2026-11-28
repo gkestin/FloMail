@@ -173,6 +173,10 @@
             "position": {
               "index": 1,
               "total": 1
+            },
+            "readState": {
+              "seen": false,
+              "newCount": 1
             }
           }
         },
@@ -388,6 +392,10 @@
             "position": {
               "index": 1,
               "total": 3
+            },
+            "readState": {
+              "seen": false,
+              "newCount": 1
             }
           }
         },
@@ -400,7 +408,8 @@
           "threadId": "fx-parth",
           "callId": "toolu_fx_catch_fyi",
           "action": "catch_up",
-          "trace": "Caught up since 9:00 → 3 new, 1 needs you"
+          "trace": "Caught up since 9:00 → 3 new, 1 needs you",
+          "note": "3 new since 9:00"
         },
         {
           "type": "speak",
@@ -654,6 +663,10 @@
             "position": {
               "index": 2,
               "total": 3
+            },
+            "readState": {
+              "seen": false,
+              "newCount": 1
             }
           }
         },
@@ -681,6 +694,10 @@
             "position": {
               "index": 3,
               "total": 3
+            },
+            "readState": {
+              "seen": false,
+              "newCount": 1
             }
           }
         },

@@ -50,6 +50,8 @@ export interface ReflexState {
   undoFirst?: boolean;
   /** The most recently shown list, while fresh (docs/VOICE-TOOLS.md §14.4): ordinals mean it. */
   list?: { kind: 'mail' | 'web'; size: number; /** Rows on screen ("the last one" = the last of these). */ shown?: number };
+  /** An AI summary of the email on screen was spoken or tapped: "where does it say that?" points at it (VOICE-UX-V2 §12.7.1). */
+  hasSummary?: boolean;
 }
 
 export const MAX_REFLEX_WORDS = 6;
@@ -86,6 +88,8 @@ const STOP = /^(stop|stop talking|cancel|never mind|nevermind|wait|hold on|pause
 const SNOOZE = /^snooze( (it|this|that))?( (until|till|til|to|for))? (.+)$/;
 const NOT_LOOKING = /^(im|i am) (not looking|just listening|listening)( at (it|the screen|my phone))?( now| only)?$/;
 const LOOKING = /^(im|i am) (looking|watching)( at (it|the screen|my phone))?( now)?$/;
+/** "Where does it say that?" — the pointer of the summary sentence just heard (§12.7.1). Never a bare "where is that?" (a place). */
+const PASSAGE = /^(where does it say (that|this|so)|where did (it|she|he|they) say (that|this)|where (is|was) (that|this) from|wheres (that|this) from|where (is|was) (that|this) in the (email|message)|where does (that|this) come from|where do you see (that|this)|show me where( it says (that|this|so))?|show me (the passage|the source|where that is))$/;
 
 const SNOOZE_PRESETS: ReadonlyArray<[RegExp, SnoozeOptionId]> = [
   [/^tomorrow( morning)?$/, 'tomorrow'],
@@ -212,6 +216,8 @@ export function matchReflex(text: string, state: ReflexState): ReflexAction | nu
   if (state.onPage && READ.test(utterance)) return tool('read_page');
   if (state.webJustShown && READ.test(utterance)) return { kind: 'say', text: 'The email or the web page?' };
   if (BACK.test(utterance)) return tool('go_back');
+  // Without a summary of this email there is nothing to point at: the model answers (it can quote the email).
+  if (PASSAGE.test(utterance)) return state.hasThread && state.hasSummary ? tool('show_passage') : null;
   return threadAction(utterance, state);
 }
 

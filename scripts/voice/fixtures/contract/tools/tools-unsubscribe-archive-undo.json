@@ -140,6 +140,11 @@
             "position": {
               "index": 1,
               "total": 3
+            },
+            "readState": {
+              "seen": true,
+              "newCount": 0,
+              "lastReadAt": 1795784400000
             }
           }
         },
@@ -261,6 +266,11 @@
             "position": {
               "index": 2,
               "total": 3
+            },
+            "readState": {
+              "seen": true,
+              "newCount": 0,
+              "lastReadAt": 1795780800000
             }
           }
         },
@@ -386,6 +396,10 @@
             "position": {
               "index": 3,
               "total": 3
+            },
+            "readState": {
+              "seen": false,
+              "newCount": 1
             }
           }
         },
@@ -504,6 +518,11 @@
             "position": {
               "index": 3,
               "total": 3
+            },
+            "readState": {
+              "seen": true,
+              "newCount": 0,
+              "lastReadAt": 1795784400000
             }
           }
         },
@@ -614,6 +633,11 @@
             "position": {
               "index": 1,
               "total": 3
+            },
+            "readState": {
+              "seen": true,
+              "newCount": 0,
+              "lastReadAt": 1795780800000
             }
           }
         },

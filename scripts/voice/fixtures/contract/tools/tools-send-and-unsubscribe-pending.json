@@ -128,6 +128,10 @@
             "position": {
               "index": 1,
               "total": 2
+            },
+            "readState": {
+              "seen": false,
+              "newCount": 1
             }
           }
         },
@@ -213,7 +217,8 @@
           "threadId": "fx-parth",
           "callId": "toolu_fx_two_pending_draft",
           "action": "reply",
-          "trace": "Drafted a reply to parth@example.edu re 'Thanks for the class' from Parth Nikumbh"
+          "trace": "Drafted a reply to parth@example.edu re 'Thanks for the class' from Parth Nikumbh",
+          "note": "Drafted a reply to Parth"
         },
         {
           "type": "assistant_text",
@@ -474,6 +479,11 @@
             "position": {
               "index": 2,
               "total": 2
+            },
+            "readState": {
+              "seen": true,
+              "newCount": 0,
+              "lastReadAt": 1795784400000
             }
           }
         },

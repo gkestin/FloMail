@@ -332,6 +332,16 @@ export interface AgentSession {
   previousVoiceSessionAt?: number;
   /** One-off notices already shown in this session (e.g. "v2 uses Claude"). */
   noticesShown?: string[];
+  /** The AI summary last spoken (the intro speak's `summary`): "where does it say that?" points at its sentences (§12.7.1). */
+  lastSummary?: LastSummary;
+}
+
+/** The summary as it was spoken: the sentence indexes of `speak.summary` / `voice.summarySentence`. */
+export interface LastSummary {
+  threadId: string;
+  messageId: string;
+  sentences: SummarySentence[];
+  at: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -916,6 +926,8 @@ export interface AgentContext {
   pronounThreadId?: string;
   /** Voice: the client reader's place, as reported with this turn (`voice.reading`). */
   reading?: ReadingReport;
+  /** Voice: the summary sentence the user last heard or tapped (`voice.summarySentence`). */
+  summarySentence?: { threadId: string; sentence: number };
   /** Set by update_draft in this turn: the draft before the edit (read_draft_aloud then says only what changed). */
   draftRevision?: { before: EmailDraft };
   /** Fetch the thread currently in focus (cached per turn). */
@@ -965,6 +977,8 @@ export interface ToolResult {
   what?: string;
   /** T8: the run in human words for the Done list ("Searched all mail: from Maya Chen → 3 results") — tool_finished.trace. */
   trace?: string;
+  /** The lane note of what the run did to a document ("Updated the draft · Tuesday → Wednesday") — tool_finished.note (notes.ts). */
+  note?: string;
 }
 
 export interface AgentTool<Args = Record<string, unknown>> {

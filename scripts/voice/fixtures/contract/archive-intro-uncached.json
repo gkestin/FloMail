@@ -113,6 +113,10 @@
             "position": {
               "index": 1,
               "total": 3
+            },
+            "readState": {
+              "seen": false,
+              "newCount": 1
             }
           }
         },
@@ -240,6 +244,11 @@
             "position": {
               "index": 2,
               "total": 3
+            },
+            "readState": {
+              "seen": true,
+              "newCount": 0,
+              "lastReadAt": 1795793880000
             }
           }
         },
@@ -257,13 +266,15 @@
           "type": "assistant_text",
           "text": "Next, from Maya Chen — the Thursday section moves to SC 304.",
           "final": false,
-          "threadId": "fx-maya"
+          "threadId": "fx-maya",
+          "purpose": "intro"
         },
         {
           "type": "assistant_text",
           "text": "Next, from Maya Chen — the Thursday section moves to SC 304.",
           "final": true,
-          "threadId": "fx-maya"
+          "threadId": "fx-maya",
+          "purpose": "intro"
         },
         {
           "type": "turn_metrics",
