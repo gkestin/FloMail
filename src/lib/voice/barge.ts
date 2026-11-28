@@ -286,3 +286,17 @@ export function admit(text: string, ctx: AdmissionContext): Admission {
   if (stop || counted.length >= 2 || counted.some(isCommandWord)) return { admit: true, stop, bargeIn: true };
   return { admit: false, reason: 'too_short' };
 }
+
+/**
+ * "Never mind", "forget it", "forget about it", "oh never mind" — the user calls off
+ * their own request (docs/VOICE-TOOLS.md §13.14). Only the whole utterance counts:
+ * "never mind the dean, archive it" is a request.
+ */
+export function isDismissal(text: string): boolean {
+  const t = text
+    .toLowerCase()
+    .replace(/[^a-z' ]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return /^(?:(?:oh|ah|ok|okay|no|actually|um|uh)\s+)*(?:never ?mind|forget (?:about )?it|forget that)(?:\s+(?:then|thanks|thank you))?$/.test(t);
+}

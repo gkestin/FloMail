@@ -8,6 +8,10 @@ import type { EmailDraft } from '@/types';
 import type {
   ActionKind,
   AgentMode,
+  MailResults,
+  PageView,
+  PendingActionView,
+  WebSource,
   AgentSession,
   BatchPreviewItem,
   CardActionKind,
@@ -51,8 +55,12 @@ export type TranscriptItem =
   | { kind: 'assistant'; id: string; text: string; at: number; streaming: boolean }
   /** Voice: verbatim read-aloud of an email / draft (`speak` events), one paragraph per part. */
   | { kind: 'reading'; id: string; source: 'email' | 'draft'; label?: string; ref?: SpeakRef; parts: string[]; total?: number; /** ref.part of parts[0]: > 0 for a "keep reading" batch. */ firstPart?: number; at: number }
-  /** `cancelled`: the turn was interrupted before the tool reported back (it may still have finished). */
-  | { kind: 'tool'; id: string; name: string; label: string; status: 'running' | 'done' | 'failed' | 'cancelled'; summary?: string; at: number }
+  /**
+   * `cancelled`: the turn was interrupted before the tool reported back (it may still have finished), or the
+   * call never ran (`skipped`). `callId` matches the run's later events (docs/VOICE-TOOLS.md §13.16);
+   * `trace`: the run in human words (T8).
+   */
+  | { kind: 'tool'; id: string; name: string; label: string; status: 'running' | 'done' | 'failed' | 'cancelled'; summary?: string; at: number; callId?: string; action?: string; readOnly?: boolean; spokenLabel?: string; skipped?: boolean; trace?: string }
   | { kind: 'action'; id: string; action: UndoableActionKind | 'unsubscribe'; label: string; threadIds: string[]; undoUntil?: number; undone?: boolean; at: number }
   | { kind: 'summary'; id: string; text: string; sourceMessageIds: string[]; threadId: string; at: number }
   | { kind: 'sent'; id: string; to: string[]; at: number }
@@ -214,13 +222,44 @@ function finishStreaming(state: AgentViewState): AgentViewState {
   return { ...replaceItem(state, id, (it) => (it.kind === 'assistant' ? { ...it, streaming: false } : it)), streamingId: null };
 }
 
+type ToolItem = Extract<TranscriptItem, { kind: 'tool' }>;
+
+/** The tool item of a run: by callId when the server gives one (§13.16), else the latest running one of that name. */
+function toolItemOf(state: AgentViewState, event: { name?: string; callId?: string }): ToolItem | undefined {
+  const tools = state.transcript.filter((it): it is ToolItem => it.kind === 'tool');
+  if (event.callId) return [...tools].reverse().find((it) => it.callId === event.callId);
+  return [...tools].reverse().find((it) => it.name === event.name && it.status === 'running');
+}
+
+/** A tool_finished that arrives for a run the client already let go (the turn was aborted, §14.11): ignored whole. */
+export function isLateToolFinish(state: AgentViewState, event: UIEvent): boolean {
+  if (event.type !== 'tool_finished' || !event.callId) return false;
+  const item = toolItemOf(state, event);
+  return !!item && item.status === 'cancelled';
+}
+
+/** What the status line says while tools run: the latest running tool's label. */
+function runningStatus(state: AgentViewState): string | null {
+  const running = [...state.transcript].reverse().find((it): it is ToolItem => it.kind === 'tool' && it.status === 'running');
+  return running?.label ?? null;
+}
+
 function applyToolFinished(state: AgentViewState, event: Extract<UIEvent, { type: 'tool_finished' }>): AgentViewState {
-  const running = [...state.transcript].reverse().find((it) => it.kind === 'tool' && it.name === event.name && it.status === 'running');
-  const base = { ...state, status: null };
-  if (!running) return base;
-  return replaceItem(base, running.id, (it) =>
-    it.kind === 'tool' ? { ...it, status: event.ok ? 'done' : 'failed', summary: event.summary, label: event.label } : it,
+  const running = toolItemOf(state, event);
+  if (!running || running.status !== 'running') return { ...state, status: runningStatus(state) };
+  const next = replaceItem(state, running.id, (it) =>
+    it.kind === 'tool'
+      ? {
+          ...it,
+          status: event.skipped ? 'cancelled' : event.ok ? 'done' : 'failed',
+          summary: event.summary,
+          label: event.label || it.label,
+          ...(event.skipped ? { skipped: true } : {}),
+          ...(event.trace ? { trace: event.trace } : {}),
+        }
+      : it,
   );
+  return { ...next, status: runningStatus(next) };
 }
 
 function markSendCommitted(state: AgentViewState, to: string[]): AgentViewState {
@@ -230,6 +269,8 @@ function markSendCommitted(state: AgentViewState, to: string[]): AgentViewState 
 
 /** THE reducer: one UIEvent → next view state. Pure. */
 export function applyUIEvent(state: AgentViewState, event: UIEvent): AgentViewState {
+  // A run the client let go (aborted turn) never reports back (§14.11).
+  if (isLateToolFinish(state, event)) return state;
   const next = applyBaseEvent(state, event);
   return next.mode === 'voice' ? applyVoiceItems(state, next, event) : next;
 }
@@ -239,9 +280,31 @@ function applyBaseEvent(state: AgentViewState, event: UIEvent): AgentViewState {
     case 'status':
       return { ...state, status: event.text, busy: true };
     case 'tool_started': {
+      // One item per run: a repeated tool_started for a known callId only refreshes its label.
+      const known = event.callId ? toolItemOf(state, event) : undefined;
+      if (known) return { ...replaceItem(state, known.id, (it) => (it.kind === 'tool' ? { ...it, label: event.label || it.label } : it)), status: event.label || state.status, busy: true };
       const finished = finishStreaming(state);
       const [id, next] = nextId(finished, 'tool');
-      return { ...push(next, { kind: 'tool', id, name: event.name, label: event.label, status: 'running', at: Date.now() }), status: event.label, busy: true };
+      const item: TranscriptItem = {
+        kind: 'tool',
+        id,
+        name: event.name,
+        label: event.label,
+        status: 'running',
+        at: Date.now(),
+        ...(event.callId ? { callId: event.callId } : {}),
+        ...(event.action ? { action: event.action } : {}),
+        ...(event.readOnly ? { readOnly: true } : {}),
+        ...(event.spokenLabel ? { spokenLabel: event.spokenLabel } : {}),
+      };
+      return { ...push(next, item), status: event.label, busy: true };
+    }
+    case 'tool_status': {
+      // A refinement of a running tool's label from its arguments (§14.12).
+      const item = toolItemOf(state, event);
+      if (!item || item.status !== 'running') return state;
+      const next = replaceItem(state, item.id, (it) => (it.kind === 'tool' ? { ...it, label: event.label } : it));
+      return { ...next, status: runningStatus(next) };
     }
     case 'tool_finished':
       return applyToolFinished(state, event);
@@ -302,8 +365,13 @@ function applyBaseEvent(state: AgentViewState, event: UIEvent): AgentViewState {
       return applySpeak(state, event);
     case 'turn_metrics':
       return { ...state, lastMetrics: event.metrics };
-    case 'turn_done':
-      return { ...finishStreaming(state), status: null, busy: false };
+    case 'turn_done': {
+      // A run that never reported (its turn was aborted on the server, §14.11) is over with the turn.
+      const finished = finishStreaming(state);
+      const open = finished.transcript.some((it) => it.kind === 'tool' && it.status === 'running');
+      const transcript = open ? finished.transcript.map((it) => (it.kind === 'tool' && it.status === 'running' ? { ...it, status: 'cancelled' as const } : it)) : finished.transcript;
+      return { ...finished, transcript, status: null, busy: false };
+    }
     default:
       return state;
   }
@@ -335,7 +403,7 @@ export function setLiveUser(state: AgentViewState, text: string): AgentViewState
 export function commitLiveUser(state: AgentViewState, text: string, threadId?: string | null): AgentViewState {
   const withRequest =
     state.mode === 'voice'
-      ? { ...state, voice: { ...state.voice, request: { text, threadId: threadId ?? state.voice.focusThreadId }, turn: { acted: [], failed: false, refocused: false } } }
+      ? { ...state, voice: { ...closeSheet(state.voice), request: { text, threadId: threadId ?? state.voice.focusThreadId }, turn: { acted: [], failed: false, refocused: false } } }
       : state;
   if (!withRequest.liveUserId) return addTranscriptItem(withRequest, { kind: 'user', text });
   const id = withRequest.liveUserId;
@@ -389,6 +457,7 @@ export const DOCK_ALERT_MS = 6000;
 /** The latest message is longer than this: the card has a gist line and the intro speaks it (§4.2). */
 export const GIST_MIN_WORDS = 60;
 const MAX_DONE = 50;
+const MAX_TRACES = 60;
 const MAX_ROUTES = 200;
 
 export type VoiceActionKind = UndoableActionKind | 'unsubscribe';
@@ -402,7 +471,43 @@ export interface VoiceNote {
   text: string;
   /** Characters of the caption before this note's text (a model intro whose first sentence is the gist). */
   from?: number;
+  /** A web answer about this email: its sources row (docs/VOICE-TOOLS.md §4.3). */
+  webId?: string;
+  /** Mail hits shown beside a read (§14.3): chips that open them, and the total. */
+  hits?: { resultsId: string; refs: string[]; total: number };
   at: number;
+}
+
+/** The answer sheet (docs/VOICE-TOOLS.md §13.7): an unrelated web answer over the card body. */
+export interface VoiceSheet {
+  webId: string;
+  /** Caption key of the answer (revealed as spoken). */
+  key: string;
+  request?: string;
+  text: string;
+  at: number;
+}
+
+/** A delayed action pinned in the outcome slot (§13.2, §14.9): "Unsubscribing from Klarna · Undo". */
+export interface VoicePending extends PendingActionView {
+  at: number;
+  /** The offer made with it ("Also archive 2"): the row carries it instead of the action bar. */
+  offerId?: string;
+}
+
+/** The offer primary (§13.4): what a tap (or a bare "yes") runs. */
+export interface VoiceOffer {
+  id: string;
+  label: string;
+  cardAction: CardAction;
+  at: number;
+}
+
+/** Card refs that are not emails: the results card and the page card (VoiceItems.focusCard). */
+export const RESULTS_REF = 'results:';
+export const PAGE_REF = 'page:';
+export function isEmailRef(ref: string | null | undefined): ref is string {
+  return !!ref && !ref.startsWith(RESULTS_REF) && !ref.startsWith(PAGE_REF);
 }
 
 export interface VoiceGist {
@@ -445,6 +550,8 @@ export interface VoiceFailure {
   what: string;
   /** 'send': a send that failed or could not be confirmed — stays until dismissed (✕), whatever else happens. */
   kind?: 'action' | 'send';
+  /** The run that failed ("mail_act:archive"): an ok run of the same tool on the same email ends it. */
+  tool?: string;
   who?: string;
   /** The card action that repeats it (Retry; once automatically after 3 s). */
   retry?: CardAction;
@@ -467,6 +574,14 @@ export interface VoiceReceipt {
   at: number;
 }
 
+export interface VoiceTrace {
+  id: string;
+  text: string;
+  /** The run failed or was cancelled: the line is muted further. */
+  ok: boolean;
+  at: number;
+}
+
 export interface VoiceDoneEntry {
   id: string;
   threadId: string;
@@ -479,7 +594,7 @@ export interface VoiceDoneEntry {
   at: number;
 }
 
-export type VoiceRoute = 'ephemeral' | 'note' | 'gist' | 'silent';
+export type VoiceRoute = 'ephemeral' | 'note' | 'gist' | 'silent' | 'sheet';
 
 export interface VoiceItems {
   cards: Record<string, VoiceCard>;
@@ -497,12 +612,34 @@ export interface VoiceItems {
   request: { text: string; threadId: string | null } | null;
   /** Caption key → where its words went. */
   routes: Record<string, VoiceRoute>;
-  /** The turn in progress: emails acted on, a tool failed, an undo brought the email just left back, the focus moved. */
-  turn: { acted: string[]; failed: boolean; refocused: boolean; moved?: boolean };
+  /** The turn in progress: emails acted on, a tool failed, an undo brought the email just left back, the focus moved, a results set came. */
+  turn: { acted: string[]; failed: boolean; refocused: boolean; moved?: boolean; results?: string };
   /** An error that is not an action's (the turn failed, a request was refused): the dock's caption for DOCK_ALERT_MS. */
   alert: { id: string; text: string; at: number } | null;
   /** One line for the status line (provider fallback, auto-pause …). */
   notice: { text: string; at: number } | null;
+  /** T8: every tool run in human words, newest last (the Done list shows them between the handled emails). */
+  traces: VoiceTrace[];
+  /**
+   * The card the app's focus shows (the choreographer's target): an email's threadId, the results
+   * card `results:<id>`, the page card `page:<ref>`, or null (the inbox). `focusThreadId` stays the email.
+   */
+  focusCard: string | null;
+  /** The standing offer (offer event; null when withdrawn). */
+  offer: VoiceOffer | null;
+  /** Pending unsubscribes (pinned rows), newest last. */
+  pending: VoicePending[];
+  /** Mail results sets by id (the newest few); `closed` once results_closed came. */
+  results: Record<string, MailResults & { closed?: boolean }>;
+  /** Web result sets by id. */
+  web: Record<string, { id: string; query: string; aboutThreadId: string | null; results: WebSource[]; at: number }>;
+  /** The most recently shown list (ordinals and Open mean it, §14.4). */
+  lastList: { kind: 'mail' | 'web'; id: string } | null;
+  /** Web pages by ref (the page card). */
+  pages: Record<string, PageView>;
+  lastPageRef: string | null;
+  /** The answer sheet, while open. */
+  sheet: VoiceSheet | null;
   /** The style saved last (preference_saved). */
   style: VoiceStyle | null;
   readingSeq: number;
@@ -510,7 +647,7 @@ export interface VoiceItems {
 }
 
 export function initialVoiceItems(): VoiceItems {
-  return { cards: {}, focusThreadId: null, failures: [], receipt: null, done: [], ephemeral: null, request: null, routes: {}, turn: { acted: [], failed: false, refocused: false }, alert: null, notice: null, style: null, readingSeq: 0, seq: 0 };
+  return { cards: {}, focusThreadId: null, failures: [], receipt: null, done: [], ephemeral: null, request: null, routes: {}, turn: { acted: [], failed: false, refocused: false }, alert: null, notice: null, traces: [], focusCard: null, offer: null, pending: [], results: {}, web: {}, lastList: null, pages: {}, lastPageRef: null, sheet: null, style: null, readingSeq: 0, seq: 0 };
 }
 
 /** "Parth Nikumbh" (or the address). */
@@ -601,6 +738,11 @@ export function failureWhat(toolName: string, retry?: CardAction): string | null
   return retry ? `Couldn't ${retry.kind.replace(/_/g, ' ')}` : null;
 }
 
+/** A run's key for failures: "mail_act:archive", "archive_email". */
+function toolKey(name: string, action?: string): string {
+  return action ? `${name}:${action}` : name;
+}
+
 /** The client's words for a send it could not confirm (useAgentTurn); the outcome slot keeps it until dismissed. */
 export function sendUncertainNotice(to: string[]): string {
   return `Couldn't confirm whether the email to ${to.join(', ')} went out — check Sent in Gmail.`;
@@ -623,7 +765,7 @@ const UNDONE_WHAT: Readonly<Record<ActionKind, string>> = {
   archive: 'Back in inbox',
   snooze: 'Back in inbox',
   batch: 'Back in inbox',
-  unsubscribe: 'Back in inbox',
+  unsubscribe: 'Unsubscribe stopped',
   unsnooze: 'Snoozed again',
   move_to_inbox: 'Moved back',
   star: 'Unstarred',
@@ -675,7 +817,7 @@ function routeModelText(v: VoiceItems, threadId: string | null | undefined): { w
 }
 
 /** Puts (or refreshes) the words of caption `key` where they were routed. */
-function placeModelText(v: VoiceItems, key: string, text: string, where: VoiceRoute, cardId: string, now: number): VoiceItems {
+function placeModelText(v: VoiceItems, key: string, text: string, where: VoiceRoute, cardId: string, now: number, webId?: string): VoiceItems {
   if (where === 'ephemeral') return { ...v, ephemeral: { key, text, at: v.ephemeral?.key === key ? v.ephemeral.at : now } };
   if (where === 'gist') {
     const from = introPrefixLength(text);
@@ -691,7 +833,7 @@ function placeModelText(v: VoiceItems, key: string, text: string, where: VoiceRo
     return updateCard(v, cardId, (c) => {
       const existing = c.notes.find((n) => n.key === key);
       if (existing) return { ...c, notes: c.notes.map((n) => (n.key === key ? { ...n, text } : n)) };
-      return { ...c, notes: [...c.notes, { id: key, key, text, request: v.request?.text, at: now }] };
+      return { ...c, notes: [...c.notes, { id: key, key, text, request: v.request?.text, at: now, ...(webId ? { webId } : {}) }] };
     });
   }
   return v;
@@ -720,10 +862,54 @@ function applyVoiceItems(prev: AgentViewState, next: AgentViewState, event: UIEv
     }
     case 'focus':
     case 'navigate': {
-      const to = event.type === 'focus' ? event.focus.threadId ?? null : event.target.kind === 'thread' ? event.target.threadId : event.target.kind === 'inbox' ? null : v.focusThreadId;
+      const card = event.type === 'focus' ? focusCardOf(v, event.focus) : event.target.kind === 'thread' ? event.target.threadId : event.target.kind === 'inbox' ? null : v.focusCard;
+      const to = isEmailRef(card) ? card : null;
       if (to !== v.focusThreadId) v = { ...v, focusThreadId: to, turn: { ...v.turn, moved: true } };
+      if (card !== v.focusCard) v = { ...closeSheet(v), focusCard: card, turn: { ...v.turn, moved: true } };
       break;
     }
+    case 'offer':
+      v = attachOffer({ ...v, offer: event.offer ? { ...event.offer, at: now } : null });
+      break;
+    case 'pending_action': {
+      const p = event.pending;
+      const known = v.pending.find((x) => x.id === p.id);
+      v = { ...v, pending: [...v.pending.filter((x) => x.id !== p.id), { ...p, at: known?.at ?? now, ...(known?.offerId ? { offerId: known.offerId } : {}) }], turn: { ...v.turn, acted: [...v.turn.acted, p.threadId] } };
+      if (!known) {
+        // The card leaves at once, like an archive (§13.2); the Done list has it while it is pending.
+        v = updateCard(v, p.threadId, (c) => ({ ...c, header: c.header ? { ...c.header, inInbox: false } : c.header, handled: { action: 'unsubscribe', at: now } }));
+        const card = v.cards[p.threadId];
+        v = addDone(v, { threadId: p.threadId, action: 'unsubscribe', what: 'Unsubscribing', who: whoOf(card?.header) ?? p.label.replace(/^Unsubscribing from\s+/i, ''), subject: card?.header?.subject, undo: { id: p.id, expiresAt: p.commitAt }, at: now });
+        v = attachOffer(v);
+      }
+      break;
+    }
+    case 'pending_committed':
+    case 'pending_cancelled': {
+      const gone = v.pending.find((x) => x.id === event.id);
+      v = { ...v, pending: v.pending.filter((x) => x.id !== event.id) };
+      if (gone?.offerId && v.offer?.id === gone.offerId && event.type === 'pending_cancelled') v = { ...v, offer: null };
+      // Silent (§14.9): the Done entry just says it happened (or is undone).
+      v = { ...v, done: v.done.map((d) => (d.undo?.id === event.id ? (event.type === 'pending_committed' ? { ...d, what: 'Unsubscribed', undo: undefined } : { ...d, undone: true }) : d)) };
+      break;
+    }
+    case 'results': {
+      const r = event.results;
+      const ids = Object.keys(v.results).filter((id) => id !== r.id);
+      const results = { ...v.results, [r.id]: r };
+      for (const old of ids.slice(0, Math.max(0, ids.length - (MAX_RESULTS - 1)))) delete results[old];
+      v = { ...v, results, lastList: { kind: 'mail', id: r.id }, turn: { ...v.turn, results: r.id } };
+      break;
+    }
+    case 'results_closed':
+      if (v.results[event.id]) v = { ...v, results: { ...v.results, [event.id]: { ...v.results[event.id], closed: true } } };
+      break;
+    case 'web_results':
+      v = { ...v, web: { ...v.web, [event.id]: { id: event.id, query: event.query, aboutThreadId: event.aboutThreadId, results: event.results, at: now } }, lastList: { kind: 'web', id: event.id } };
+      break;
+    case 'page':
+      v = { ...v, pages: { ...v.pages, [event.page.ref]: event.page }, lastPageRef: event.page.ref };
+      break;
     case 'speak': {
       const key = caption?.key;
       if (!key) break;
@@ -749,10 +935,18 @@ function applyVoiceItems(prev: AgentViewState, next: AgentViewState, event: UIEv
       const text = captionText(next, ref.itemId);
       const known = v.routes[ref.key];
       if (!known) {
-        const { where, card } = routeModelText(v, event.threadId);
-        v = placeModelText(route(v, ref.key, where), ref.key, text, where, card, now);
+        const web = event.webId ? v.web[event.webId] : undefined;
+        if (web && web.aboutThreadId === null) {
+          // An unrelated web answer: the answer sheet over the card (§13.7).
+          v = { ...route(v, ref.key, 'sheet'), sheet: { webId: web.id, key: ref.key, request: v.request?.text, text, at: now }, request: null };
+          break;
+        }
+        const { where, card } = web?.aboutThreadId ? { where: 'note' as const, card: web.aboutThreadId } : routeModelText(v, event.threadId);
+        v = placeModelText(route(v, ref.key, where), ref.key, text, where, card, now, web?.id);
         // The answer's note took the user's words as its request line.
         if (where === 'note') v = { ...v, request: null };
+      } else if (known === 'sheet') {
+        if (v.sheet?.key === ref.key) v = { ...v, sheet: { ...v.sheet, text } };
       } else if (known !== 'silent') {
         const card = Object.values(v.cards).find((c) => c.gist?.key === ref.key || c.notes.some((n) => n.key === ref.key))?.threadId ?? '';
         v = placeModelText(v, ref.key, text, known, card, now);
@@ -766,6 +960,7 @@ function applyVoiceItems(prev: AgentViewState, next: AgentViewState, event: UIEv
       break;
     }
     case 'action': {
+      v = closeSheet(v);
       const threadIds = event.threadIds;
       const first = threadIds[0];
       const header = first ? v.cards[first]?.header : null;
@@ -773,6 +968,8 @@ function applyVoiceItems(prev: AgentViewState, next: AgentViewState, event: UIEv
       let what = ACTION_VERB[event.action] ?? 'Done';
       if (event.action === 'snooze') what = ['Snoozed', snoozeWhen(event.label)].filter(Boolean).join(' ');
       if (event.action === 'batch') what = event.label.replace(/\s*[—–-].*$/, '') || `Done ${threadIds.length}`;
+      if (event.action === 'label') what = filedWhat(event.label);
+      if (event.action === 'follow_up') what = reminderWhat(event.label);
       const [id, w] = nextVoiceId(v, 'receipt');
       v = { ...w, receipt: { id, kind: 'action', action: event.action, what, who, threadIds, undo: event.undo, at: now }, turn: { ...w.turn, acted: [...w.turn.acted, ...threadIds] } };
       // The action happened: a failure of it (or any failure on these emails) is over.
@@ -808,6 +1005,8 @@ function applyVoiceItems(prev: AgentViewState, next: AgentViewState, event: UIEv
             const action: VoiceActionKind = kind === 'unsnooze' ? 'snooze' : 'archive';
             return { ...c, header: h ? { ...h, inInbox: false } : h, handled: { action, at: now } };
           }
+          // Labels, reminders, read / unread change nothing about where the email is.
+          if (!LEAVES.has(kind)) return c;
           return { ...c, handled: undefined, header: h ? { ...h, inInbox: true } : h };
         });
       }
@@ -823,20 +1022,30 @@ function applyVoiceItems(prev: AgentViewState, next: AgentViewState, event: UIEv
       break;
     }
     case 'tool_finished': {
+      if (event.trace) {
+        // T8: the run in human words (Done list).
+        const [id, w] = nextVoiceId(v, 'trace');
+        v = { ...w, traces: [...w.traces, { id, text: event.trace, ok: event.ok, at: now }].slice(-MAX_TRACES) };
+      }
+      if (event.skipped) break;
+      const tool = toolKey(event.name, event.action);
       if (event.ok) {
         // It worked after all (a retry, or "already archived"): its failure on this email is over (M1).
         const what = failureWhat(event.name);
         const threadId = event.threadId ?? undefined;
-        if (what && v.failures.some((f) => f.kind !== 'send' && f.what === what && f.threadId === threadId)) v = { ...v, failures: v.failures.filter((f) => f.kind === 'send' || f.what !== what || f.threadId !== threadId) };
+        const over = (f: VoiceFailure): boolean => f.kind !== 'send' && f.threadId === threadId && (f.tool === tool || (!!what && f.what === what));
+        if (v.failures.some(over)) v = { ...v, failures: v.failures.filter((f) => !over(f)) };
         break;
       }
-      const what = failureWhat(event.name, event.retry);
+      // `what` (the server's words for what was not done, §13.16) wins; old servers: the tool's verb.
+      const what = event.what ? `Couldn't ${event.what}` : failureWhat(event.name, event.retry);
       v = { ...v, turn: { ...v.turn, failed: true } };
       if (!what) break;
       const threadId = event.retry?.threadId ?? event.threadId ?? undefined;
-      const same = v.failures.find((f) => f.threadId === threadId && f.what === what);
+      const same = v.failures.find((f) => f.kind !== 'send' && f.threadId === threadId && (f.tool === tool || f.what === what));
       const [id, w] = nextVoiceId(v, 'failure');
-      const failure: VoiceFailure = { id, threadId, what, kind: 'action', who: threadId ? whoOf(w.cards[threadId]?.header) : undefined, retry: event.retry, attempts: (same?.attempts ?? 0) + 1, at: now };
+      const who = event.what ? undefined : threadId ? whoOf(w.cards[threadId]?.header) : undefined;
+      const failure: VoiceFailure = { id, threadId, what, kind: 'action', tool, who, retry: event.retry, attempts: (same?.attempts ?? 0) + 1, at: now };
       v = { ...w, failures: [...w.failures.filter((f) => f !== same), failure] };
       break;
     }
@@ -874,17 +1083,100 @@ function applyVoiceItems(prev: AgentViewState, next: AgentViewState, event: UIEv
         // Whether an email went out is never a passing line: it stays in the outcome slot until dismissed (M7).
         const [id, w] = nextVoiceId(v, 'failure');
         v = { ...w, failures: [...w.failures, { id, kind: 'send', what: 'Not sure it was sent', who: `to ${recipients(w, uncertain[1].split(', '))} · check Sent`, attempts: 1, at: now }] };
+      } else if (/^Saved: .+/.test(event.text)) {
+        // A VIP (§13.20) and other saved facts: the outcome slot, like a saved preference ("Saved · Maya is a VIP · Edit").
+        const [id, w] = nextVoiceId(v, 'receipt');
+        v = { ...w, receipt: { id, kind: 'preference', what: 'Saved', who: event.text.replace(/^Saved:\s*/, ''), threadIds: [], at: now } };
       } else v = { ...v, notice: { text: event.text, at: now } };
       break;
     }
-    case 'turn_done':
+    case 'turn_done': {
+      const shown = v.turn.results ? v.results[v.turn.results] : undefined;
+      // Hits that did not take the focus (a read in progress, §14.3): beside the email, with chips that open them.
+      if (shown && !shown.closed && shown.rows.length > 0 && !v.turn.moved && isEmailRef(v.focusCard)) {
+        const id = `hits-${shown.id}`;
+        const request = v.request?.text;
+        v = updateCard(v, v.focusCard, (c) => (c.notes.some((n) => n.id === id) ? c : { ...c, notes: [...c.notes, { id, key: id, text: shown.filterLine, request, hits: { resultsId: shown.id, refs: shown.rows.slice(0, 3).map((r) => r.ref), total: shown.total }, at: now }] }));
+      }
       v = { ...v, turn: { acted: [], failed: false, refocused: false }, request: null };
       break;
+    }
     default:
       break;
   }
   return v === next.voice ? next : { ...next, voice: v };
 }
+
+const MAX_RESULTS = 6;
+
+/** The card a focus shows: the results card, the page card, an email, or the inbox (null). */
+function focusCardOf(v: VoiceItems, focus: SessionFocus): string | null {
+  if (focus.subject === 'results') {
+    const id = focus.resultsId ?? (v.lastList?.kind === 'mail' ? v.lastList.id : undefined);
+    return id ? `${RESULTS_REF}${id}` : null;
+  }
+  if (focus.subject === 'page') return v.lastPageRef ? `${PAGE_REF}${v.lastPageRef}` : null;
+  return focus.threadId ?? null;
+}
+
+/** The answer sheet folds away (an email command, the focus moved, the next turn, its ✕, "never mind"). */
+function closeSheet(v: VoiceItems): VoiceItems {
+  return v.sheet ? { ...v, sheet: null } : v;
+}
+
+/** The sheet's ✕ / "never mind" (the reducer's own copy of closeSheet for the screen and the engine). */
+export function dismissSheet(state: AgentViewState): AgentViewState {
+  return state.voice.sheet ? { ...state, voice: { ...state.voice, sheet: null } } : state;
+}
+
+/**
+ * A web answer that arrived while the email (or page) `cardId` is being read: it goes beside
+ * the read, not over it (§13.8) — the sheet becomes a note of that card, its words still revealed as spoken.
+ */
+export function sheetToNote(state: AgentViewState, cardId: string): AgentViewState {
+  const sheet = state.voice.sheet;
+  if (!sheet) return state;
+  const v = updateCard(route({ ...state.voice, sheet: null }, sheet.key, 'note'), cardId, (c) =>
+    c.notes.some((n) => n.key === sheet.key) ? c : { ...c, notes: [...c.notes, { id: sheet.key, key: sheet.key, text: sheet.text, request: sheet.request, webId: sheet.webId, at: sheet.at }] },
+  );
+  return { ...state, voice: v };
+}
+
+/** "No thanks": the offer primary goes away (the server's offer expires on its own). */
+export function declineOffer(state: AgentViewState): AgentViewState {
+  return state.voice.offer ? { ...state, voice: { ...state.voice, offer: null } } : state;
+}
+
+/** An offer that came with a pending unsubscribe ("Also archive 2") rides on its row, not the action bar (§14.9). */
+function attachOffer(v: VoiceItems): VoiceItems {
+  const offer = v.offer;
+  if (!offer) return v;
+  const row = [...v.pending].reverse().find((p) => p.alsoArchive && !p.offerId && Math.abs(offer.at - p.at) < 60_000);
+  if (!row) return v;
+  return { ...v, pending: v.pending.map((p) => (p === row ? { ...p, offerId: offer.id } : p)) };
+}
+
+/** "Filed 'Lab…' under Physics 101" → "Filed under Physics 101". */
+function filedWhat(label: string): string {
+  const m = /\bunder\s+(.+)$/i.exec(label);
+  return m ? `Filed under ${m[1].trim()}` : 'Filed';
+}
+
+/** "Reminder Monday 11 AM if no reply" → "Reminder Mon 11 AM if no reply". */
+function reminderWhat(label: string): string {
+  const short = label.replace(/\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*day\b/g, '$1').replace(/\b(Tues|Wednes|Thurs|Satur)day\b/g, (d) => d.slice(0, 3));
+  return /^reminder\b/i.test(short) ? short : `Reminder · ${short}`;
+}
+
+/** The offer the action bar shows (not one riding on a pending row). */
+export function offerPrimary(state: Pick<AgentViewState, 'voice'>, now: number): VoiceOffer | null {
+  const o = state.voice.offer;
+  if (!o || now - o.at > OFFER_MS) return null;
+  return state.voice.pending.some((p) => p.offerId === o.id) ? null : o;
+}
+
+/** A standing offer lasts this long on screen (the server's LastOffer: a minute). */
+export const OFFER_MS = 60_000;
 
 // ── selectors and client-side changes (no UIEvent) ───────────────────────────
 

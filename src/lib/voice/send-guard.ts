@@ -11,6 +11,11 @@ export interface SendGuardDeps {
   pending(): boolean;
   /** Calls the undo; resolves when its result has been applied. Must not reject. */
   undo(): Promise<unknown>;
+  /**
+   * The pending send carries a reminder (docs/VOICE-TOOLS.md §14.1): a plain "undo" takes the
+   * reminder off first — that goes to the server as a turn; "stop" / "cancel" / "no" still stop the send.
+   */
+  reminder?(): boolean;
 }
 
 export class SendGuard {
@@ -29,6 +34,7 @@ export class SendGuard {
   heard(text: string): boolean {
     if (this.fired) return true;
     if (!this.deps.pending() || !startsWithCancel(text)) return false;
+    if (this.deps.reminder?.() && /^\W*undo\b/i.test(text)) return false;
     this.fired = true;
     const flight: Promise<void> = this.deps
       .undo()

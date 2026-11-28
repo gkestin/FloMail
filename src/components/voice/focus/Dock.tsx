@@ -38,6 +38,8 @@ export interface DockView {
   alert?: { id: string; text: string } | null;
   /** One-time hint or notice for the status line when idle (§13). */
   hint: string | null;
+  /** A tool is still running (its label is `activity`): while its spoken status plays, the status line keeps the label (T9). */
+  toolRunning?: boolean;
 }
 
 export function rightButtonFor(v: Pick<DockView, 'state' | 'muted' | 'error' | 'needsGesture'>, readingPlays = false): RightButton {
@@ -183,6 +185,13 @@ export function Dock({ view, reveals, onLevel, onRight, onSendText, onTyping, in
   } else if (view.state === 'speaking') {
     indicator = speaker;
     status = 'Speaking';
+    // The spoken status of a slow tool (T6/T9): the caption says it in words, the status line keeps the tool's label —
+    // never the same words twice.
+    const said = view.ephemeral?.text.trim().toLowerCase();
+    if (view.toolRunning && view.activity && view.activity.trim().toLowerCase() !== said) {
+      status = view.activity;
+      sweep = true;
+    }
   } else if (view.muted) {
     indicator = <div className={[s.ind, s.spkr].join(' ')}><Icon name="micoff" small /></div>;
     status = 'Muted — tap to talk';

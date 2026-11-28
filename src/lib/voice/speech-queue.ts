@@ -336,6 +336,11 @@ export class SpeechQueue {
   }
 
   /** Speech is still owed: text not fed yet, or audio not played yet. */
+  /** Words (or a cue) waiting to be fed to the voice — not the utterance that merely stays open between them. */
+  get unfed(): boolean {
+    return !this.silent && this.hasUnfed();
+  }
+
   get pending(): boolean {
     if (this.silent) return false;
     if (this.hasUnfed()) return true;

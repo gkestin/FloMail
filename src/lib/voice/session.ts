@@ -42,6 +42,8 @@ export interface UseVoiceSessionOptions {
   hiddenPauseMs?: number;
   /** A final utterance the screen handles itself (the reader's control words); true = consumed. */
   localCommand?: (text: string) => boolean;
+  /** "Never mind": the screen drops what it showed for the request. */
+  onDismiss?: () => void;
   trace?: TraceFn;
   audio?: { elementRoute?: boolean };
 }
@@ -104,6 +106,7 @@ export function useVoiceSession(opts: UseVoiceSessionOptions): VoiceSessionApi {
       onEvent: (event) => optsRef.current.onEvent?.(event),
       earcons: () => optsRef.current.sounds !== false,
       localCommand: (text) => optsRef.current.localCommand?.(text) ?? false,
+      onDismiss: () => optsRef.current.onDismiss?.(),
       onUserSpeech: () => optsRef.current.onUserSpeech?.(),
       // Only when the screen can undo a send (decided at mount): without it "Stop" / "No" stay ordinary utterances.
       undoSend: opts.undoSend ? (apply) => optsRef.current.undoSend?.(apply) ?? Promise.resolve() : undefined,

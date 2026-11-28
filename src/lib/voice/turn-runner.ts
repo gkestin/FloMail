@@ -40,7 +40,15 @@ interface ActiveTurn {
   id: number;
   /** Replaced when the turn is retried. */
   controller: AbortController;
+  /** Tool runs in flight (the watchdog gives them longer). */
   tools: number;
+  /**
+   * Of those, the ones that change something: an interrupted turn drains only for them.
+   * A read-only run (tool_started.readOnly) is not waited for — it reports nothing after the abort (§14.11).
+   */
+  changes: number;
+  /** callId → readOnly, for runs that named themselves. */
+  calls: Map<string, boolean>;
   muted: boolean;
   ended: boolean;
   sawDone: boolean;
@@ -77,7 +85,7 @@ export class TurnRunner {
   start(request: TurnRequest): number {
     this.abort();
     this.seq += 1;
-    const turn: ActiveTurn = { id: this.seq, controller: new AbortController(), tools: 0, muted: false, ended: false, sawDone: false, drainTimer: null, events: 0, retried: false, timedOut: false, watchdog: null };
+    const turn: ActiveTurn = { id: this.seq, controller: new AbortController(), tools: 0, changes: 0, calls: new Map(), muted: false, ended: false, sawDone: false, drainTimer: null, events: 0, retried: false, timedOut: false, watchdog: null };
     this.active = turn;
     this.deps.onStart(turn.id, request);
     void this.run(turn, request);
@@ -92,11 +100,37 @@ export class TurnRunner {
     turn.muted = true;
     if (turn.watchdog) clearTimeout(turn.watchdog);
     turn.watchdog = null;
-    if (turn.tools > 0) {
+    if (turn.changes > 0) {
       turn.drainTimer = setTimeout(() => this.end(turn, 'aborted'), DRAIN_MAX_MS);
     } else {
       this.end(turn, 'aborted');
     }
+    return true;
+  }
+
+  /**
+   * Keeps the count of runs in flight by callId. Returns false for an event that must not be
+   * applied: a second tool_started for a known run, a tool_finished for a run this turn never started.
+   */
+  private countTool(turn: ActiveTurn, event: Extract<UIEvent, { type: 'tool_started' | 'tool_finished' }>): boolean {
+    const id = event.callId;
+    if (event.type === 'tool_started') {
+      if (id && turn.calls.has(id)) return true; // a refreshed start (same run): applied, not counted
+      if (id) turn.calls.set(id, !!event.readOnly);
+      turn.tools += 1;
+      if (!event.readOnly) turn.changes += 1;
+      return true;
+    }
+    if (id) {
+      if (!turn.calls.has(id)) return false;
+      const readOnly = turn.calls.get(id);
+      turn.calls.delete(id);
+      turn.tools = Math.max(0, turn.tools - 1);
+      if (!readOnly) turn.changes = Math.max(0, turn.changes - 1);
+      return true;
+    }
+    turn.tools = Math.max(0, turn.tools - 1);
+    turn.changes = Math.max(0, turn.changes - 1);
     return true;
   }
 
@@ -139,12 +173,12 @@ export class TurnRunner {
             if (event.type === 'assistant_text' || event.type === 'speak' || event.type === 'status') continue;
             if (event.type === 'tool_started') break;
           }
-          if (event.type === 'tool_started') turn.tools += 1;
-          else if (event.type === 'tool_finished') turn.tools = Math.max(0, turn.tools - 1);
-          else if (event.type === 'turn_done') turn.sawDone = true;
+          if (event.type === 'tool_started' || event.type === 'tool_finished') {
+            if (!this.countTool(turn, event)) continue; // a repeated start, or the finish of a run never started here
+          } else if (event.type === 'turn_done') turn.sawDone = true;
           this.watch(turn);
           this.deps.apply(event, { turn: turn.id, muted: turn.muted });
-          if (turn.muted && turn.tools === 0) break;
+          if (turn.muted && turn.changes === 0) break;
         }
       } catch (e) {
         failure = e;

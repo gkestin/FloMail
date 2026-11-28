@@ -25,6 +25,8 @@ import { pcmDurationMs } from './pcm';
 import { PcmPlayback, type OutputInterruption } from './playback';
 import { GrantBroker, type VoicePrefs } from './providers';
 import { SendGuard, UNDO_SEND_LATE_LINE, UNDO_SEND_LINE } from './send-guard';
+import { StatusFiller } from './status-filler';
+import { isDismissal } from './barge';
 import { SpeechQueue, type SpeechCue, type SpeechMeta } from './speech-queue';
 import { RevealStore, Store } from './store';
 import { webSpeechSttSupported } from './stt/webspeech';
@@ -96,6 +98,8 @@ export interface VoiceEngineOptions {
    * read has a place, VOICE-UX §7.6.2). True = consumed: no turn goes to the brain.
    */
   localCommand?: (text: string) => boolean;
+  /** "Never mind" was said: the screen drops what it was showing for the request (the answer sheet). */
+  onDismiss?: () => void;
   trace?: TraceFn;
   audio?: { context?: () => AudioContext; elementRoute?: boolean; workletUrl?: string };
 }
@@ -204,6 +208,10 @@ export class VoiceEngine {
   /** Last time anything was scheduled to sound (earcon, cue, speech) — the end-of-turn tick waits for it. */
   private lastSoundAt = Number.NEGATIVE_INFINITY;
   private endTickTimer: ReturnType<typeof setTimeout> | null = null;
+  /** T6 client half: the spoken status of a slow tool in Full (docs/VOICE-TOOLS.md §13.15). */
+  private readonly filler: StatusFiller;
+  /** When the turn in flight was decided (end of the user's speech / the tap): the filler counts from it. */
+  private turnDecidedAt = 0;
 
   constructor(private readonly opts: VoiceEngineOptions) {
     this.trace = opts.trace ?? noTrace;
@@ -238,8 +246,23 @@ export class VoiceEngine {
       },
     });
     this.idle = new IdleWatch({ idleMs: () => opts.prefs().idlePauseMs, hiddenMs: () => opts.hiddenPauseMs ?? 0 });
+    this.filler = new StatusFiller({
+      now: () => performance.now(),
+      setTimer: (fn, ms) => {
+        const t = setTimeout(fn, ms);
+        return () => clearTimeout(t);
+      },
+      // Nothing audible and nothing waiting to be said (the turn's utterance may stay open between lines).
+      canSpeak: () => !this.ended && this.isLive() && this.opts.context().attention === 'eyes-free' && !this.wasAudible && !this.queue.unfed && this.turns.state !== 'hearing' && this.runner.busy && !this.runner.draining,
+      say: (text) => {
+        this.trace('filler', { text });
+        // Part of the turn in flight (its queue turn is open): the real answer follows it.
+        this.applyEvent({ type: 'speak', kind: 'canned', text }, false);
+      },
+    });
     this.guard = new SendGuard({
       pending: () => !!opts.undoSend && !!opts.reducer.update((s) => s).pendingSend,
+      reminder: () => !!opts.reducer.update((s) => s).pendingSend?.followUp,
       undo: () => {
         this.trace('undo_send', {});
         this.undoReply = 'wait';
@@ -500,6 +523,19 @@ export class VoiceEngine {
   }
 
   /**
+   * "Never mind" / "forget it" (docs/VOICE-TOOLS.md §13.14): a control word — whatever the agent
+   * is saying or running stops (read-only tools are not waited for), nothing goes to the brain,
+   * and the answer sheet closes. True = consumed.
+   */
+  private dismiss(text: string): boolean {
+    if (!isDismissal(text)) return false;
+    this.trace('dismissed', { text, busy: this.runner.busy });
+    if (this.runner.busy || this.queue.pending || this.wasAudible) this.interruptAgent('stopword');
+    this.opts.onDismiss?.();
+    return true;
+  }
+
+  /**
    * A card button or key (VOICE-UX §5, §16.6a): whatever the agent is saying or
    * doing stops (the turn in flight is drained, ≤ SETTLE_MS), then the action
    * runs as a `card_action` event turn under the session lock.
@@ -680,7 +716,7 @@ export class VoiceEngine {
         case 'userFinal': {
           this.touch();
           // A send in its undo window comes first: "stop" then calls the send off, never the reader.
-          if (this.guard.consumeLocal(effect.text, this.opts.localCommand)) {
+          if (this.guard.consumeLocal(effect.text, (text) => this.dismiss(text) || (this.opts.localCommand?.(text) ?? false))) {
             // The reader's control word: shown nowhere, sent nowhere (§7.6.2).
             this.opts.reducer.update(dropLiveUser);
             this.speechDisplayed = undefined;
@@ -743,6 +779,8 @@ export class VoiceEngine {
 
   private sendTurn(what: { text?: string; event?: VoiceTurnEvent; cardAction?: CardAction }): void {
     const decidedAt = performance.now();
+    this.filler.reset();
+    this.turnDecidedAt = decidedAt;
     const speechStartAt = this.speechStartAt;
     const lastSpeechAt = this.lastSpeechAt;
     // A spoken turn is about the card that was on screen when the user began; anything else, the one on screen now.
@@ -881,9 +919,11 @@ export class VoiceEngine {
       case 'tool_started':
         if (!muted) this.queue.closeOpen();
         this.input({ type: 'toolStarted' });
+        if (!muted && event.callId) this.filler.start(event.callId, event.spokenLabel, this.turnDecidedAt);
         break;
       case 'tool_finished':
         this.input({ type: 'toolFinished' });
+        this.filler.finish(event.callId);
         break;
       case 'turn_metrics':
         this.lastServer = event.metrics;
@@ -891,6 +931,7 @@ export class VoiceEngine {
         this.publishTimings();
         break;
       case 'turn_done':
+        this.filler.reset();
         if (!muted) this.queue.endTurn();
         break;
       case 'error':
@@ -936,6 +977,7 @@ export class VoiceEngine {
 
   /** Stop the agent NOW: audio first, then captions are cut, then the turn is aborted (or drained). */
   private interruptAgent(reason: InterruptReason): void {
+    this.filler.reset();
     const result = this.queue.interrupt();
     this.trace('barge_in', { reason, cut: result.cut, spokenText: result.spokenText });
     this.playback?.stop(result.cancelled);
