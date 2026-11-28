@@ -371,7 +371,7 @@ test('models: verified ids, per-mode defaults, thinking off only for Haiku 5.5 i
   }
   assert.equal(models.resolveModel(undefined, 'text').modelId, 'claude-sonnet-5-5');
   assert.equal(models.resolveModel(undefined, 'voice').modelId, models.VOICE_DEFAULT_MODEL_ID);
-  assert.equal(models.VOICE_DEFAULT_MODEL_ID, 'claude-haiku-4-5');
+  assert.equal(models.VOICE_DEFAULT_MODEL_ID, 'claude-haiku-5-5'); // picked by scripts/voice/model-bakeoff.mjs
   assert.deepEqual(models.VOICE_MODEL_CHOICES.map((c) => c.id), ['claude-haiku-5-5', 'claude-haiku-4-5', 'claude-sonnet-5-5']);
   assert.deepEqual(models.modelRequestOptions('claude-haiku-5-5', 'voice'), { thinking: { type: 'disabled' } });
   for (const [id, mode] of [['claude-haiku-5-5', 'text'], ['claude-haiku-4-5', 'voice'], ['claude-sonnet-5-5', 'voice'], ['claude-opus-5-5', 'text']]) {
@@ -722,7 +722,7 @@ await testAsync('loop · model reply: events, request layout, one THREAD OPENED 
   const metrics = t.of('turn_metrics')[0].metrics;
   assert.equal(metrics.path, 'model');
   assert.equal(metrics.modelCalls, 1);
-  assert.equal(metrics.modelId, 'claude-haiku-4-5');
+  assert.equal(metrics.modelId, models.VOICE_DEFAULT_MODEL_ID);
   assert.equal(metrics.cacheReadTokens, 90);
   assert.ok(metrics.loadMs >= 0 && metrics.firstTokenMs >= 0 && metrics.totalMs >= metrics.loadMs);
   const req = t.calls[0];

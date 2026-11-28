@@ -32,7 +32,10 @@ export const STRUCTURED_MODEL_ID: ClaudeModelId = 'claude-sonnet-5';
  * Voice default — THE one-line switch. Decided by scripts/voice/model-bakeoff.mjs:
  * the fastest model that never speaks its reasoning with the real prompt and tools.
  */
-export const VOICE_DEFAULT_MODEL_ID: ClaudeModelId = 'claude-haiku-4-5';
+// Chosen by scripts/voice/model-bakeoff.mjs on 2026-11-28 (real prompt + 36 tools, Greg's key, cached
+// prefix): Haiku 5.5 with thinking disabled → median 366 ms to first output, 10/10 cache hits, never
+// narrated its reasoning; Haiku 4.5 579 ms; Sonnet 5.5 495 ms (718 ms to first words).
+export const VOICE_DEFAULT_MODEL_ID: ClaudeModelId = 'claude-haiku-5-5';
 
 /** Choices offered by the "Voice agent model" setting (id → label). */
 export const VOICE_MODEL_CHOICES: ReadonlyArray<{ id: ClaudeModelId; label: string }> = [
