@@ -29,6 +29,7 @@ import type {
 import { UNSUBSCRIBE_UNDO_WINDOW_MS } from '@/lib/agent/types';
 import type { ReadPlace, ReadPlan } from '@/lib/agent/read-plan';
 import { RECEIPT_MS, type CardAction, type ServerTurnMetrics } from '@/lib/voice/contract';
+import { applyLane, laneUserDropped, laneUserStarted, type LaneItem } from './lane';
 
 export type CommitStatus = 'sent' | 'already_gone' | 'none' | 'not_due' | 'in_progress' | 'retrying' | 'failed';
 
@@ -393,7 +394,9 @@ export function setLiveUser(state: AgentViewState, text: string): AgentViewState
     return replaceItem(state, id, (it) => (it.kind === 'user' ? { ...it, text } : it));
   }
   const [id, next] = nextId(state, 'user');
-  return { ...push(next, { kind: 'user', id, text, at: Date.now(), interim: true }), liveUserId: id };
+  const started = { ...push(next, { kind: 'user', id, text, at: Date.now(), interim: true }), liveUserId: id };
+  // Your live words are in the lane, where the reply will appear (VOICE-UX-V2 P3).
+  return started.mode === 'voice' ? { ...started, voice: laneUserStarted(started.voice, id, null, Date.now()) } : started;
 }
 
 /**
@@ -406,7 +409,11 @@ export function commitLiveUser(state: AgentViewState, text: string, threadId?: s
     state.mode === 'voice'
       ? { ...state, voice: { ...closeSheet(state.voice), request: { text, threadId: threadId ?? state.voice.focusThreadId }, turn: { acted: [], failed: false, refocused: false } } }
       : state;
-  if (!withRequest.liveUserId) return addTranscriptItem(withRequest, { kind: 'user', text });
+  if (!withRequest.liveUserId) {
+    const added = addTranscriptItem(withRequest, { kind: 'user', text });
+    const item = added.transcript[added.transcript.length - 1];
+    return added.mode === 'voice' ? { ...added, voice: laneUserStarted(added.voice, item.id, threadId, Date.now()) } : added;
+  }
   const id = withRequest.liveUserId;
   const updated = replaceItem(withRequest, id, (it) => (it.kind === 'user' ? { kind: 'user', id: it.id, text, at: it.at } : it));
   return { ...updated, liveUserId: null };
@@ -416,7 +423,7 @@ export function commitLiveUser(state: AgentViewState, text: string, threadId?: s
 export function dropLiveUser(state: AgentViewState): AgentViewState {
   if (!state.liveUserId) return state;
   const id = state.liveUserId;
-  return { ...state, transcript: state.transcript.filter((it) => it.id !== id), liveUserId: null };
+  return { ...state, transcript: state.transcript.filter((it) => it.id !== id), liveUserId: null, voice: laneUserDropped(state.voice, id) };
 }
 
 /** The turn was interrupted: nothing is streaming any more and tools that never reported are marked. */
@@ -524,7 +531,9 @@ export interface VoiceGist {
 export interface VoiceReading {
   plan: ReadPlan;
   startAt: ReadPlace;
-  reason: 'tool' | 'resume';
+  reason: 'tool' | 'resume' | 'intro';
+  /** 'intro': "From Maya —", spoken first as part of the read. */
+  lead?: string;
   /** Bumped by every `reading` event (a resume of the same plan is a new start). */
   seq: number;
   at: number;
@@ -544,6 +553,8 @@ export interface VoiceCard {
   /** Inline state under the header for FLASH_MS ("★ Starred"). */
   flash?: { text: string; at: number };
   reading?: VoiceReading;
+  /** A reply to it was sent in this session (VOICE-UX-V2 §3: the email comes back with a "Replied" mark). */
+  replied?: number;
 }
 
 export interface VoiceFailure {
@@ -651,10 +662,19 @@ export interface VoiceItems {
   style: VoiceStyle | null;
   readingSeq: number;
   seq: number;
+  /** The conversation lane (VOICE-UX-V2 §4): every line said or done, in time order, grouped by subject (lane.ts). */
+  lane: LaneItem[];
+  /** Turns seen by the lane (bumped at turn_done): a line's `turn`. */
+  laneTurn: number;
+  /**
+   * The draft being sent (VOICE-UX-V2 §10.4 / M6): the base reducer lets the draft go at send_pending; the
+   * draft document stays on screen, dimmed, with "Sending to Maya · Undo" until the send commits or is undone.
+   */
+  sending: { draft: EmailDraft; pending: PendingSend } | null;
 }
 
 export function initialVoiceItems(): VoiceItems {
-  return { cards: {}, focusThreadId: null, failures: [], receipt: null, done: [], ephemeral: null, request: null, routes: {}, turn: { acted: [], failed: false, refocused: false }, alert: null, notice: null, traces: [], focusCard: null, offer: null, pending: [], results: {}, web: {}, lastList: null, pages: {}, lastPageRef: null, sheet: null, sendAt: null, rowLines: {}, style: null, readingSeq: 0, seq: 0 };
+  return { cards: {}, focusThreadId: null, failures: [], receipt: null, done: [], ephemeral: null, request: null, routes: {}, turn: { acted: [], failed: false, refocused: false }, alert: null, notice: null, traces: [], focusCard: null, offer: null, pending: [], results: {}, web: {}, lastList: null, pages: {}, lastPageRef: null, sheet: null, sendAt: null, rowLines: {}, style: null, readingSeq: 0, seq: 0, lane: [], laneTurn: 0, sending: null };
 }
 
 /** "Parth Nikumbh" (or the address). */
@@ -878,12 +898,16 @@ function applyVoiceItems(prev: AgentViewState, next: AgentViewState, event: UIEv
     case 'offer':
       v = attachOffer({ ...v, offer: event.offer ? { ...event.offer, at: now } : null });
       break;
-    case 'send_pending':
+    case 'send_pending': {
       // A new send is armed now; the same send re-sent (a reminder added or removed) keeps its time.
       if (!prev.pendingSend || prev.pendingSend.draftId !== event.pending.draftId || v.sendAt === null) v = { ...v, sendAt: now };
+      // The draft document stays on screen while it is being sent (the base reducer let it go).
+      const draft = prev.draft ?? v.sending?.draft ?? null;
+      v = { ...v, sending: draft ? { draft, pending: event.pending } : null };
       break;
+    }
     case 'send_cancelled':
-      v = { ...v, sendAt: null };
+      v = { ...v, sendAt: null, sending: null };
       break;
     case 'pending_action': {
       const p = event.pending;
@@ -1084,7 +1108,10 @@ function applyVoiceItems(prev: AgentViewState, next: AgentViewState, event: UIEv
       break;
     }
     case 'send_committed': {
-      v = { ...v, sendAt: null };
+      const replied = v.sending?.draft.threadId ?? prev.pendingSend?.threadId;
+      v = { ...v, sendAt: null, sending: null };
+      // The email answered shows "Replied" (VOICE-UX-V2 §3).
+      if (replied) v = updateCard(v, replied, (c) => ({ ...c, replied: now }));
       const who = recipients(v, event.to);
       const [id, w] = nextVoiceId(v, 'receipt');
       v = { ...w, receipt: { id, kind: 'sent', what: 'Sent', who: `to ${who}`, threadIds: [], at: now } };
@@ -1097,7 +1124,7 @@ function applyVoiceItems(prev: AgentViewState, next: AgentViewState, event: UIEv
     }
     case 'reading': {
       const seq = v.readingSeq + 1;
-      v = updateCard({ ...v, readingSeq: seq }, event.plan.threadId, (c) => ({ ...c, reading: { plan: event.plan, startAt: event.startAt, reason: event.reason, seq, at: now } }));
+      v = updateCard({ ...v, readingSeq: seq }, event.plan.threadId, (c) => ({ ...c, reading: { plan: event.plan, startAt: event.startAt, reason: event.reason, ...(event.lead ? { lead: event.lead } : {}), seq, at: now } }));
       break;
     }
     case 'notice': {
@@ -1127,6 +1154,7 @@ function applyVoiceItems(prev: AgentViewState, next: AgentViewState, event: UIEv
     default:
       break;
   }
+  v = applyLane(prev, next, event, v, now);
   return v === next.voice ? next : { ...next, voice: v };
 }
 

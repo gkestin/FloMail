@@ -428,9 +428,15 @@ export type UIEvent =
        * the model asks). With `ok: true` — the client shows no "Couldn't …" line for it.
        */
       skipped?: true;
+      /**
+       * VOICE-UX-V2 §10.19: one short lane line for what the run did to a document ("Updated the draft ·
+       * Tuesday → Wednesday", "Found 3 from Maya") — never its content. Unspoken.
+       */
+      note?: string;
     }
   /** `webId`: the answer is about that `web_results` set (the client shows it in the answer sheet with its sources). */
-  | { type: 'assistant_text'; text: string; final: boolean; threadId?: string | null; webId?: string } // streamed spoken/written reply
+  /** `purpose: 'intro'`: the model step that introduces a newly focused email (the lane's "AI summary", VOICE-UX-V2 §10.19). */
+  | { type: 'assistant_text'; text: string; final: boolean; threadId?: string | null; webId?: string; purpose?: 'intro' } // streamed spoken/written reply
   | { type: 'draft'; draft: EmailDraft } // show/update the draft card
   | { type: 'draft_cleared'; reason: 'discarded' | 'sent' | 'replaced' | 'deleted' }
   | { type: 'send_pending'; pending: PendingSend }
@@ -509,7 +515,11 @@ export type UIEvent =
    * 'resume' = continue from a reported place. Nothing about the read is ever
    * a `speak` event, and read audio is never the agent's interrupted reply.
    */
-  | { type: 'reading'; plan: ReadPlan; startAt: ReadPlace; reason: 'tool' | 'resume' }
+  /**
+   * 'intro' (VOICE-UX-V2 §10.12, §11.2): a short email (≤ 60 words) introduced by being read — `lead`
+   * ("From Maya —") is spoken first as part of the read; the email is tinted in place (no reading view).
+   */
+  | { type: 'reading'; plan: ReadPlan; startAt: ReadPlace; reason: 'tool' | 'resume' | 'intro'; lead?: string }
   /** Mail search results / a catch-up (docs/VOICE-TOOLS.md §3.5, §14.8): the results card, or a queue walked one email at a time. */
   | { type: 'results'; results: MailResults }
   /** The results card `id` closed ("✕ Close search", back past it, a new search replaced it). */
