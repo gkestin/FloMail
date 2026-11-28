@@ -76,6 +76,8 @@ export interface CardModel {
   hasUnsubscribe: boolean;
   /** Only a snippet is on hand (a card opened from the list): Read waits for the server's plan. */
   snippetOnly: boolean;
+  /** A web page (the page card / its reading view), not an email. */
+  page?: boolean;
 }
 
 function sentMessagesOf(thread: EmailThread | undefined): EmailMessage[] {
@@ -152,7 +154,16 @@ export type ActionId =
   | 'waiting'
   | 'search'
   | 'batch_confirm'
-  | 'batch_cancel';
+  | 'batch_cancel'
+  // tools (docs/VOICE-TOOLS.md)
+  | 'open_first'
+  | 'results_more'
+  | 'refine'
+  | 'archive_these'
+  | 'back'
+  | 'offer'
+  | 'no_thanks'
+  | 'remind';
 
 export const ACTION_LABEL: Record<ActionId, string> = {
   archive: 'Archive',
@@ -173,6 +184,14 @@ export const ACTION_LABEL: Record<ActionId, string> = {
   search: 'Search',
   batch_confirm: 'Confirm',
   batch_cancel: 'Cancel',
+  open_first: 'Open',
+  results_more: 'More',
+  refine: 'Refine',
+  archive_these: 'Archive these',
+  back: 'Back',
+  offer: 'Yes',
+  no_thanks: 'No thanks',
+  remind: 'Remind me',
 };
 
 /** In-progress label after 1 s (L5, §5). */
@@ -195,7 +214,13 @@ export interface ActionSet {
 }
 
 export interface ActionContext {
-  kind: 'email' | 'inbox' | 'batch';
+  kind: 'email' | 'inbox' | 'batch' | 'results' | 'page';
+  /** results: the top hit is a clear winner (Open is the primary); there are more; it is a catch-up. */
+  confident?: boolean;
+  hasMore?: boolean;
+  catchUp?: boolean;
+  /** An offer the user can take with one tap ("Also archive 2 from Klarna"): it is the primary (§13.4). */
+  offer?: boolean;
   category?: ItemHeader['category'];
   hasUnsubscribe?: boolean;
   inInbox?: boolean;
@@ -215,13 +240,27 @@ export function actionsFor(ctx: ActionContext): ActionSet {
   if (ctx.kind === 'inbox') return { primary: 'start', secondary: ['cleanup', 'waiting'], overflow: ['search'] };
   // The batch card (§4, §5): "Archive N" · Cancel, nothing else.
   if (ctx.kind === 'batch') return { primary: 'batch_confirm', secondary: ['batch_cancel'], overflow: [] };
+  // The results card (VOICE-TOOLS §3.5): Open only when the top hit is confident; More · Refine; ⋯ Archive these.
+  if (ctx.kind === 'results') {
+    if (ctx.catchUp) return { primary: 'open_first', secondary: ['cleanup'], overflow: ['archive_these'] };
+    const secondary = [...(ctx.confident ? [] : (['open_first'] as ActionId[])), ...(ctx.hasMore ? (['results_more'] as ActionId[]) : []), 'refine' as ActionId];
+    return { primary: ctx.confident ? 'open_first' : null, secondary, overflow: ['archive_these'] };
+  }
+  // The page card (§14.5): one way back, no stepper.
+  if (ctx.kind === 'page') return { primary: null, secondary: ['back'], overflow: [] };
   let set: ActionSet;
   if (ctx.draft) set = { primary: 'send', secondary: ['edit', 'discard'], overflow: ['archive', 'snooze', star] };
   else if (ctx.inInbox === false) set = { primary: 'move_to_inbox', secondary: ['reply', 'snooze'], overflow: [star, 'summary'] };
   else if (ctx.category === 'noise' || (ctx.hasUnsubscribe && ctx.category !== 'needs_you')) set = { primary: 'archive', secondary: ['unsubscribe', 'snooze'], overflow: ['reply', star, 'summary'] };
   else if (ctx.category === 'needs_you') set = { primary: 'reply', secondary: ['archive', 'snooze'], overflow: [star, 'summary'] };
   else set = { primary: 'archive', secondary: ['reply', 'snooze'], overflow: [star, 'summary'] };
-  if (ctx.sending) return { primary: null, secondary: ['archive', 'snooze'], overflow: ['reply', star] };
+  if (ctx.sending) return { primary: null, secondary: ['archive', 'snooze'], overflow: ['reply', star, 'remind'] };
+  if (!ctx.draft) set = { ...set, overflow: [...set.overflow, 'remind'] };
+  // An offer is the one primary (VOICE-UX §5 "agent offered something"); the card's own actions stay under ⋯.
+  if (ctx.offer && !ctx.reading) {
+    const rest = [set.primary, ...set.secondary, ...set.overflow].filter((a): a is ActionId => !!a);
+    return { primary: 'offer', secondary: ['no_thanks'], overflow: [...new Set(rest)] };
+  }
   if (ctx.reading) {
     // The same three in their usual places, nothing emphasized.
     const visible = [set.primary, ...set.secondary].filter((a): a is ActionId => !!a);
@@ -260,4 +299,31 @@ export function batchLabels(action: string, count: number): { title: string; pri
   const verb = BATCH_VERB[action] ?? 'Apply to';
   const noun = count === 1 ? 'email' : 'emails';
   return { title: `${verb} ${count} ${noun}?`, primary: `${verb} ${count}` };
+}
+
+/** A web page as a card model (the reading view's header: host and title). */
+export function pageCardModel(page: { ref: string; host: string; title: string; minutes: number; plan: ReadPlan }): CardModel {
+  const words = page.plan.words || 0;
+  return {
+    threadId: page.plan.threadId,
+    sender: page.host,
+    initial: initialOf(page.host),
+    color: avatarColor(page.host),
+    time: '',
+    count: 1,
+    subject: page.title,
+    unread: false,
+    starred: false,
+    attachments: 0,
+    paragraphs: [],
+    plan: page.plan,
+    wordCount: words,
+    images: 0,
+    showGist: false,
+    earlier: [],
+    inInbox: true,
+    hasUnsubscribe: false,
+    snippetOnly: false,
+    page: true,
+  };
 }

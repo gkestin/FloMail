@@ -370,6 +370,8 @@ export async function runFixtures({ test, load, assert, root }) {
         assert.equal(p.alsoArchive, 2);
         assert.equal(p.offerId, s.voice.offer.id);
         assert.equal(vm.offerPrimary(s, Date.now()), null, 'the offer rides on the pending row');
+        const slot = vm.outcomeSlot(s, Date.now());
+        assert.deepEqual([slot.type, slot.offer?.label], ['pending', 'Also archive 2 from Klarna']);
         assert.equal(s.voice.cards['fx-klarna'].handled.action, 'unsubscribe');
         assert.deepEqual(s.voice.done.map((d) => [d.threadId, d.what]), [['fx-klarna', 'Unsubscribing']]);
         assert.equal(s.voice.focusCard, 'fx-maya');
@@ -396,6 +398,7 @@ export async function runFixtures({ test, load, assert, root }) {
     assert.deepEqual(state.voice.done.map((d) => d.what), ['Unsubscribed']);
     assert.equal(state.voice.receipt, null, 'the commit says and shows nothing');
     replay('tools-unsubscribe-archive-undo', {
+      2: (s) => assert.equal(vm.outcomeSlot(s, Date.now()).type, 'pending', 'pinned over the archive receipt'),
       3: (s) => {
         assert.equal(s.voice.pending.length, 0);
         assert.deepEqual([s.voice.receipt.what, s.voice.receipt.who], ['Unsubscribe stopped', 'Klarna']);

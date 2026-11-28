@@ -1183,6 +1183,7 @@ export const OFFER_MS = 60_000;
 export type OutcomeView =
   | { type: 'failure'; failure: VoiceFailure }
   | { type: 'sending'; pending: PendingSend }
+  | { type: 'pending'; pending: VoicePending; offer: VoiceOffer | null }
   | { type: 'receipt'; receipt: VoiceReceipt; dim: boolean; expiresAt: number };
 
 /**
@@ -1193,6 +1194,12 @@ export type OutcomeView =
 export function outcomeSlot(state: Pick<AgentViewState, 'voice' | 'pendingSend'>, now: number): OutcomeView | null {
   const failure = state.voice.failures[state.voice.failures.length - 1];
   if (failure) return { type: 'failure', failure };
+  // Pending items are pinned like a send (§13.2); the newest one shows.
+  const pending = state.voice.pending[state.voice.pending.length - 1];
+  if (pending && (!state.pendingSend || pending.at >= state.pendingSend.createdAt)) {
+    const offer = state.voice.offer && state.voice.offer.id === pending.offerId ? state.voice.offer : null;
+    return { type: 'pending', pending, offer };
+  }
   if (state.pendingSend) return { type: 'sending', pending: state.pendingSend };
   const receipt = state.voice.receipt;
   if (receipt && now - receipt.at < RECEIPT_MS) return { type: 'receipt', receipt, dim: now - receipt.at >= RECEIPT_FULL_MS, expiresAt: receipt.at + RECEIPT_MS };

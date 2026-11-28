@@ -8,7 +8,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { motion, useReducedMotion } from 'framer-motion';
 import type { AttentionMode } from '@/lib/agent/types';
-import type { OutcomeView, TranscriptItem, VoiceDoneEntry } from '@/lib/agent/view-model';
+import type { OutcomeView, TranscriptItem, VoiceDoneEntry, VoiceTrace } from '@/lib/agent/view-model';
 import { SNOOZE_OPTIONS, type SnoozeOptionId } from '@/lib/snooze-options';
 import { Icon } from './icons';
 import { ACTION_LABEL, ACTION_PROGRESS, type ActionId, type ActionSet } from './model';
@@ -20,6 +20,8 @@ import s from './focus.module.css';
 export interface TopStripProps {
   /** "7 to go"; null: the inbox ("27 in inbox"). */
   toGo: number | null;
+  /** Instead of "N to go": "3 results", "2 of 3 results", "web page" (VOICE-TOOLS §3.5, §14.5) — with the same ‹ ›. */
+  position?: string | null;
   inboxLabel?: string;
   attention: AttentionMode;
   doneCount: number;
@@ -36,7 +38,17 @@ export interface TopStripProps {
 export function TopStrip(p: TopStripProps) {
   return (
     <div className={s.top}>
-      {p.toGo === null ? (
+      {p.position ? (
+        <div className={s.step}>
+          <button className={s.iconBtn} onClick={p.onPrevious} disabled={!p.canPrevious} aria-label="Back" data-testid="vf-prev">
+            <Icon name="chevL" />
+          </button>
+          <span data-testid="vf-position">{p.position}</span>
+          <button className={s.iconBtn} onClick={p.onSkip} disabled={!p.canSkip} aria-label="Next" data-testid="vf-skip">
+            <Icon name="chevR" />
+          </button>
+        </div>
+      ) : p.toGo === null ? (
         <div className={s.step}>
           <span style={{ paddingLeft: 12, textAlign: 'left' }}>{p.inboxLabel ?? 'Inbox'}</span>
         </div>
@@ -76,14 +88,25 @@ export interface OutcomeSlotProps {
   outcome: OutcomeView | null;
   onUndo: (undoId: string | undefined) => void;
   onUndoSend: () => void;
+  /** A pending item's Undo (card_action undo with its id) and the offer it carries ("Also archive 2"). */
+  onUndoPending?: (id: string) => void;
+  onAcceptOffer?: (offer: NonNullable<Extract<OutcomeView, { type: 'pending' }>['offer']>) => void;
   onRetry: () => void;
   onDismiss: (id: string) => void;
   onEditPreference: () => void;
   nameFor: (address: string) => string;
 }
 
+/** "Reminder Monday 11 AM if no reply" → "reminder Mon". */
+export function reminderShort(label: string): string {
+  const day = /\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*/i.exec(label)?.[1];
+  if (day) return `reminder ${day}`;
+  const m = /\b(today|tomorrow|tonight)\b/i.exec(label);
+  return m ? `reminder ${m[1].toLowerCase()}` : 'reminder';
+}
+
 /** One 44 px row by priority, in a constant 52 px inset (nothing moves when it comes or goes). One onset, then still. */
-export function OutcomeSlot({ outcome, onUndo, onUndoSend, onRetry, onDismiss, onEditPreference, nameFor }: OutcomeSlotProps) {
+export function OutcomeSlot({ outcome, onUndo, onUndoSend, onUndoPending, onAcceptOffer, onRetry, onDismiss, onEditPreference, nameFor }: OutcomeSlotProps) {
   const reduced = useReducedMotion();
   if (!outcome) return null;
   let key: string;
@@ -106,14 +129,39 @@ export function OutcomeSlot({ outcome, onUndo, onUndoSend, onRetry, onDismiss, o
         </button>
       </div>
     );
-  } else if (outcome.type === 'sending') {
-    key = `send-${outcome.pending.draftId}`;
-    const to = outcome.pending.to.map(nameFor).join(', ');
+  } else if (outcome.type === 'pending') {
+    const p = outcome.pending;
+    const offer = outcome.offer;
+    key = `pending-${p.id}`;
     row = (
-      <div className={s.oc} data-testid="vf-outcome" data-kind="sending" aria-live="polite">
+      <div className={[s.oc, offer && p.alsoArchive ? s.ocTight : ''].join(' ')} data-testid="vf-outcome" data-kind="pending" aria-live="polite">
+        {/* With the offer on the row the sender's name needs the room the icon took (390 px). */}
+        {!(offer && p.alsoArchive) && <Icon name="clock" small />}
+        <span className={s.ocWhat}>{p.label.replace(/\s+from\s+.+$/i, '')}</span>
+        <span className={s.ocWho}>{/\sfrom\s/i.test(p.label) ? `· ${offer && p.alsoArchive ? '' : 'from '}${p.label.replace(/^.*?\sfrom\s+/i, '')}` : ''}</span>
+        {offer && p.alsoArchive ? (
+          <button className={[s.ocAct, s.ocActQuiet].join(' ')} onClick={() => onAcceptOffer?.(offer)} data-testid="vf-pending-offer">
+            Also archive {p.alsoArchive}
+          </button>
+        ) : null}
+        <button className={[s.ocAct, offer && p.alsoArchive ? s.ocActNarrow : ''].join(' ')} onClick={() => onUndoPending?.(p.id)} data-testid="vf-undo-pending">
+          Undo
+        </button>
+      </div>
+    );
+  } else if (outcome.type === 'sending') {
+    key = `send-${outcome.pending.draftId}${outcome.pending.followUp ? '-fu' : ''}`;
+    const to = outcome.pending.to.map(nameFor).join(', ');
+    // A reminder riding on the send (§13.18): "Sending to Parth · reminder Mon · Undo".
+    const reminder = outcome.pending.followUp ? reminderShort(outcome.pending.followUp.label) : '';
+    row = (
+      <div className={s.oc} data-testid="vf-outcome" data-kind="sending" data-reminder={reminder ? '1' : '0'} aria-live="polite">
         <Icon name="send" small />
         <span className={s.ocWhat}>Sending</span>
-        <span className={s.ocWho}>· to {to}</span>
+        <span className={s.ocWho}>
+          · to {to}
+          {reminder ? ` · ${reminder}` : ''}
+        </span>
         <button className={s.ocAct} onClick={onUndoSend} data-testid="vf-undo-send">
           Undo
         </button>
@@ -122,7 +170,7 @@ export function OutcomeSlot({ outcome, onUndo, onUndoSend, onRetry, onDismiss, o
   } else {
     const r = outcome.receipt;
     key = r.id;
-    const icon = r.kind === 'preference' ? 'sliders' : r.kind === 'sent' ? 'send' : r.kind === 'undone' ? 'undo' : 'check';
+    const icon = r.kind === 'preference' ? (r.what === 'Saved' && /\bVIP\b/.test(r.who ?? '') ? 'star' : 'sliders') : r.kind === 'sent' ? 'send' : r.kind === 'undone' ? 'undo' : r.action === 'label' ? 'tag' : r.action === 'follow_up' ? 'clock' : 'check';
     const action = r.kind === 'preference' ? 'Edit' : r.undo && r.undo.expiresAt > Date.now() ? 'Undo' : null;
     row = (
       <div className={[s.oc, outcome.dim ? s.ocDim : ''].join(' ')} data-testid="vf-outcome" data-kind={r.kind} data-dim={outcome.dim ? '1' : '0'} aria-live="polite">
@@ -159,12 +207,16 @@ export interface ActionBarProps {
   waitingCount?: number;
   /** The batch card's primary ("Archive 14"). */
   batchLabel?: string;
+  /** Labels that depend on the moment: the offer ("Also archive 2 from Klarna"), "Start" on a catch-up, "Back to email". */
+  labels?: Partial<Record<ActionId, string>>;
+  /** "Remind me if no reply" (follow_up) with a preset. */
+  onRemind?: (option: SnoozeOptionId) => void;
 }
 
 const SNOOZE_PRESETS: SnoozeOptionId[] = ['later_today', 'tomorrow', 'this_weekend', 'next_week'];
 
-export function ActionBar({ set, pressed, pressedAt, onAction, onSnooze, waitingCount, batchLabel }: ActionBarProps) {
-  const [menu, setMenu] = useState<null | 'more' | 'snooze'>(null);
+export function ActionBar({ set, pressed, pressedAt, onAction, onSnooze, waitingCount, batchLabel, labels, onRemind }: ActionBarProps) {
+  const [menu, setMenu] = useState<null | 'more' | 'snooze' | 'remind'>(null);
   const [slow, setSlow] = useState(false);
   const barRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -186,12 +238,16 @@ export function ActionBar({ set, pressed, pressedAt, onAction, onSnooze, waiting
     if (pressed === id && slow && ACTION_PROGRESS[id]) return ACTION_PROGRESS[id] as string;
     if (id === 'waiting' && waitingCount) return `Waiting on (${waitingCount})`;
     if (id === 'batch_confirm' && batchLabel) return batchLabel;
-    return ACTION_LABEL[id];
+    return labels?.[id] ?? ACTION_LABEL[id];
   };
   const run = (id: ActionId): void => {
     setMenu(null);
     if (id === 'snooze') {
       setMenu('snooze');
+      return;
+    }
+    if (id === 'remind' && onRemind) {
+      setMenu('remind');
       return;
     }
     onAction(id);
@@ -222,7 +278,25 @@ export function ActionBar({ set, pressed, pressedAt, onAction, onSnooze, waiting
         <div className={s.menu} role="menu">
           {set.overflow.map((id) => (
             <button key={id} role="menuitem" className={s.menuItem} onClick={() => run(id)} data-testid={`vf-menu-${id}`}>
-              {ACTION_LABEL[id]}
+              {labels?.[id] ?? ACTION_LABEL[id]}
+            </button>
+          ))}
+        </div>
+      )}
+      {menu === 'remind' && (
+        <div className={s.menu} role="menu" data-testid="vf-remind-menu">
+          <div className={s.menuLabel}>Remind me if no reply</div>
+          {SNOOZE_OPTIONS.filter((o) => (['tomorrow', 'this_weekend', 'next_week'] as SnoozeOptionId[]).includes(o.id)).map((o) => (
+            <button
+              key={o.id}
+              role="menuitem"
+              className={s.menuItem}
+              onClick={() => {
+                setMenu(null);
+                onRemind?.(o.id);
+              }}
+            >
+              {o.label}
             </button>
           ))}
         </div>
@@ -289,9 +363,11 @@ export function Rail({ items, current, doneCount, onOpen, onDone }: { items: Rai
 
 // ── Done list (+ Transcript) ─────────────────────────────────────────────────
 
-export function DoneSheet({ done, transcript, onUndo, onReopen, onClose }: { done: VoiceDoneEntry[]; transcript: TranscriptItem[]; onUndo: (entry: VoiceDoneEntry) => void; onReopen: (threadId: string) => void; onClose: () => void }) {
+export function DoneSheet({ done, traces = [], transcript, onUndo, onReopen, onClose }: { done: VoiceDoneEntry[]; traces?: VoiceTrace[]; transcript: TranscriptItem[]; onUndo: (entry: VoiceDoneEntry) => void; onReopen: (threadId: string) => void; onClose: () => void }) {
   const [tab, setTab] = useState<'done' | 'transcript'>('done');
   const now = Date.now();
+  // T8: the handled emails and, between them, every tool run in human words (newest first).
+  const rows: Array<{ at: number; entry?: VoiceDoneEntry; trace?: VoiceTrace }> = [...done.map((entry) => ({ at: entry.at, entry })), ...traces.map((trace) => ({ at: trace.at, trace }))].sort((a, b) => b.at - a.at);
   return (
     <div className={s.sheetBack} onClick={onClose} data-testid="vf-done-sheet">
       <div className={s.sheet} onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Done list">
@@ -308,8 +384,14 @@ export function DoneSheet({ done, transcript, onUndo, onReopen, onClose }: { don
         </div>
         <div className={s.sheetBody}>
           {tab === 'done' ? (
-            done.length ? (
-              [...done].reverse().map((d) => (
+            rows.length ? (
+              rows.map(({ entry: d, trace }) =>
+                trace ? (
+                  <div key={trace.id} className={[s.traceRow, trace.ok ? '' : s.traceFail].join(' ')} data-testid="vf-trace">
+                    <Icon name="search" small />
+                    <span>{trace.text}</span>
+                  </div>
+                ) : d ? (
                 <div key={d.id} className={s.doneRow}>
                   <div className={s.doneTxt}>
                     <div>{d.who ?? d.subject ?? 'Email'}</div>
@@ -327,19 +409,26 @@ export function DoneSheet({ done, transcript, onUndo, onReopen, onClose }: { don
                     Reopen
                   </button>
                 </div>
-              ))
+                ) : null,
+              )
             ) : (
               <div className={s.tline}>Nothing handled yet.</div>
             )
           ) : (
             transcript
-              .filter((it) => it.kind === 'user' || it.kind === 'assistant')
-              .map((it) => (
-                <div key={it.id} className={s.tline}>
-                  <b>{it.kind === 'user' ? 'You' : 'FloMail'}</b>
-                  {'text' in it ? it.text : ''}
-                </div>
-              ))
+              .filter((it) => it.kind === 'user' || it.kind === 'assistant' || (it.kind === 'tool' && !!it.trace))
+              .map((it) =>
+                it.kind === 'tool' ? (
+                  <div key={it.id} className={[s.tline, s.tlineTool].join(' ')}>
+                    {it.trace}
+                  </div>
+                ) : (
+                  <div key={it.id} className={s.tline}>
+                    <b>{it.kind === 'user' ? 'You' : 'FloMail'}</b>
+                    {'text' in it ? it.text : ''}
+                  </div>
+                ),
+              )
           )}
         </div>
       </div>

@@ -146,6 +146,31 @@ export function commitSendBeacon(sessionId: string, idToken: string): boolean {
   }
 }
 
+/** What POST /api/agent/commit-pending answers (docs/VOICE-TOOLS.md §13.2): events for the reducer; `spoken` only on a failure. */
+export interface CommitPendingResult {
+  status: string;
+  events: UIEvent[];
+  spoken?: string;
+}
+
+/** Commits a session's pending unsubscribe now (the client calls it at commitAt; a cron job is the backstop). Idempotent. */
+export async function commitPending(sessionId: string, kind: 'unsubscribe'): Promise<CommitPendingResult> {
+  const res = await authedFetch('/api/agent/commit-pending', { method: 'POST', body: JSON.stringify({ sessionId, kind }) });
+  if (!res.ok) throw new Error(await readError(res));
+  const body = (await res.json()) as Partial<CommitPendingResult>;
+  return { status: body.status ?? 'unknown', events: Array.isArray(body.events) ? body.events : [], ...(body.spoken ? { spoken: body.spoken } : {}) };
+}
+
+/** Tab-close path for a pending unsubscribe (the ID token rides in the body). */
+export function commitPendingBeacon(sessionId: string, kind: 'unsubscribe', idToken: string): boolean {
+  if (typeof navigator === 'undefined' || !navigator.sendBeacon) return false;
+  try {
+    return navigator.sendBeacon('/api/agent/commit-pending', new Blob([JSON.stringify({ sessionId, kind, idToken })], { type: 'application/json' }));
+  } catch {
+    return false;
+  }
+}
+
 export type AgentActionKind = 'undo_send' | 'undo_last' | 'send' | 'discard_draft' | 'save_draft' | 'inject_context' | 'confirm_batch' | 'cancel_batch';
 
 export interface AgentActionRequest {
