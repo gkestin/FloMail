@@ -495,6 +495,12 @@ export interface AgentContext {
   attention?: AttentionMode;
   /** Voice: the user's standing preferences about how the agent talks (speech-policy.ts reads them). */
   voiceStyle?: VoiceStyle;
+  /**
+   * Voice: the email whose card was on screen when the user started speaking, when it is
+   * not the focus ("it" / "this" mean that one — docs/VOICE-UX.md §16.6b). Cleared as soon
+   * as a tool moves the focus in this turn.
+   */
+  pronounThreadId?: string;
   /** Set by update_draft in this turn: the draft before the edit (read_draft_aloud then says only what changed). */
   draftRevision?: { before: EmailDraft };
   /** Fetch the thread currently in focus (cached per turn). */
@@ -534,6 +540,8 @@ export interface ToolResult {
    * the ack or to `spoken`). Honoured with `endTurn`, like `spoken`.
    */
   intro?: { threadId: string; text: string };
+  /** A failure that may pass on a second try (Gmail refused or timed out); the client may re-send it. */
+  retryable?: boolean;
 }
 
 export interface AgentTool<Args = Record<string, unknown>> {

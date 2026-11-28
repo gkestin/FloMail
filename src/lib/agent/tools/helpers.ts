@@ -53,6 +53,19 @@ export function spokenFullName(thread: EmailThread | null | undefined): string {
   return (from && plainLabel(displayName(from))) || 'someone';
 }
 
+/**
+ * The email a thread action acts on: an explicit `thread_id` (a card action's
+ * own thread), else the email the user was looking at when they spoke ("it" =
+ * what they saw, ctx.pronounThreadId), else the focus.
+ */
+export async function requireTargetThread(ctx: AgentContext, args: Record<string, unknown> = {}): Promise<EmailThread | ToolResult> {
+  const id = stringArg(args, 'thread_id') || ctx.pronounThreadId || ctx.session.focus.threadId;
+  if (!id) return fail('No email is open. Ask the user to open one, or use open_thread / search_emails.');
+  const thread = id === ctx.session.focus.threadId ? await ctx.getFocusThread() : await ctx.getThread(id).catch(() => null);
+  if (!thread) return fail('Could not load that email. It may have been moved or deleted.');
+  return thread;
+}
+
 export async function requireFocusThread(ctx: AgentContext): Promise<EmailThread | ToolResult> {
   if (!ctx.session.focus.threadId) return fail('No email is open. Ask the user to open one, or use open_thread / search_emails.');
   const thread = await ctx.getFocusThread();

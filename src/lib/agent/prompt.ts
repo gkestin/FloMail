@@ -355,6 +355,8 @@ export interface StateBlockInput {
   draftUnchanged?: boolean;
   /** The previous reply was cut off: 'rewritten' = its text now ends with [interrupted]; 'noted' = a read-aloud was cut. */
   interruption?: 'rewritten' | 'noted';
+  /** Voice: the card the user was looking at when they spoke, when it is not the focus ("it" = that email). */
+  displayed?: { threadId: string; label: string };
 }
 
 function screenLine(input: StateBlockInput): string {
@@ -411,6 +413,7 @@ export function stateBlock(input: StateBlockInput): string {
     `Now: ${formatNow(input.now, input.tz)} (timezone ${input.tz || 'UTC'}).`,
     screenLine(input),
     input.session.draft ? draftLines(input.session.draft, input.draftUnchanged) : 'No draft on screen.',
+    input.displayed ? `The user was still looking at thread ${input.displayed.threadId} (${asData(input.displayed.label)}) when they spoke: "it" / "this" mean that email, and the thread actions act on it.` : '',
     ...undoLines(input),
     notes,
     input.interruption ? INTERRUPTION_TEXT[input.interruption] : '',

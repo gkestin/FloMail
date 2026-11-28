@@ -18,7 +18,7 @@ import { paragraphsOf, sentencesOf } from '../read-plan';
 import { changedSentences, isBrief, sendQuestion } from '../speech-policy';
 import type { AgentContext, AgentTool, ToolResult } from '../types';
 import { currentDraft } from './draft';
-import { boolArg, describeThread, fail, isToolResult, requireFocusThread, stringArg } from './helpers';
+import { boolArg, describeThread, fail, isToolResult, requireTargetThread, stringArg } from './helpers';
 
 /** At most this many spoken parts per call (each ≤ 900 characters); "keep reading" continues from there. */
 export const MAX_PARTS_PER_READ = 40;
@@ -100,7 +100,7 @@ function speakWindow(ctx: AgentContext, thread: EmailThread, window: ReadPart[],
 }
 
 async function readEmailAloud(ctx: AgentContext, args: Record<string, unknown>): Promise<ToolResult> {
-  const thread = await requireFocusThread(ctx);
+  const thread = await requireTargetThread(ctx, args);
   if (isToolResult(thread)) return thread;
   const which = parseWhich(stringArg(args, 'which'));
   const messageId = stringArg(args, 'message_id');

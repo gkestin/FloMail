@@ -57,7 +57,10 @@ import { detectReadOffer, expressesSendIntent, isAffirmative, matchReflex, speak
 import type { CarriedBlock } from './request';
 import { claimTurn, getSession, loadOrCreateSession, saveSessionMerged } from './session';
 import { appendSessionLog } from './session-log';
+import { cardCall, cardNote, failureWords, retryFor } from './card-actions';
+import { failureLine } from './speech-policy';
 import { asData, plainLabel } from './text';
+import { describeThread, spokenFirstName } from './tools/helpers';
 import { findRun, joinRun, replayRun, runInterrupted, runKey, runSink, startRun, supersedeOrphans, type TurnRun } from './turn-runs';
 import { takeWarmThread } from './thread-cache';
 import { getTool, statusLabelFor, toolsForMode } from './tools';
@@ -471,7 +474,7 @@ export function sealToolResult(name: string, content: string): string {
  * (a card action's thread), else the focus thread when the call started; null = inbox level.
  */
 function aboutThread(ctx: AgentContext, args: Record<string, unknown>): string | null {
-  return (typeof args.thread_id === 'string' && args.thread_id) || ctx.session.focus.threadId || null;
+  return (typeof args.thread_id === 'string' && args.thread_id) || ctx.pronounThreadId || ctx.session.focus.threadId || null;
 }
 
 async function executeToolCall(ctx: AgentContext, call: HistoryToolCall): Promise<ToolResult> {
@@ -480,6 +483,7 @@ async function executeToolCall(ctx: AgentContext, call: HistoryToolCall): Promis
   if (tool.modes && !tool.modes.includes(ctx.mode)) return { content: `ERROR: "${call.name}" is not available in ${ctx.mode} mode.` };
   const label = statusLabelFor(tool, call.args);
   const threadId = aboutThread(ctx, call.args);
+  const focusBefore = ctx.session.focus.threadId;
   ctx.emit({ type: 'tool_started', name: call.name, label, threadId });
   let result: ToolResult;
   try {
@@ -490,9 +494,23 @@ async function executeToolCall(ctx: AgentContext, call: HistoryToolCall): Promis
   const summary = asData(result.content).slice(0, TOOL_SUMMARY_CHARS); // for the receipt chip: neutralised, without the data fence
   result = { ...result, content: sealToolResult(call.name, result.content) };
   const ok = !isFailure(result);
-  ctx.emit({ type: 'tool_finished', name: call.name, label, ok, summary, threadId });
+  // Voice: a failure that may pass on a second try carries the card action that repeats it (the client retries once, then offers Retry).
+  const retry = !ok && result.retryable && ctx.mode === 'voice' ? retryFor(call.name, call.args, threadId) : undefined;
+  ctx.emit({ type: 'tool_finished', name: call.name, label, ok, summary, threadId, ...(retry ? { retry } : {}) });
   if (!ok) console.warn('[agent/loop] tool failed', call.name, result.content);
+  // "It" meant the email on screen only until the focus moves: a further call acts on the focus.
+  if (ctx.session.focus.threadId !== focusBefore) ctx.pronounThreadId = undefined;
   return result;
+}
+
+/** One plain sentence for a failed action (the policy's words for card-able actions; else the tool's own, cleaned). */
+async function failureSpeech(state: TurnState, call: HistoryToolCall, result: ToolResult, threadId: string | null): Promise<{ text: string; ref?: SpeakRef; earcon?: Earcon }> {
+  const { ctx } = state;
+  const words = result.retryable ? failureWords(call.name) : undefined;
+  if (!words || !threadId || ctx.mode !== 'voice') return { text: speakableFailure(result.content) };
+  const thread = await ctx.getThread(threadId).catch(() => null);
+  const line = failureLine({ ...words, who: spokenFirstName(thread), retry: !!state.params.voice?.cardAction?.retry }, ctx.attention);
+  return { text: line.text, ref: { threadId }, earcon: line.earcon };
 }
 
 function maybeEmitModelNotice(ctx: AgentContext, notice: string | undefined): void {
@@ -611,7 +629,7 @@ async function ensureOpened(state: TurnState, focus: SessionFocus = state.ctx.se
 }
 
 /** The state block for this turn; marks the app's notes as shown and remembers which draft the model has seen. */
-function buildStateBlock(state: TurnState, thread: EmailThread | null): SegmentBlock {
+function buildStateBlock(state: TurnState, thread: EmailThread | null, displayed?: EmailThread | null): SegmentBlock {
   const { ctx, live } = state;
   const session = ctx.session;
   const notes = [...(session.pendingContext || [])];
@@ -620,7 +638,8 @@ function buildStateBlock(state: TurnState, thread: EmailThread | null): SegmentB
   const sig = session.draft ? draftSignature(session.draft) : undefined;
   const draftUnchanged = !!sig && sig === session.segment.draftSig;
   session.segment.draftSig = sig;
-  return textBlock(stateBlock({ now: ctx.now, tz: ctx.tz, session, thread, notes, draftUnchanged, interruption: state.interruption }));
+  const shown = ctx.pronounThreadId ? { threadId: ctx.pronounThreadId, label: displayed ? describeThread(displayed) : 'another email' } : undefined;
+  return textBlock(stateBlock({ now: ctx.now, tz: ctx.tz, session, thread, notes, draftUnchanged, interruption: state.interruption, displayed: shown }));
 }
 
 /**
@@ -757,11 +776,15 @@ async function runModelSteps(state: TurnState, system: string): Promise<void> {
 
 async function runModelTurn(state: TurnState, text: string): Promise<void> {
   const { ctx, params } = state;
-  const [stable, thread] = await Promise.all([loadStableUserContext(ctx.uid), ctx.getFocusThread()]);
+  const [stable, thread, displayed] = await Promise.all([
+    loadStableUserContext(ctx.uid),
+    ctx.getFocusThread(),
+    ctx.pronounThreadId ? ctx.getThread(ctx.pronounThreadId).catch(() => null) : Promise.resolve(null),
+  ]);
   // Contact memory accrues passively: fire-and-forget, errors swallowed (cached thread, no extra Gmail call).
   touchFocusThreadContacts(ctx.uid, thread, ctx.userEmail);
   const lead = await ensureOpened(state);
-  appendUserBlocks(ctx.session.segment, [...lead, buildStateBlock(state, thread), textBlock(text)]);
+  appendUserBlocks(ctx.session.segment, [...lead, buildStateBlock(state, thread, displayed), textBlock(text)]);
   // THE SEND GATE (tools/send.ts): only the user's own words of this turn can open it —
   // an explicit request to send, or "yes" to the app's literal send question.
   ctx.sendAuthorized = expressesSendIntent(text) || (state.offer?.kind === 'send' && isAffirmative(text));
@@ -807,11 +830,16 @@ function reflexCallId(): string {
 async function runReflexTool(state: TurnState, call: HistoryToolCall): Promise<ToolResult> {
   const { ctx, timer } = state;
   const focusBefore = ctx.session.focus.threadId;
+  const about = aboutThread(ctx, call.args);
   const startedAt = Date.now();
   const result = await executeToolCall(ctx, call);
   timer.tool(Date.now() - startedAt);
-  const canned = result.spoken ?? (isFailure(result) ? speakableFailure(result.content) : '');
-  sayToolEnding(state, canned ? [canned] : [], result.intro);
+  if (isFailure(result) && result.spoken === undefined) {
+    const failure = await failureSpeech(state, call, result, about);
+    say(state, failure.text, 'canned', failure.ref, failure.earcon);
+  } else {
+    sayToolEnding(state, result.spoken ? [result.spoken] : [], result.intro);
+  }
   const focusNow = ctx.session.focus.threadId;
   if (!result.intro && !result.endTurn && focusNow && focusNow !== focusBefore) {
     // No model here to introduce the email that came on screen: its intro is written now (fast model, or code).
@@ -924,8 +952,23 @@ function rememberOffer(state: TurnState): void {
   ctx.patchSession({ lastOffer: { kind: 'read', threadId: ctx.session.focus.threadId, at: Date.now() } });
 }
 
+/**
+ * A tap or key on a card (docs/VOICE-UX.md §16.6a): the same tool as the spoken
+ * command, on the card's own email, recorded like a reflex turn. Never gated by
+ * "Instant commands" or a pending batch: a tap is the user's explicit choice.
+ */
+async function runCardActionTurn(state: TurnState): Promise<void> {
+  const action = state.params.voice?.cardAction;
+  if (!action) return;
+  const call = cardCall(action);
+  const note = cardNote(action);
+  if ('error' in call) return runReflexTurn(state, note, { kind: 'say', text: call.error });
+  return runReflexTurn(state, note, { kind: 'tool', tool: call.tool, args: call.args });
+}
+
 async function runPath(state: TurnState): Promise<void> {
   const { params } = state;
+  if (params.event === 'card_action' && params.mode === 'voice') return runCardActionTurn(state);
   if (params.event && params.mode === 'voice') return runEventTurn(state, params.event);
   const text = (params.userText || '').trim();
   if (!text) return;
@@ -1046,6 +1089,9 @@ async function executeTurn(params: RunTurnParams, turnId: string | undefined, ru
         // Brief (looking) or Full (listening only), as the client measured it; absent = Full (VOICE-UX §10).
         ctx.attention = params.voice?.attention;
         ctx.voiceStyle = await style;
+        // "It" / "this" = the email whose card the user saw when they started speaking (VOICE-UX §16.6b).
+        const shown = params.voice?.displayedThreadId;
+        if (shown && shown !== ctx.session.focus.threadId && !params.event) ctx.pronounThreadId = shown;
       }
       out.session = ctx.session;
       await runInContext(state);

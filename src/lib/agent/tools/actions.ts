@@ -8,7 +8,7 @@ import { undoBatch } from '@/lib/intelligence/batch';
 import type { EmailThread } from '@/types';
 import { ACTION_UNDO_WINDOW_MS, sendIsPending, type AgentContext, type AgentTool, type JSONSchema, type LastAction, type ToolResult, type UndoableActionKind } from '../types';
 import { actionAck, spokenDuration, undoAck } from '../speech-policy';
-import { MORE_PROPERTY, alreadyDone, boolArg, clockOf, describeThread, errorText, fail, isToolResult, ok, requireFocusThread, spokenFirstName, voiceResult } from './helpers';
+import { MORE_PROPERTY, alreadyDone, boolArg, clockOf, describeThread, errorText, fail, isToolResult, ok, requireTargetThread, spokenFirstName, voiceResult } from './helpers';
 import { NO_ADVANCE, advanceAfterRemoval, continueInVoice } from './focus';
 import { persistLastAction, recordAction, speakAck } from './record';
 import { getSession } from '../session';
@@ -49,13 +49,13 @@ function applyLabelChange(action: SimpleAction, thread: EmailThread): void {
 
 async function runSimple(ctx: AgentContext, key: keyof typeof SIMPLE_ACTIONS, args: Record<string, unknown> = {}): Promise<ToolResult> {
   const action = SIMPLE_ACTIONS[key];
-  const thread = await requireFocusThread(ctx);
+  const thread = await requireTargetThread(ctx, args);
   if (isToolResult(thread)) return thread;
   if (isAlreadyDone(action, thread)) return alreadyDone(ctx, action.already, action.kind, thread.id);
   try {
     await action.run(ctx.accessToken, thread.id);
   } catch (e) {
-    return fail(`Could not ${key.replace(/_/g, ' ')}: ${errorText(e)}. The email is ${action.stateIfFailed}.`);
+    return { ...fail(`Could not ${key.replace(/_/g, ' ')}: ${errorText(e)}. The email is ${action.stateIfFailed}.`), retryable: true };
   }
   applyLabelChange(action, thread);
   await recordAction(ctx, { kind: action.kind, threadIds: [thread.id], label: `${action.verb} ${describeThread(thread)}` });
@@ -152,7 +152,7 @@ export const moveToInboxTool: AgentTool = {
   description: 'Move an archived email back to the inbox (unarchive). Safe to repeat.',
   input_schema: EMPTY_SCHEMA,
   statusLabel: 'Moving to inbox…',
-  execute: async (ctx) => runSimple(ctx, 'move_to_inbox'),
+  execute: async (ctx, args) => runSimple(ctx, 'move_to_inbox', args),
 };
 
 export const starEmailTool: AgentTool = {
@@ -160,7 +160,7 @@ export const starEmailTool: AgentTool = {
   description: 'Star / flag the open email as important.',
   input_schema: EMPTY_SCHEMA,
   statusLabel: 'Starring…',
-  execute: async (ctx) => runSimple(ctx, 'star'),
+  execute: async (ctx, args) => runSimple(ctx, 'star', args),
 };
 
 export const unstarEmailTool: AgentTool = {
@@ -168,7 +168,7 @@ export const unstarEmailTool: AgentTool = {
   description: 'Remove the star from the open email.',
   input_schema: EMPTY_SCHEMA,
   statusLabel: 'Unstarring…',
-  execute: async (ctx) => runSimple(ctx, 'unstar'),
+  execute: async (ctx, args) => runSimple(ctx, 'unstar', args),
 };
 
 export const undoLastActionTool: AgentTool = {

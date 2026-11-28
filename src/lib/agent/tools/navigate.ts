@@ -28,7 +28,10 @@ function atEdge(ctx: AgentContext, direction: 1 | -1): ToolResult {
 async function step(ctx: AgentContext, direction: 1 | -1, args: Record<string, unknown> = {}): Promise<ToolResult> {
   const { queue, index, threadId } = ctx.session.focus;
   const word = direction === 1 ? 'next' : 'previous';
-  const pos = index >= 0 ? index : threadId ? queue.indexOf(threadId) : -1;
+  // A card's skip / previous moves on from that card's email (the one the user was looking at).
+  const from = stringArg(args, 'from_thread');
+  const fromPos = from ? queue.indexOf(from) : -1;
+  const pos = fromPos >= 0 ? fromPos : index >= 0 ? index : threadId ? queue.indexOf(threadId) : -1;
   if (!queue.length || pos < 0) {
     ctx.emit({ type: 'navigate', target: { kind: direction === 1 ? 'next' : 'previous' } });
     ctx.log({ kind: 'navigate', label: `Moved to the ${word} email` });

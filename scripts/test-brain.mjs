@@ -792,7 +792,7 @@ test('turn metrics ring buffer: client timings join their turn; cache-hit ratio'
 
 delete process.env.ANTHROPIC_API_KEY; // intro generation must fall back, never reach the network
 const b64url = (s) => Buffer.from(s, 'utf8').toString('base64url');
-const gmail = { threads: new Map(), drafts: [], calls: [], seq: 0, hook: null, heard: '' };
+const gmail = { threads: new Map(), drafts: [], calls: [], seq: 0, hook: null, heard: '', fail: null };
 function rawMessage(id, threadId, { from, to = `Greg <${me}>`, subject, body, labels = ['INBOX'] }) {
   const headers = [['From', from], ['To', to], ['Subject', subject], ['Date', new Date(T0).toUTCString()], ['Message-ID', `<${id}@mail>`]].map(([name, value]) => ({ name, value }));
   return { id, threadId, labelIds: labels, snippet: body.slice(0, 60), internalDate: String(T0), payload: { mimeType: 'text/plain', headers, body: { data: b64url(body) } } };
@@ -807,6 +807,7 @@ globalThis.fetch = async (url, init = {}) => {
   const method = init.method || 'GET';
   gmail.calls.push({ url: u, method });
   if (gmail.hook) await gmail.hook(u, method);
+  if (gmail.fail && gmail.fail(u, method)) return new Response('backend error', { status: 503, statusText: 'Service Unavailable' });
   let m;
   if (method === 'POST' && /\/drafts\/send$/.test(u)) return json({ id: 'sent-message', labelIds: ['SENT'] });
   if (method === 'POST' && /\/drafts$/.test(u)) return json({ id: `dnew${++gmail.seq}`, message: { id: `dnew${gmail.seq}-m` } });
@@ -1341,6 +1342,115 @@ await testAsync('S2 · drafts: Brief asks "Send it to …?" without reading; Ful
   assert.equal(send.calls.length, 0);
   assert.deepEqual(send.of('speak'), [{ type: 'speak', text: '', kind: 'ack', ref: { threadId: 'q1' }, earcon: 'sent' }], 'Brief: the sent earcon only');
   await sendCommit.undoPendingSend('u1', sid);
+});
+
+// ---------------------------------------------------------------------------
+// S3 · card actions as event turns, targeted tools, "it" = what the user saw, retry
+// ---------------------------------------------------------------------------
+const cards = await jiti.import(path.join(root, 'src/lib/agent/card-actions.ts'));
+
+test('S3 · card actions: parsed strictly; each kind maps to the same tool as the spoken command, on its own thread', () => {
+  assert.deepEqual(http.parseCardAction({ kind: 'snooze', threadId: 't1', option: 'tomorrow', retry: true, junk: 1 }), { kind: 'snooze', threadId: 't1', option: 'tomorrow', retry: true });
+  assert.deepEqual(http.parseCardAction({ kind: 'undo', threadId: 't1', undoId: 'u_1' }), { kind: 'undo', threadId: 't1', undoId: 'u_1' });
+  for (const bad of [{ kind: 'delete', threadId: 't1' }, { kind: 'archive', threadId: '../x' }, { kind: 'archive' }, null]) assert.equal(http.parseCardAction(bad), undefined);
+  assert.equal(http.parseCardAction({ kind: 'snooze', threadId: 't1', option: 'someday' }).option, undefined);
+  assert.equal(parseTurnEvent('card_action'), 'card_action');
+  assert.deepEqual(parseVoiceExtras({ cardAction: { kind: 'archive', threadId: 't1' }, displayedThreadId: 't0' }), { cardAction: { kind: 'archive', threadId: 't1' }, displayedThreadId: 't0' });
+  assert.equal(parseVoiceExtras({ displayedThreadId: 'a b' }).displayedThreadId, undefined);
+  const call = (a) => cards.cardCall({ threadId: 't1', ...a });
+  assert.deepEqual(call({ kind: 'archive' }), { tool: 'archive_email', args: { thread_id: 't1' } });
+  assert.deepEqual(call({ kind: 'move_to_inbox' }), { tool: 'move_to_inbox', args: { thread_id: 't1' } });
+  assert.deepEqual(call({ kind: 'snooze', option: 'custom', customDate: '2026-12-01T09:00:00-05:00' }), { tool: 'snooze_email', args: { thread_id: 't1', snooze_until: 'custom', custom_date: '2026-12-01T09:00:00-05:00' } });
+  assert.deepEqual(call({ kind: 'snooze' }), { error: 'Pick a time to snooze it until.' });
+  assert.deepEqual(call({ kind: 'skip' }), { tool: 'go_to_next_email', args: { from_thread: 't1' } });
+  assert.deepEqual(call({ kind: 'read' }), { tool: 'read_email_aloud', args: { thread_id: 't1', which: 'latest' } });
+  assert.deepEqual(call({ kind: 'read_draft' }), { tool: 'read_draft_aloud', args: { read: true } });
+  assert.deepEqual(call({ kind: 'undo', undoId: 'u_9' }), { tool: 'undo_last_action', args: { undo_id: 'u_9' } });
+  assert.deepEqual(cards.retryFor('snooze_email', { snooze_until: 'tomorrow' }, 't1'), { kind: 'snooze', threadId: 't1', retry: true, option: 'tomorrow' });
+  assert.equal(cards.retryFor('go_to_next_email', {}, 't1'), undefined, 'only actions are retried');
+  assert.equal(cards.cardNote({ kind: 'move_to_inbox', threadId: 't1', retry: true }), '[The user pressed move to inbox on the card of thread t1 — a retry.]');
+});
+
+await testAsync('S3 · a tapped Archive is a card_action turn: same events as "archive it", recorded like a reflex; a tap on another card names that email and leaves the focus', async () => {
+  addThread('c3a', 'Parth Nikumbh <parth@example.edu>', 'Thanks', 'Thanks for the class.');
+  addThread('c3b', 'Maya Chen <maya@example.edu>', 'Lab', 'Room change on Thursday.');
+  addThread('c3c', 'Klarna <news@klarna.com>', 'Deals', 'Shop now.');
+  const sid = 'voice:s3';
+  const tap = await turn({ sessionId: sid, event: 'card_action', focusPatch: focusOn('c3a', ['c3a', 'c3b', 'c3c']), voice: { attention: 'screen', cardAction: { kind: 'archive', threadId: 'c3a' } } });
+  assert.equal(tap.calls.length, 0);
+  assert.deepEqual(tap.types, ['tool_started', 'action', 'speak', 'focus', 'navigate', 'item', 'tool_finished', 'speak', 'turn_metrics', 'turn_done']);
+  assert.deepEqual(tap.of('speak').map((e) => [e.kind, e.text, e.earcon]), [['ack', '', 'done'], ['intro', 'From Maya Chen — Room change on Thursday.', undefined]]);
+  assert.equal(tap.of('turn_metrics')[0].metrics.path, 'reflex');
+  const m = JSON.parse(doc(sid).segment.messagesJson);
+  assert.equal(texts(m[0]).pop(), '[The user pressed archive on the card of thread c3a.]');
+  assert.deepEqual(m[1].content[0].input, { thread_id: 'c3a' });
+  // Star on a card that is not the focus (e.g. the desktop queue): it acts, the ack names it, nothing moves
+  const star = await turn({ sessionId: sid, event: 'card_action', voice: { attention: 'screen', cardAction: { kind: 'star', threadId: 'c3c' } } });
+  assert.deepEqual(star.types, ['tool_started', 'action', 'speak', 'tool_finished', 'turn_metrics', 'turn_done']);
+  assert.deepEqual(star.of('speak')[0], { type: 'speak', text: "Starred Klarna's email.", kind: 'ack', ref: { threadId: 'c3c' }, earcon: 'done' });
+  assert.equal(star.of('tool_started')[0].threadId, 'c3c');
+  assert.ok(gmail.threads.get('c3c').messages[0].labelIds.includes('STARRED'));
+  assert.equal(doc(sid).focus.threadId, 'c3b');
+  // a tap on a stale card that was already handled is answered, not repeated
+  const again = await turn({ sessionId: sid, event: 'card_action', voice: { attention: 'screen', cardAction: { kind: 'archive', threadId: 'c3a' } } });
+  assert.match(again.of('speak')[0].text, /^Already archived/);
+  // snooze needs its preset; skip moves on from the card's own email
+  const noTime = await turn({ sessionId: sid, event: 'card_action', voice: { cardAction: { kind: 'snooze', threadId: 'c3b' } } });
+  assert.deepEqual(noTime.of('speak').map((e) => e.text), ['Pick a time to snooze it until.']);
+  const skip = await turn({ sessionId: sid, event: 'card_action', voice: { attention: 'screen', cardAction: { kind: 'skip', threadId: 'c3b' } } });
+  assert.equal(skip.of('navigate')[0].target.threadId, 'c3c');
+});
+
+await testAsync('S3 · "it" = the email the user saw: the action lands on the displayed card, is named, and the model is told', async () => {
+  addThread('it1', 'Sarah Chen <sarah@corp.com>', 'Lunch', 'Lunch Friday?');
+  addThread('it2', 'Bob Stone <bob@corp.com>', 'Budget', 'Numbers attached.');
+  const sid = 'voice:s3-it';
+  await turn({ sessionId: sid, userText: 'Skip.', focusPatch: focusOn('it1', ['it1', 'it2']), voice: { attention: 'screen' } });
+  // the screen has not swapped to Bob's card yet when the user says "star it"
+  const t = await turn({ sessionId: sid, userText: 'Star it', voice: { attention: 'screen', displayedThreadId: 'it1', reflex: false } }, [{ toolCalls: [{ id: 'toolu_it', name: 'star_email', args: {} }] }]);
+  const state = texts(t.calls[0].messages[t.calls[0].messages.length - 1])[0];
+  assert.match(state, /The user was still looking at thread it1 \('Lunch' from Sarah Chen\) when they spoke: "it" \/ "this" mean that email/);
+  assert.equal(t.of('tool_started')[0].threadId, 'it1');
+  assert.deepEqual(t.of('speak')[0], { type: 'speak', text: "Starred Sarah's email.", kind: 'ack', ref: { threadId: 'it1' }, earcon: 'done' });
+  assert.ok(gmail.threads.get('it1').messages[0].labelIds.includes('STARRED'));
+  assert.ok(!gmail.threads.get('it2').messages[0].labelIds.includes('STARRED'));
+  // the card on screen IS the focus: nothing special
+  const plainTurn = await turn({ sessionId: sid, userText: 'Who sent it?', voice: { attention: 'screen', displayedThreadId: 'it2' } }, [{ text: 'Bob.' }]);
+  assert.doesNotMatch(texts(plainTurn.calls[0].messages[plainTurn.calls[0].messages.length - 1])[0], /still looking at/);
+});
+
+await testAsync('S3 · a failed action says so once (earcon "error"), carries the card action that retries it; a failed retry says "still failing"; a good retry is a normal archive', async () => {
+  addThread('f1', 'Parth Nikumbh <parth@example.edu>', 'Thanks', 'Thanks for the class.');
+  addThread('f2', 'Maya Chen <maya@example.edu>', 'Lab', 'Room change.');
+  const sid = 'voice:s3-fail';
+  gmail.fail = (u, method) => method === 'POST' && /\/threads\/f1\/modify$/.test(u);
+  const first = await turn({ sessionId: sid, userText: 'Archive it.', focusPatch: focusOn('f1', ['f1', 'f2']), voice: { attention: 'screen' } });
+  assert.deepEqual(first.types, ['tool_started', 'tool_finished', 'speak', 'turn_metrics', 'turn_done']);
+  assert.deepEqual(first.of('tool_finished')[0].retry, { kind: 'archive', threadId: 'f1', retry: true });
+  assert.equal(first.of('tool_finished')[0].ok, false);
+  assert.deepEqual(first.of('speak')[0], { type: 'speak', text: "Couldn't archive Parth's email — I'll try again.", kind: 'canned', ref: { threadId: 'f1' }, earcon: 'error' });
+  const retry = await turn({ sessionId: sid, event: 'card_action', voice: { attention: 'eyes-free', cardAction: first.of('tool_finished')[0].retry } });
+  assert.deepEqual(retry.of('speak').map((e) => e.text), ["Still failing — say retry later; it's still in your inbox."]);
+  gmail.fail = null;
+  const ok = await turn({ sessionId: sid, event: 'card_action', voice: { attention: 'screen', cardAction: { kind: 'archive', threadId: 'f1', retry: true } } });
+  assert.deepEqual(ok.types, ['tool_started', 'action', 'speak', 'focus', 'navigate', 'item', 'tool_finished', 'speak', 'turn_metrics', 'turn_done']);
+  assert.equal(ok.of('tool_finished')[0].retry, undefined);
+});
+
+await testAsync('S3 · a card action waits for the turn it interrupted (session lock): it acts on the state that turn left', async () => {
+  addThread('l3a', 'Sarah Chen <sarah@corp.com>', 'One', 'One.');
+  addThread('l3b', 'Bob Stone <bob@corp.com>', 'Two', 'Two.');
+  const sid = 'voice:s3-lock';
+  const slow = turn({ sessionId: sid, userText: 'Tell me about this one', focusPatch: focusOn('l3a', ['l3a', 'l3b']) }, [{ run: () => sleep(120), text: 'It says one.' }]);
+  await sleep(20);
+  const order = [];
+  const tapped = turn({ sessionId: sid, event: 'card_action', voice: { attention: 'screen', cardAction: { kind: 'archive', threadId: 'l3a' } } }).then((r) => (order.push('tap'), r));
+  await slow.then(() => order.push('turn'));
+  const tap = await tapped;
+  assert.deepEqual(order, ['turn', 'tap']);
+  assert.equal(tap.of('action')[0].threadIds[0], 'l3a');
+  assert.equal(doc(sid).focus.threadId, 'l3b');
+  assert.deepEqual(JSON.parse(doc(sid).segment.messagesJson).flatMap((x) => x.content).filter((b) => b.type === 'text' && b.text === 'It says one.').length, 1, 'neither turn overwrote the other');
 });
 
 await testAsync('review 1+3+12+A · undo windows start when the action happens; "undo" after commitAt still cancels; the draft comes back', async () => {

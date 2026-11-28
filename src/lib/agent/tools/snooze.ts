@@ -16,7 +16,7 @@ import { SNOOZE_OPTION_IDS, formatSnoozeTime, isSnoozeOptionId, resolveAgentSnoo
 import type { EmailThread } from '@/types';
 import { ACTION_UNDO_WINDOW_MS, type AgentContext, type AgentTool, type LastAction, type ToolResult } from '../types';
 import { actionAck, spokenDuration, spokenWhen } from '../speech-policy';
-import { MORE_PROPERTY, boolArg, describeThread, errorText, fail, isToolResult, ok, requireFocusThread, spokenFirstName, stringArg } from './helpers';
+import { MORE_PROPERTY, boolArg, describeThread, errorText, fail, isToolResult, ok, requireTargetThread, spokenFirstName, stringArg } from './helpers';
 import { NO_ADVANCE, advanceAfterRemoval, continueInVoice } from './focus';
 import { recordAction, speakAck } from './record';
 
@@ -83,7 +83,7 @@ async function snoozeEmail(ctx: AgentContext, args: Record<string, unknown>): Pr
     if (Number.isNaN(parsed.getTime())) return fail('custom_date must be an ISO 8601 datetime with a timezone offset.');
     if (parsed.getTime() <= ctx.now.getTime() + 60_000) return fail('That time is in the past. Pick a future time.');
   }
-  const thread = await requireFocusThread(ctx);
+  const thread = await requireTargetThread(ctx, args);
   if (isToolResult(thread)) return thread;
   const tz = safeTz(ctx.tz);
   const until = resolveAgentSnoozeDate(option, customDate, ctx.now, tz);
@@ -96,7 +96,7 @@ async function snoozeEmail(ctx: AgentContext, args: Record<string, unknown>): Pr
   try {
     await applySnooze(ctx, thread, until);
   } catch (e) {
-    return fail(`Could not snooze: ${errorText(e)}. The email is still in your inbox.`);
+    return { ...fail(`Could not snooze: ${errorText(e)}. The email is still in your inbox.`), retryable: true };
   }
   thread.labels = (thread.labels || []).filter((l) => l !== 'INBOX');
   await recordAction(ctx, {
@@ -120,8 +120,8 @@ async function isSnoozedUntil(ctx: AgentContext, thread: EmailThread, until: Dat
   return !!record && Math.abs(record.snoozeUntil.toMillis() - until.getTime()) < 60_000;
 }
 
-async function unsnoozeEmail(ctx: AgentContext): Promise<ToolResult> {
-  const thread = await requireFocusThread(ctx);
+async function unsnoozeEmail(ctx: AgentContext, args: Record<string, unknown> = {}): Promise<ToolResult> {
+  const thread = await requireTargetThread(ctx, args);
   if (isToolResult(thread)) return thread;
   const record = await getSnoozeRecord(ctx.uid, thread.id);
   const isSnoozed = !!record || (thread.labels || []).some((l) => /snoozed/i.test(l) && !/unsnoozed/i.test(l));
@@ -170,5 +170,5 @@ export const unsnoozeEmailTool: AgentTool = {
   description: 'Bring a snoozed email back to the inbox now.',
   input_schema: { type: 'object', properties: {}, required: [] },
   statusLabel: 'Unsnoozing…',
-  execute: async (ctx) => unsnoozeEmail(ctx),
+  execute: async (ctx, args) => unsnoozeEmail(ctx, args),
 };
