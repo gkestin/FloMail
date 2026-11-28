@@ -179,6 +179,12 @@ export interface VoiceTurnExtras {
    * of that email's intro. Absent: the server takes the last sentence it spoke.
    */
   summarySentence?: { threadId: string; sentence: number };
+  /**
+   * The client renders the v2 screen (VOICE-UX-V2; the voiceUiV2 setting, always once v2 is the
+   * default): a short email's intro then arrives as a `reading` (reason 'intro', lead "From Maya
+   * —") read in place, instead of a `speak intro` holding the body. Absent: the v1 shape.
+   */
+  ui?: 'v2';
 }
 
 /**
