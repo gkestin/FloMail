@@ -110,6 +110,24 @@ svg{display:block}
 .lcol .dock{padding:0 2px}
 .desk .doc .in{padding:24px 32px 12px}.desk .body{font-size:16px;line-height:26px;max-width:66ch}
 
+
+/* drafts: a document of their own, under a compact header of the email being answered */
+.replying{flex:none;margin:0 12px 8px;background:var(--doc);border:1px solid var(--border);border-radius:14px;display:flex;align-items:center;gap:10px;padding:9px 12px;font-size:13px;color:var(--t2)}
+.replying .av{width:24px;height:24px;font-size:11px}
+.replying .t{min-width:0;flex:1}.replying .a{font-weight:600;color:var(--t1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.replying .b{color:var(--t3);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.replying .sh{color:var(--t3);font-size:12px;white-space:nowrap}
+.draft{flex:1;min-height:0;margin:0 12px;background:var(--doc);border:1px solid var(--border);border-radius:18px;display:flex;flex-direction:column;overflow:hidden}
+.draft .in{flex:1;min-height:0;overflow:hidden;padding:14px 18px 10px}
+.dlab{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--t3);font-weight:500}
+.dlab .pill{font-size:11px;border:1px solid var(--border-2);border-radius:6px;padding:0 6px;line-height:17px;color:var(--t2)}
+.dto{margin-top:10px;font-size:13px;color:var(--t2);line-height:19px}.dto b{color:var(--t3);font-weight:500;margin-right:6px}
+.dbody{margin-top:12px;font-size:15px;line-height:24px;color:var(--t1);white-space:pre-line}
+.chg{background:rgba(255,255,255,.14);border-radius:4px;padding:1px 3px;margin:0 -3px}
+.dstat{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--t3);padding:0 18px 10px}
+.dstat .u{margin-left:auto;height:36px;padding:0 14px;border-radius:999px;background:var(--tonal);box-shadow:inset 0 0 0 1.5px rgba(255,255,255,.42);color:var(--t1);font-weight:600;font-size:13px;display:grid;place-items:center}
+.ev{display:flex;align-items:center;gap:7px;font-size:12.5px;color:var(--t3);line-height:18px}
+.ev b{font-weight:500;color:var(--t2)}
+
 .sheetview{display:flex;flex-wrap:wrap;gap:26px;padding:26px;background:#000;width:max-content}
 .sheetview figure{display:flex;flex-direction:column;gap:10px}
 .sheetview figcaption{font:500 14px/18px var(--font);color:#aaa;max-width:390px}
@@ -161,12 +179,33 @@ P.reading={cap:'6 · “Read it.” Now the email is the focus: who/subject stay
  html:()=>topBar()+doc({reading:true,on:[1,0],offset:0,noActs:false})+lane({one:'Reading Maya’s email · 1:10 left'})+dock({transport:true})};
 P.interrupt={cap:'7 · You interrupt mid-read. The place is kept (grey mark); the email steps back; the exchange happens in the lane; then reading resumes at the mark.',
  html:()=>topBar()+doc({reading:true,dim:true,mk:[1,1],prog:42})+lane({live:true,turns:[you('wait — who’s Dana?'),ai('Assistant',['Dana Ortiz, the course head.','Back to the email —'],0)]})+dock({ind:'spk',st:'Answering · reading paused',stop:true})};
+
+/* ---- drafts ---- */
+const DRAFT1='Hi Maya,\n\nThanks for the update. I can take one of the demo-day setup slots on the 14th — I’ll be there Tuesday at 3 to pick up the kit.\n\nGreg';
+const draftDoc=(o={})=>`<div class="replying"><div class="av" style="background:#86efac">M</div><div class="t"><div class="a">Replying to Maya Chen</div><div class="b">December lab schedule + room change</div></div><span class="sh">Show email</span></div>
+<div class="draft"><div class="in" style="${o.dim?'opacity:.45':''}"><div class="dlab">Your reply <span class="pill">draft</span> ${o.status?`· ${o.status}`:''}</div><div class="dto"><b>To</b>Maya Chen</div>
+<div class="dbody">${o.body||DRAFT1}</div></div>${o.sending?`<div class="dstat">${ic('check','sm')}Sending to Maya…<span class="u">Undo</span></div>`:`<div class="acts"><button class="btn p">Send</button><button class="btn">Edit</button><button class="btn">Discard</button><button class="btn more">${ic('more')}</button></div>`}</div>`;
+const ev=(t)=>`<div class="ev">${MARK}${t}</div>`;
+P.drafting={cap:'D1 · “Reply saying I’ll take a setup slot, Tuesday at 3.” Your words go in the lane; the email stays where it was (stepped back) while the draft is written — nothing jumps yet.',
+ html:()=>topBar()+doc({dim:true,fade:true})+lane({live:true,sweep:true,turns:[you('reply saying I’ll take a setup slot, Tuesday at 3')]})+dock({ind:'dot',st:'Drafting…',stop:true})};
+P.draftready={cap:'D2 · The draft is a document of its own (labelled “Your reply · draft”), shown once. The lane only notes “Drafted a reply” and asks the question that Send answers.',
+ html:()=>topBar()+draftDoc()+lane({live:true,turns:[you('reply saying I’ll take a setup slot, Tuesday at 3'),ev('<b>Drafted a reply</b> · above'),ai('Assistant',['Send it to Maya?'],0)]})+dock({ind:'spk',st:'Speaking',stop:true})};
+P.draftedit={cap:'D3 · “Change Tuesday to Wednesday.” The change is marked in the draft for a moment; the lane says what changed in one line — the draft is not repeated.',
+ html:()=>topBar()+draftDoc({body:DRAFT1.replace('Tuesday','<span class="chg">Wednesday</span>')})+lane({live:true,earlier:'1 earlier ›',turns:[you('change Tuesday to Wednesday'),ev('<b>Updated the draft</b> · Tuesday → Wednesday'),ai('Assistant',['Now Wednesday at 3. Send it?'],0)]})+dock({ind:'spk',st:'Speaking',stop:true})};
+P.draftread={cap:'D4 · “Read it to me.” The draft is read where it is (sentence highlighted); the lane is one line; the controls become the transport.',
+ html:()=>topBar()+draftDoc({body:'Hi Maya,\n\n<span class="s on">Thanks for the update.</span> I can take one of the demo-day setup slots on the 14th — I’ll be there Wednesday at 3 to pick up the kit.\n\nGreg'})+lane({one:'Reading your draft · 0:12'})+dock({transport:true})};
+P.sending={cap:'D5 · “Send it.” The undo lives on the draft that is being sent (big target, no countdown); the lane logs it.',
+ html:()=>topBar()+draftDoc({sending:true,dim:true,status:'sending',body:DRAFT1.replace('Tuesday','Wednesday')})+lane({turns:[you('send it'),ev('<b>Sending to Maya</b> · undo on the draft')]})+dock({ind:'dot',st:'Listening'})};
+P.sent={cap:'D6 · Sent: the draft folds away, the email comes back with a “Replied” mark, the lane keeps a one-line record.',
+ html:()=>topBar()+doc({fade:true}).replace('9:14 AM · 2 msgs','9:14 AM · 3 msgs · Replied')+lane({one:'✓ Sent your reply to Maya · 9:42'})+dock({ind:'dot',st:'Listening'})};
+
 const QUEUE=[['Maya Chen','December lab schedule + room change'],['Registrar','Final exam room assignments'],['Jordan Pike','Re: demo day equipment list'],['GitHub','[flomail] Dependabot alerts'],['Ana Ruiz','Coffee next week?']];
 const rail=()=>`<aside class="rail"><div class="b">FloMail · Voice</div><div class="lb">✓ 5 done</div><div class="lb">Queue</div>${QUEUE.map((q,i)=>`<div class="it ${i===0?'cur':''}"><div class="n">${q[0]}</div><div class="s">${q[1]}</div></div>`).join('')}</aside>`;
 const D={};
 D.answer={html:()=>`<div class="desk">${rail()}<div class="dcol">${topBar()}${doc({dim:true})}</div><div class="lcol">${lane({live:true,turns:[ai('Assistant · summary',SUMMARY,-1,true),you('who’s Dana again?'),ai('Assistant',['Dana Ortiz, the course head.','She sent the syllabus in September and approved the new deadline.'],1)]})}${dock({ind:'spk',st:'Speaking',stop:true})}</div></div>`};
 D.reading={html:()=>`<div class="desk">${rail()}<div class="dcol">${topBar()}${doc({reading:true,on:[1,0]})}</div><div class="lcol">${lane({turns:[ai('Assistant · summary',SUMMARY,-1,true)]})}${dock({transport:true,st:'Reading · 1:10 left'})}</div></div>`};
 
+D.draft={html:()=>`<div class="desk">${rail()}<div class="dcol" style="display:flex;flex-direction:column">${topBar()}${draftDoc({body:DRAFT1.replace('Tuesday','<span class="chg">Wednesday</span>')}).replaceAll('margin:0 12px','margin:0')}</div><div class="lcol">${lane({live:true,turns:[ai('Assistant · summary',SUMMARY,-1,true),you('reply saying I’ll take a setup slot, Tuesday at 3'),ev('<b>Drafted a reply</b> · in the middle'),you('change Tuesday to Wednesday'),ev('<b>Updated the draft</b> · Tuesday → Wednesday'),ai('Assistant',['Now Wednesday at 3. Send it?'],0)]})}${dock({ind:'spk',st:'Speaking',stop:true})}</div></div>`};
 const q=new URLSearchParams(location.search), root=document.getElementById('root');
 const frame=(h)=>`<div class="phone"><div class="status"><span>9:41</span><span style="font-size:12px">▮▮▮ 100%</span></div>${h}<div class="home"><i></i></div></div>`;
 if(q.get('sheet')==='phone'){const keys=(q.get('only')||Object.keys(P).join(',')).split(',');root.innerHTML=`<div class="sheetview">${keys.map(k=>`<figure>${frame(P[k].html())}<figcaption>${P[k].cap}</figcaption></figure>`).join('')}</div>`;}
