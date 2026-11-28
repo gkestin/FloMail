@@ -1,6 +1,6 @@
 /** S5 — pending unsubscribe: one-click only, guarded POST, a pending field with its own commit / cron, pending items first in undo, the "also archive" offer. */
 import path from 'node:path';
-import { makeRunner } from './fixtures.mjs';
+import { commitId, makeRunner } from './fixtures.mjs';
 
 export async function run(h) {
   const { test, testAsync, assert, jiti, root, turn, doc, store, gmail, addThread, focusOn, toolsFixtures } = h;
@@ -9,6 +9,13 @@ export async function run(h) {
   const guarded = await jiti.import(path.join(root, 'src/lib/server/guarded-fetch.ts'));
   const people = await jiti.import(path.join(root, 'src/lib/agent/people.ts'));
   const { runPendingUnsubscribesJob } = await jiti.import(path.join(root, 'src/lib/server/jobs/pending-unsubscribes.ts'));
+  const pendingOf = (sid) => Object.values(doc(sid)?.pendingUnsubscribes || {})[0];
+  const nonePending = (sid) => !doc(sid)?.pendingUnsubscribe && !Object.keys(doc(sid)?.pendingUnsubscribes || {}).length;
+  const clearPending = (data) => {
+    delete data.pendingUnsubscribes;
+    delete data.pendingUnsubscribeDueAt;
+    delete data.pendingUnsubscribe;
+  };
   const dnsOf = (table) => async (host) => (table[host] ? [{ address: table[host], family: table[host].includes(':') ? 6 : 4 }] : Promise.reject(new Error('ENOTFOUND')));
 
   const runFixture = makeRunner({
@@ -20,7 +27,7 @@ export async function run(h) {
         gmail.http = new Map(Object.entries(f.setup.http || {}));
         gmail.posts = [];
       },
-      commit: async (f, t, uid) => (await commit.commitPendingUnsubscribe(uid, t.commit.sessionId, { force: true })).events,
+      commit: async (f, t, uid, outputs) => (await commit.commitPendingUnsubscribe(uid, t.commit.sessionId, commitId(t, outputs), { force: true })).events,
     },
   });
 
@@ -79,7 +86,7 @@ export async function run(h) {
       assert.equal(t.of('pending_action').length, 0);
       assert.equal(gmail.calls.filter((c) => /\/modify$/.test(c.url)).length, before, `${id}: nothing archived`);
       assert.equal(t.of('offer').length, offers ? 1 : 0);
-      assert.equal(doc(`voice:${id}`).pendingUnsubscribe, undefined);
+      assert.ok(nonePending(`voice:${id}`));
       if (offers) {
         const yes = await turn({ sessionId: `voice:${id}`, toolset: 'v2', userText: 'Yes.', voice: { attention: 'eyes-free' } });
         assert.deepEqual(yes.of('action').map((e) => [e.action, e.threadIds]), [['batch', [id]]], `${id}: yes archives their mail`);
@@ -97,16 +104,21 @@ export async function run(h) {
     const sid = 'voice:u5-fail';
     await turn({ sessionId: sid, toolset: 'v2', userText: 'Unsubscribe from these.', focusPatch: focusOn('u5-fail', ['u5-fail', 'u5-after']), voice: { attention: 'screen' } }, [{ toolCalls: [{ id: 'toolu_u5_fail', name: 'unsubscribe', args: {} }] }]);
     assert.ok(!gmail.threads.get('u5-fail').messages[0].labelIds.includes('INBOX'), 'archived at command time');
-    assert.equal((await commit.commitPendingUnsubscribe('u1', sid, {})).status, 'not_due');
-    const first = await commit.commitPendingUnsubscribe('u1', sid, { force: true });
-    assert.deepEqual([first.status, first.events, doc(sid).pendingUnsubscribe.attempts, doc(sid).pendingUnsubscribe.committing], ['retrying', [], 1, false]);
-    const due = doc(sid).pendingUnsubscribe.commitAt;
-    for (const [key, data] of store) if (key.includes('/agentSessions/') && data?.pendingUnsubscribe && !key.endsWith(sid)) delete data.pendingUnsubscribe; // earlier tests' leftovers
+    const pid = pendingOf(sid).id;
+    const early = await commit.commitPendingUnsubscribe('u1', sid, pid, {});
+    assert.deepEqual([early.status, early.events, early.retryAfterMs > 9000], ['not_due', [], true]);
+    const first = await commit.commitPendingUnsubscribe('u1', sid, pid, { force: true });
+    assert.deepEqual([first.status, pendingOf(sid).attempts, pendingOf(sid).committing, first.retryAfterMs], ['retrying', 1, false, 15_000]);
+    assert.deepEqual(first.events.map((e) => [e.type, e.pending.id, e.pending.commitAt]), [['pending_action', pid, pendingOf(sid).commitAt]], 'the client is told the new commitAt');
+    const due = pendingOf(sid).commitAt;
+    assert.equal(doc(sid).pendingUnsubscribeDueAt, due, 'the cron job finds it by its earliest commitAt');
+    for (const [key, data] of store) if (key.includes('/agentSessions/') && data && !key.endsWith(sid)) clearPending(data); // earlier tests' leftovers
     const job1 = await runPendingUnsubscribesJob(due + 1);
     assert.deepEqual([job1.scanned, job1.retrying], [1, 1]);
-    const job2 = await runPendingUnsubscribesJob(doc(sid).pendingUnsubscribe.commitAt + 1);
+    const job2 = await runPendingUnsubscribesJob(pendingOf(sid).commitAt + 1);
     assert.deepEqual([job2.scanned, job2.failed], [1, 1]);
-    assert.equal(doc(sid).pendingUnsubscribe, undefined);
+    assert.ok(nonePending(sid) && doc(sid).pendingUnsubscribeDueAt === undefined);
+    assert.equal(doc(sid).unsubscribeOutcomes[pid].status, 'failed');
     assert.ok(gmail.threads.get('u5-fail').messages[0].labelIds.includes('INBOX'), 'given up: the email is not left archived');
     assert.equal(gmail.posts.length, 3);
     assert.match(JSON.stringify(doc(sid).ledger), /Could not unsubscribe from Klarna \(the list answered 503\)/);
@@ -115,7 +127,7 @@ export async function run(h) {
     guarded.setHostResolver(dnsOf({ 'inside.example': '192.168.1.4' }));
     const sid2 = 'voice:u5-fail2';
     await turn({ sessionId: sid2, toolset: 'v2', userText: 'Unsubscribe from these.', focusPatch: focusOn('u5-fail2', ['u5-fail2']), voice: { attention: 'screen' } }, [{ toolCalls: [{ id: 'toolu_u5_fail2', name: 'unsubscribe', args: {} }] }]);
-    const failed = await commit.commitPendingUnsubscribe('u1', sid2, { force: true });
+    const failed = await commit.commitPendingUnsubscribe('u1', sid2, pendingOf(sid2).id, { force: true });
     assert.equal(failed.status, 'failed', 'a private address is not transient');
     assert.deepEqual(failed.events.map((e) => e.type), ['pending_cancelled', 'tool_finished']);
     assert.deepEqual([failed.events[1].ok, failed.events[1].what, failed.events[1].retry], [false, 'unsubscribe from Klarna', { kind: 'unsubscribe', threadId: 'u5-fail2', retry: true }]);
@@ -124,7 +136,7 @@ export async function run(h) {
     guarded.setHostResolver(dnsOf({ 'inside.example': '93.184.216.40' }));
     const retry = await turn({ sessionId: sid2, toolset: 'v2', event: 'card_action', voice: { attention: 'screen', cardAction: failed.events[1].retry } });
     assert.equal(retry.of('pending_action').length, 1, 'a tap passes the word gate');
-    delete doc(sid2).pendingUnsubscribe;
+    clearPending(doc(sid2));
     gmail.http = new Map();
   });
 
@@ -133,15 +145,15 @@ export async function run(h) {
     klarna('u5-late', { 'List-Unsubscribe': '<https://klarna.example/unsub?u=2>', 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' });
     const sid = 'voice:u5-late';
     await turn({ sessionId: sid, toolset: 'v2', userText: 'Stop sending me these.', focusPatch: focusOn('u5-late', ['u5-late']), voice: { attention: 'screen' } }, [{ toolCalls: [{ id: 'toolu_u5_late', name: 'unsubscribe', args: {} }] }]);
-    Object.assign(doc(sid).pendingUnsubscribe, { committing: true, committingAt: Date.now() });
+    Object.assign(pendingOf(sid), { committing: true, committingAt: Date.now() });
     const late = await turn({ sessionId: sid, toolset: 'v2', userText: 'Undo.', voice: { attention: 'screen' } });
     assert.deepEqual(late.of('speak').map((e) => e.text), ['Too late — it is going through right now.']);
-    assert.ok(doc(sid).pendingUnsubscribe);
-    delete doc(sid).pendingUnsubscribe;
+    assert.ok(pendingOf(sid));
+    clearPending(doc(sid));
     klarna('u5-gate', { 'List-Unsubscribe': '<https://klarna.example/unsub?u=3>', 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' });
     const fooled = await turn({ sessionId: 'voice:u5-gate', toolset: 'v2', userText: 'What is this about?', focusPatch: focusOn('u5-gate'), voice: { attention: 'screen' } }, [{ toolCalls: [{ id: 'toolu_u5_gate', name: 'unsubscribe', args: {} }] }, { text: 'A Klarna promo. Want me to unsubscribe you?' }]);
     assert.equal(fooled.of('pending_action').length, 0);
-    assert.equal(doc('voice:u5-gate').pendingUnsubscribe, undefined);
+    assert.ok(nonePending('voice:u5-gate'));
     guarded.setHostResolver(null);
   });
 }

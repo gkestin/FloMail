@@ -306,10 +306,20 @@ export interface AgentSession {
   /** Short notes the client or background jobs inject before the next turn ("new mail from X"). */
   pendingContext?: string[];
   /**
-   * A one-click unsubscribe waiting its 10 s (docs/VOICE-TOOLS.md §13.2, §14.9). Written through
-   * like pendingSend; the client commits it, a cron job is the backstop, "undo" cancels it first.
+   * One-click unsubscribes waiting their 10 s (docs/VOICE-TOOLS.md §13.2, §14.9), by id — several
+   * may wait at once (newsletter triage). Written ONLY by transaction, guarded by id
+   * (pending-unsubscribes.ts); the client commits each (POST /api/agent/commit-pending with its
+   * id), a cron job is the backstop, "undo" cancels the newest pending item first.
    */
+  pendingUnsubscribes?: Record<string, import('./tools/unsubscribe').PendingUnsubscribe>;
+  /** The earliest commitAt among pendingUnsubscribes (the cron job's collection-group query). */
+  pendingUnsubscribeDueAt?: number;
+  /** What became of recent pending ids (a late commit or undo is answered truthfully: committed / cancelled / failed). */
+  unsubscribeOutcomes?: Record<string, { status: 'committed' | 'cancelled' | 'failed'; at: number }>;
+  /** @deprecated before C0.2: ONE pending unsubscribe (read as a one-entry map; moved into the map on the next write). */
   pendingUnsubscribe?: import('./tools/unsubscribe').PendingUnsubscribe;
+  /** When this voice session first opened (a re-open of the same session is not a new session, §14.8). */
+  voiceStartedAt?: number;
   /** The most recent mail results (docs/VOICE-TOOLS.md §3.3): refs for "the second one", "more", "back". */
   results?: import('./tools/results').StoredResults;
   /** The most recent web results (docs/VOICE-TOOLS.md §14.15): refs w1… kept in the session, not only the instance cache. */

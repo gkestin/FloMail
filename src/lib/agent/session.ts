@@ -139,7 +139,7 @@ function forStorage<T extends Partial<AgentSession>>(value: T): T {
 }
 
 /** Fields that are written through the moment they change; an end-of-turn save never touches them. */
-const WRITE_THROUGH_FIELDS: ReadonlySet<keyof AgentSession> = new Set(['pendingSend', 'lastAction', 'undoStack']);
+const WRITE_THROUGH_FIELDS: ReadonlySet<keyof AgentSession> = new Set(['pendingSend', 'lastAction', 'undoStack', 'pendingUnsubscribes', 'pendingUnsubscribeDueAt', 'unsubscribeOutcomes', 'pendingUnsubscribe']);
 
 /** The document form: memory fields serialised; an incognito session keeps no conversation at all. */
 function storable(session: AgentSession): Record<string, unknown> {

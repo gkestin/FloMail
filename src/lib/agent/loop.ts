@@ -25,6 +25,7 @@ import { adminDb } from '@/lib/server/firebase-admin';
 import { topUpPeople } from './people';
 import { lastListOf, listLines } from './tools/results';
 import { pendingView } from './tools/unsubscribe';
+import { isClaimed, newestPending, pendingUnsubscribesOf } from './pending';
 import { buildPagePlan } from './read-plan';
 import { getCachedBrief } from '@/lib/intelligence/brief';
 import { briefToSpoken } from '@/lib/intelligence/brief-text';
@@ -337,6 +338,10 @@ export function mergeForSave(mine: AgentSession, fresh: AgentSession | null, liv
   // The turn-id list is claimed by transaction (session.ts claimTurn): the document is the truth; this turn only closes its own entry.
   next.recentTurns = (fresh.recentTurns || []).map((t) => (t.turnId === live.turnId ? { ...t, status: 'done' as const, spoken: (live.turnSpoken || '').slice(0, MAX_STORED_SPOKEN_CHARS) } : t));
   next.pendingSend = fresh.pendingSend;
+  // Pending unsubscribes are written only by their own transactions (pending-unsubscribes.ts): the document is the truth.
+  next.pendingUnsubscribes = fresh.pendingUnsubscribes;
+  next.pendingUnsubscribeDueAt = fresh.pendingUnsubscribeDueAt;
+  next.unsubscribeOutcomes = fresh.unsubscribeOutcomes;
   next.pendingUnsubscribe = fresh.pendingUnsubscribe;
   next.lastAction = fresh.lastAction;
   next.undoStack = fresh.undoStack;
@@ -1221,9 +1226,7 @@ function listState(session: AgentSession): { kind: 'mail' | 'web'; size: number 
 
 /** A pending unsubscribe is the newest pending item ("undo" cancels it first, §14.1). */
 function unsubscribeNewer(session: AgentSession): boolean {
-  const u = session.pendingUnsubscribe;
-  if (!u || u.committing) return false;
-  return !sendIsPending(session.pendingSend) || u.createdAt > session.pendingSend.createdAt;
+  return newestPending(session)?.kind === 'unsubscribe';
 }
 
 function reflexCallId(): string {
@@ -1460,8 +1463,8 @@ function answerStillWorking(params: RunTurnParams, timer: TurnTimer): TurnResult
  * where the focus is now, the draft, a pending send (with its real commitAt),
  * the last action while it can still be undone. Pure.
  */
-export function resyncEvents(session: Pick<AgentSession, 'focus' | 'draft' | 'pendingSend' | 'lastAction' | 'pendingUnsubscribe'>, now: number): UIEvent[] {
-  const { focus, draft, pendingSend, lastAction, pendingUnsubscribe } = session;
+export function resyncEvents(session: Pick<AgentSession, 'focus' | 'draft' | 'pendingSend' | 'lastAction' | 'pendingUnsubscribe' | 'pendingUnsubscribes'>, now: number): UIEvent[] {
+  const { focus, draft, pendingSend, lastAction } = session;
   const events: UIEvent[] = [
     { type: 'focus', focus },
     { type: 'navigate', target: focus.threadId ? { kind: 'thread', threadId: focus.threadId } : { kind: 'inbox', folder: focus.folder } },
@@ -1472,7 +1475,8 @@ export function resyncEvents(session: Pick<AgentSession, 'focus' | 'draft' | 'pe
   if (lastAction && lastAction.undoUntil > now) {
     events.push({ type: 'action', action: lastAction.kind, threadIds: lastAction.threadIds, label: lastAction.label, undoUntil: lastAction.undoUntil });
   }
-  if (pendingUnsubscribe && !pendingUnsubscribe.committing) events.push({ type: 'pending_action', pending: pendingView(pendingUnsubscribe) });
+  // Every item still waiting, oldest first (one a committer holds is about to be committed: not shown again).
+  for (const p of pendingUnsubscribesOf(session)) if (!isClaimed(p, now)) events.push({ type: 'pending_action', pending: pendingView(p) });
   return events;
 }
 

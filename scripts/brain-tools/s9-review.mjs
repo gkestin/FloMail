@@ -1,6 +1,6 @@
 /** S9 — the review fix round of the tools build (C0.2): races on pending items, refs, URLs, web queries, the tool-set switch. */
 import path from 'node:path';
-import { makeRunner } from './fixtures.mjs';
+import { commitId, makeRunner } from './fixtures.mjs';
 
 export async function run(h) {
   const { test, testAsync, assert, jiti, root, turn, doc, store, gmail, addThread, focusOn, toolsFixtures, replyDraft } = h;
@@ -10,6 +10,10 @@ export async function run(h) {
   const gate = await jiti.import(path.join(root, 'src/lib/agent/gate.ts'));
   const guarded = await jiti.import(path.join(root, 'src/lib/server/guarded-fetch.ts'));
   const dnsOf = (table) => async (host) => (table[host] ? [{ address: table[host], family: table[host].includes(':') ? 6 : 4 }] : Promise.reject(new Error('ENOTFOUND')));
+  const commit = await jiti.import(path.join(root, 'src/lib/agent/unsubscribe-commit.ts'));
+  const store9 = await jiti.import(path.join(root, 'src/lib/agent/pending-unsubscribes.ts'));
+  const pendingMod = await jiti.import(path.join(root, 'src/lib/agent/pending.ts'));
+  const loop = await jiti.import(path.join(root, 'src/lib/agent/loop.ts'));
   const runFixture = makeRunner({
     ...h,
     forgetPeople: people.forgetPeople,
@@ -19,8 +23,17 @@ export async function run(h) {
         gmail.http = new Map(Object.entries(f.setup.http || {}));
         gmail.posts = [];
       },
+      // A commit step: its item ('$last'), `concurrent` commits of it at once, the statuses they must get.
+      commit: async (f, t, uid, outputs) => {
+        const id = commitId(t, outputs);
+        const runs = await Promise.all(Array.from({ length: t.commit.concurrent || 1 }, () => commit.commitPendingUnsubscribe(uid, t.commit.sessionId, id, { force: true })));
+        if (t.commit.expect) assert.deepEqual(runs.map((r) => r.status), t.commit.expect, `${f.name}: commit statuses`);
+        for (const r of runs) if (r.status === 'busy') assert.ok(r.retryAfterMs > 0 && !r.events.length, 'busy: ask again later, nothing to show');
+        return runs.flatMap((r) => r.events);
+      },
     },
   });
+  const pendingIn = (key) => Object.values(store.get(key)?.pendingUnsubscribes || {});
   const fixture = (name) => toolsFixtures.find((x) => x.milestone === 'S9' && x.name === name);
   const until = async (cond, what) => {
     for (let i = 0; i < 200 && !cond(); i++) await new Promise((r) => setTimeout(r, 5));
@@ -119,5 +132,98 @@ export async function run(h) {
     assert.ok(gmail.threads.get('fx-parth').messages.at(-1).labelIds.includes('INBOX'), 'the email on screen was not archived');
     const session = store.get('users/ufx/agentSessions/voice:fx-bad-ref');
     assert.ok(!session.pendingUnsubscribe && !Object.keys(session.pendingUnsubscribes || {}).length);
+  });
+
+  // ── M1: pending unsubscribes by id — several at once, every write guarded by id ──
+  await testAsync('S9 · M1: contract fixture "tools-commit-busy-gone" — two commits at once (done + busy), a late retry told it is committed, an undone one told it is cancelled; one POST each, never for the undone', async () => {
+    const f = fixture('tools-commit-busy-gone');
+    await runFixture(f, { file: f.file });
+    assert.deepEqual(gmail.posts.map((p) => p.url), ['https://klarna.example/unsub?u=1'], 'one POST for Klarna, none for the undone one');
+    const key = 'users/ufx/agentSessions/voice:fx-commit-busy';
+    assert.deepEqual([pendingIn(key).length, store.get(key).pendingUnsubscribeDueAt], [0, undefined]);
+    assert.deepEqual(Object.values(store.get(key).unsubscribeOutcomes).map((o) => o.status).sort(), ['cancelled', 'committed']);
+  });
+
+  await testAsync('S9 · M1: contract fixture "tools-send-and-unsubscribe-pending" — a send and an unsubscribe pending together: undo stops the newest (the unsubscribe, saying the next undo stops the send), then the send', async () => {
+    const f = fixture('tools-send-and-unsubscribe-pending');
+    await runFixture(f, { file: f.file });
+    const key = 'users/ufx/agentSessions/voice:fx-two-pending';
+    assert.deepEqual([gmail.posts, pendingIn(key).length, store.get(key).pendingSend], [[], 0, undefined]);
+    assert.ok(gmail.threads.get('fx-klarna').messages.at(-1).labelIds.includes('INBOX'), 'the email is back');
+  });
+
+  await testAsync('S9 · M1: newsletter triage — two unsubscribes within 10 s both wait (own ids, resync shows both); committing one leaves the other; a bare undo stops the newest', async () => {
+    guarded.setHostResolver(dnsOf({ 'a.example': '93.184.216.50', 'b.example': '93.184.216.51' }));
+    gmail.http = new Map([['POST https://a.example/u', 200], ['POST https://b.example/u', 200]]);
+    gmail.posts = [];
+    const news = (id, host) => {
+      addThread(id, `News ${host} <news@${host}>`, `Digest ${id}`, 'Today in brief.');
+      gmail.threads.get(id).messages[0].payload.headers.push({ name: 'List-Unsubscribe', value: `<https://${host}/u>` }, { name: 'List-Unsubscribe-Post', value: 'List-Unsubscribe=One-Click' });
+    };
+    news('m1a', 'a.example');
+    news('m1b', 'b.example');
+    addThread('m1c', 'Maya Chen <maya@example.edu>', 'Lab', 'Room change.');
+    const sid = 'voice:s9-m1';
+    await turn({ sessionId: sid, toolset: 'v2', event: 'open', focusPatch: focusOn('m1a', ['m1a', 'm1b', 'm1c']), voice: { attention: 'screen' } });
+    const a = await turn({ sessionId: sid, toolset: 'v2', userText: 'Unsubscribe.', voice: { attention: 'screen' } }, [{ toolCalls: [{ id: 'toolu_m1a', name: 'unsubscribe', args: {} }] }]);
+    const b = await turn({ sessionId: sid, toolset: 'v2', userText: 'Unsubscribe from these too.', voice: { attention: 'screen' } }, [{ toolCalls: [{ id: 'toolu_m1b', name: 'unsubscribe', args: {} }] }]);
+    const [pa, pb] = [a.of('pending_action')[0].pending, b.of('pending_action')[0].pending];
+    assert.ok(pa && pb && pa.id !== pb.id, 'the second is not refused: its own id');
+    assert.deepEqual(Object.keys(doc(sid).pendingUnsubscribes).sort(), [pa.id, pb.id].sort());
+    assert.deepEqual(loop.resyncEvents(doc(sid), Date.now()).filter((e) => e.type === 'pending_action').map((e) => e.pending.id), [pa.id, pb.id], 'resync: one pending_action per item, oldest first');
+    const done = await commit.commitPendingUnsubscribe('u1', sid, pa.id, { force: true });
+    assert.deepEqual([done.status, Object.keys(doc(sid).pendingUnsubscribes)], ['done', [pb.id]], 'committing one leaves the other');
+    assert.equal(doc(sid).pendingUnsubscribeDueAt, pb.commitAt);
+    const undo = await turn({ sessionId: sid, toolset: 'v2', userText: 'Undo.', voice: { attention: 'screen' } });
+    assert.deepEqual(undo.of('pending_cancelled').map((e) => e.id), [pb.id]);
+    const again = await commit.commitPendingUnsubscribe('u1', sid, pa.id, { force: true });
+    assert.deepEqual([again.status, again.events], ['gone', [{ type: 'pending_committed', id: pa.id, kind: 'unsubscribe' }]]);
+    assert.deepEqual(gmail.posts.map((p) => p.url), ['https://a.example/u']);
+  });
+
+  await testAsync('S9 · M1: the store — arming while another item is claimed keeps the claim; a committer that lost its (stale) claim writes nothing; the legacy single field is read and moved into the map', async () => {
+    const uid = 'u9s';
+    const sid = 'voice:s9-store';
+    const key = `users/${uid}/agentSessions/${sid}`;
+    const item = (id, threadId, at) => ({ id, threadId, url: `https://${threadId}.example/u`, sender: { email: `n@${threadId}.example` }, label: `Unsubscribing from ${threadId}`, who: threadId, commitAt: at + 10_000, createdAt: at, archived: false });
+    const t0 = Date.now();
+    store.set(key, { uid, id: sid, pendingUnsubscribe: item('unsub-old', 'legacy', t0 - 20_000) });
+    assert.deepEqual(pendingMod.pendingUnsubscribesOf(store.get(key)).map((p) => p.id), ['unsub-old'], 'read as a one-entry map');
+    assert.deepEqual(store9.dueIds(store.get(key), t0), ['unsub-old']);
+    assert.equal((await store9.claimPendingUnsubscribe(uid, sid, 'unsub-old', { now: t0 })).kind, 'claimed');
+    assert.equal(store.get(key).pendingUnsubscribe, undefined, 'moved into the map on the first write');
+    assert.deepEqual((await store9.armPendingUnsubscribe(uid, sid, item('unsub-new', 'fresh', t0), t0)).outcome, 'armed');
+    assert.equal(store.get(key).pendingUnsubscribes['unsub-old'].committing, true, 'arming another never touches a claim');
+    assert.equal((await store9.armPendingUnsubscribe(uid, sid, item('unsub-dup', 'fresh', t0), t0)).outcome, 'duplicate', 'the same email twice is one');
+    assert.equal((await store9.cancelPendingUnsubscribeTx(uid, sid, 'unsub-old', t0 + 1)).outcome, 'committing');
+    // The claim goes stale (the committer died); another takes it; the first one's late result is dropped.
+    const late = t0 + store9.CLAIM_STALE_MS + 1;
+    const second = await store9.claimPendingUnsubscribe(uid, sid, 'unsub-old', { now: late });
+    assert.equal(second.kind, 'claimed');
+    assert.equal(await store9.settlePendingUnsubscribe(uid, sid, 'unsub-old', t0, { status: 'committed', ledger: { at: late, kind: 'unsubscribe', label: 'x' } }, late), null);
+    assert.equal(store.get(key).pendingUnsubscribes['unsub-old'].committingAt, late, 'the newer claim stands');
+    assert.equal(await store9.settlePendingUnsubscribe(uid, sid, 'unsub-old', late, { status: 'committed', ledger: { at: late, kind: 'unsubscribe', label: 'Unsubscribed from legacy' } }, late), undefined);
+    assert.deepEqual([Object.keys(store.get(key).pendingUnsubscribes), store.get(key).pendingUnsubscribeDueAt], [['unsub-new'], t0 + 10_000]);
+    assert.deepEqual(await store9.cancelPendingUnsubscribeTx(uid, sid, 'unsub-old', late), { outcome: 'gone', was: 'committed' });
+    // A commit request without an id (an older client): only what is due.
+    assert.equal((await commit.commitDueAsOne(uid, sid, { now: t0 + 1 })).status, 'not_due');
+    store.delete(key);
+  });
+
+  await testAsync('S9 · M1 / minor 2: undo reads the live document only — an item committed meanwhile is not "stopped" from this turn\'s stale copy', async () => {
+    guarded.setHostResolver(dnsOf({ 'c.example': '93.184.216.52' }));
+    addThread('m2a', 'News <news@c.example>', 'Digest', 'Today in brief.');
+    gmail.threads.get('m2a').messages[0].payload.headers.push({ name: 'List-Unsubscribe', value: '<https://c.example/u>' }, { name: 'List-Unsubscribe-Post', value: 'List-Unsubscribe=One-Click' });
+    const sid = 'voice:s9-m2';
+    await turn({ sessionId: sid, toolset: 'v2', userText: 'Unsubscribe.', focusPatch: focusOn('m2a'), voice: { attention: 'screen' } }, [{ toolCalls: [{ id: 'toolu_m2a', name: 'unsubscribe', args: {} }] }]);
+    const id = Object.keys(doc(sid).pendingUnsubscribes)[0];
+    // Loaded with the item; the cron job commits it before the undo runs.
+    const t = await turn({ sessionId: sid, toolset: 'v2', userText: 'Wait, undo that.', voice: { attention: 'screen' } }, [
+      { run: async () => { delete doc(sid).pendingUnsubscribes; delete doc(sid).pendingUnsubscribeDueAt; doc(sid).unsubscribeOutcomes = { [id]: { status: 'committed', at: Date.now() } }; }, toolCalls: [{ id: 'toolu_m2b', name: 'undo', args: {} }] },
+      { text: 'Nothing to undo.' },
+    ]);
+    assert.equal(t.of('pending_cancelled').length, 0, 'never "stopped" from memory');
+    assert.equal(t.of('undone').length, 0);
+    assert.equal(t.of('error').length, 0);
   });
 }

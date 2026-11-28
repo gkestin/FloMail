@@ -11,6 +11,7 @@
  */
 import { SNOOZE_OPTION_IDS } from '@/lib/snooze-options';
 import { sendIsPending, type AgentSession, type AgentTool, type JSONSchema } from '../types';
+import { newestPending } from '../pending';
 import { catchUpArgs } from './results';
 import { sendEmailTool } from './send';
 import { setVoicePreferenceTool } from './preference';
@@ -127,10 +128,8 @@ export const undoTool: AgentTool = {
   statusLabel: 'Undoing…',
   // Pending items first (§14.1): the newest of a pending unsubscribe / send, else the undo stack (undo_last_action orders them).
   route: (_args, ctx) => {
-    const s = ctx?.session;
-    const unsubNewer = !!s?.pendingUnsubscribe && !s.pendingUnsubscribe.committing && (!sendIsPending(s.pendingSend) || s.pendingUnsubscribe.createdAt > s.pendingSend.createdAt);
-    const reminderFirst = !!s && sendIsPending(s.pendingSend) && !!s.pendingSend.followUp;
-    return { name: s && sendIsPending(s.pendingSend) && !unsubNewer && !reminderFirst ? 'undo_send' : 'undo_last_action', args: {} };
+    const first = ctx?.session ? newestPending(ctx.session) : null;
+    return { name: first?.kind === 'send' && sendIsPending(first.send) ? 'undo_send' : 'undo_last_action', args: {} };
   },
   execute: routedOnly,
 };
