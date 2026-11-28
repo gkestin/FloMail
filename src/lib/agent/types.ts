@@ -293,6 +293,9 @@ export interface BatchPreviewItem {
   selected: boolean;
 }
 
+/** What an `action` did, and what an `undone` reversed. */
+export type ActionKind = UndoableActionKind | 'unsubscribe';
+
 export type UIEvent =
   | { type: 'status'; text: string } // "Searching emails… (2/3)"
   /**
@@ -323,7 +326,7 @@ export type UIEvent =
   | { type: 'send_cancelled'; draftId: string }
   | {
       type: 'action';
-      action: UndoableActionKind | 'unsubscribe';
+      action: ActionKind;
       threadIds: string[];
       label: string;
       /** Text mode's undo banner: until when undo_last_action reverses it (ACTION_UNDO_WINDOW_MS). Meaning unchanged. */
@@ -339,6 +342,8 @@ export type UIEvent =
   | {
       type: 'undone';
       label: string;
+      /** What was undone (archive, snooze, star, move_to_inbox, batch …): the receipt says "Back in inbox" / "Unstarred" accordingly. */
+      kind: ActionKind;
       /** Voice: the undo-stack entry that was reversed. */
       undoId?: string;
       /** The emails that came back. */
@@ -475,9 +480,12 @@ export const DEFAULT_VOICE_STYLE: VoiceStyle = { confirmations: 'auto', intros: 
  * Buttons and keys on a voice card — deterministic, the same tools as the brain. They
  * arrive as `card_action` event turns through /api/agent/turn under the session lock
  * (docs/VOICE-UX.md §16.6a), each with its explicit threadId; `undo` reverses the
- * undo-stack entry `undoId` (the latest when absent).
+ * undo-stack entry `undoId` (the latest when absent — while a send is pending, the
+ * send); `send` / `discard_draft` are the draft's Send / Discard buttons (a tap is the
+ * user's own decision: the send gate is open). undo_send keeps its fast path
+ * (/api/agent/action).
  */
-export type CardActionKind = 'archive' | 'snooze' | 'star' | 'unstar' | 'move_to_inbox' | 'skip' | 'previous' | 'read' | 'read_draft' | 'undo';
+export type CardActionKind = 'archive' | 'snooze' | 'star' | 'unstar' | 'move_to_inbox' | 'skip' | 'previous' | 'read' | 'read_draft' | 'undo' | 'send' | 'discard_draft';
 
 export interface SpeakRef {
   threadId?: string;

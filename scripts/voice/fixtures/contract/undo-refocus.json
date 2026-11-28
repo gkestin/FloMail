@@ -280,6 +280,7 @@
         {
           "type": "undone",
           "label": "Archived 'Thanks for the class' from Parth Nikumbh",
+          "kind": "archive",
           "undoId": "u-volatile",
           "threadIds": [
             "fx-parth"

@@ -200,6 +200,9 @@ export interface CardAction {
 /** The client reader's place, sent as `voice.reading` with every turn while a read of that email has a place. */
 export interface ReadingReport {
   threadId: string;
+  /** The plan's selection and, for 'latest' / 'message', the message read (so "go on" continues the same text). */
+  which?: 'latest' | 'all' | 'message';
+  messageId?: string;
   /** `plan.hash` of the plan being read; a report for another hash is ignored. */
   hash: string;
   place: ReadPlace;

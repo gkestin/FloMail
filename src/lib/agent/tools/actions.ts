@@ -168,7 +168,7 @@ async function undoFromStack(ctx: AgentContext, args: Record<string, unknown>): 
   for (const t of threads) if (t) reflectReversal(t, entry);
   const focus = ctx.session.focus;
   const refocused = isJustLeft(entry, focus, entry === stack[stack.length - 1]);
-  ctx.emit({ type: 'undone', label: entry.label, undoId: entry.id, threadIds: entry.threadIds, refocused });
+  ctx.emit({ type: 'undone', label: entry.label, kind: entry.kind, undoId: entry.id, threadIds: entry.threadIds, refocused });
   const first = entry.threadIds[0];
   if (first) speakAck(ctx, first, undoAck({ kind: entry.kind, who: spokenFirstName(threads[0]), count: entry.threadIds.length }, ctx.attention, ctx.voiceStyle));
   const back = unflag(focus, entry.threadIds);
@@ -206,7 +206,7 @@ export async function undoLastAction(ctx: AgentContext, args: Record<string, unk
     return fail(`Could not undo "${last.label}": ${errorText(e)}.`);
   }
   await persistLastAction(ctx, null).catch((e) => console.error('[agent/undo] lastAction clear failed', e));
-  ctx.emit({ type: 'undone', label: last.label, threadIds: last.threadIds });
+  ctx.emit({ type: 'undone', label: last.label, kind: last.kind, threadIds: last.threadIds });
   ctx.log({ kind: 'undo', label: `Undid: ${last.label}`, threadId: last.threadIds[0] });
   // Say which of the two undoable things this was: a send may still be on its way out.
   const pending = live?.pendingSend;

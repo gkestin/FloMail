@@ -708,6 +708,7 @@ test('contract fixtures: the ten scenarios, well-formed, every turn ends turn_me
       for (const e of t.events) {
         if (e.type === 'speak' && e.kind === 'ack') assert.ok(e.earcon && e.ref?.threadId, 'an ack always has its earcon and its email');
         if (e.type === 'item') assert.ok(e.header.latestMessageId && typeof e.header.inInbox === 'boolean');
+        if (e.type === 'undone') assert.ok(e.kind && e.threadIds?.length && typeof e.refocused === 'boolean', 'undone says what was undone (C0.1)');
         if (e.type === 'tool_started' || e.type === 'tool_finished') assert.ok('threadId' in e, 'tool events are attributed');
         if (e.type === 'reading') {
           const seeded = f.setup.threads.find((x) => x.id === e.plan.threadId);
