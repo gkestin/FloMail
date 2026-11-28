@@ -12,6 +12,7 @@ import * as s6 from './s6-filing.mjs';
 import * as s7 from './s7-web.mjs';
 import * as s8 from './s8-integration.mjs';
 import * as s9 from './s9-review.mjs';
+import * as s10 from './s10-voice-v2.mjs';
 
 export async function run(t) {
   await s1.run(t);
@@ -23,4 +24,5 @@ export async function run(t) {
   await s7.run(t);
   await s8.run(t);
   await s9.run(t);
+  await s10.run(t);
 }

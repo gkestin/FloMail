@@ -456,7 +456,8 @@
           "summary": "volatile",
           "threadId": "fx-parth",
           "callId": "toolu_fx_search_queue",
-          "trace": "Searched all mail: from Registrar → 5 results"
+          "trace": "Searched all mail: from Registrar → 5 results",
+          "note": "Found 5 from Registrar"
         },
         {
           "type": "speak",

@@ -965,6 +965,8 @@ export interface ToolResult {
   what?: string;
   /** T8: the run in human words for the Done list ("Searched all mail: from Maya Chen → 3 results") — tool_finished.trace. */
   trace?: string;
+  /** The lane note of what the run did to a document ("Updated the draft · Tuesday → Wednesday") — tool_finished.note (notes.ts). */
+  note?: string;
 }
 
 export interface AgentTool<Args = Record<string, unknown>> {

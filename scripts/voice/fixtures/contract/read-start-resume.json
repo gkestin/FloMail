@@ -216,7 +216,8 @@
           "summary": "volatile",
           "threadId": "fx-maya",
           "callId": "toolu_reflex_volatile",
-          "trace": "Read the latest message of 'December lab schedule + room change' from Maya Chen aloud (64 words)"
+          "trace": "Read the latest message of 'December lab schedule + room change' from Maya Chen aloud (64 words)",
+          "note": "Read Maya’s email"
         },
         {
           "type": "turn_metrics",

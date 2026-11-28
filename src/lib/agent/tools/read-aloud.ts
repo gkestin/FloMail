@@ -24,7 +24,7 @@ import { buildReadPlan, firstPlace, isPlace, paragraphsOf, sentencesOf, step, wo
 import { changedSentences, isBrief, numberWord, sendQuestion } from '../speech-policy';
 import type { AgentContext, AgentTool, ReadCursor, ToolResult } from '../types';
 import { currentDraft } from './draft';
-import { boolArg, describeThread, draftThread, fail, isToolResult, requireTargetThread, stringArg } from './helpers';
+import { boolArg, describeThread, draftThread, fail, isToolResult, requireTargetThread, spokenOtherName, stringArg } from './helpers';
 
 /** At most this many spoken parts of a draft per read-back. */
 export const MAX_PARTS_PER_READ = 40;
@@ -160,11 +160,17 @@ async function readEmailAloud(ctx: AgentContext, args: Record<string, unknown>):
   return {
     content: `Reading ${words} words aloud (${scope}, word for word from the source${reason === 'resume' ? ', from where the user stopped' : ''}). The app reads it and the user controls it (pause, go on, repeat, skip); do not read, summarise or continue it yourself.`,
     endTurn: true,
+    ...(reason === 'tool' ? { note: `Read ${possessive(spokenOtherName(thread, ctx.userEmail))} email${plan.messages.length > 1 ? ` · ${plan.messages.length} messages` : ''}` } : {}),
   };
 }
 
+/** "Maya’s", "James’" — a possessive for a lane note (the typographic apostrophe, as the client's own notes). */
+export function possessive(name: string): string {
+  return /s$/i.test(name) ? `${name}’` : `${name}’s`;
+}
+
 /** How to say a recipient: the name the thread knows them by (any message that names them), else the mailbox name. */
-function nameFor(address: string, thread: EmailThread | null): string {
+export function nameFor(address: string, thread: EmailThread | null): string {
   const lower = address.toLowerCase();
   const seen = thread ? [...thread.messages.flatMap((m) => [m.from, ...m.to, ...(m.cc || [])]), ...thread.participants] : [];
   const named = seen.find((p) => p.email.toLowerCase() === lower && p.name?.trim());
@@ -247,6 +253,7 @@ async function readDraftAloud(ctx: AgentContext, args: Record<string, unknown>):
     content: `${said}, then asking "${question}". The user can interrupt.`,
     endTurn: true,
     spoken: question,
+    ...(parts.length ? { note: read ? 'Read the draft' : ctx.draftRevision?.before ? 'Read the change' : 'Read the draft' } : {}),
   };
 }
 

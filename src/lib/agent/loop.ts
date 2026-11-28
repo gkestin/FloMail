@@ -487,6 +487,23 @@ interface TurnState {
   offered: ReadonlySet<string>;
   /** The user's words this turn (model and reflex paths): what the T5 gate holds the model's calls to. */
   userText?: string;
+  /** A call of the previous step moved the focus to this email and said no intro: the next model words introduce it (assistant_text.purpose 'intro'). */
+  introDue?: string;
+  /** A call changed something this turn (a receipt, a draft …): short model words after it are an ack (purpose 'ack', §11.4). */
+  acted?: boolean;
+}
+
+/** Model words that are only an acknowledgement ("Done.", "Archived it.") — ≤ ACK_MAX_WORDS, no question. */
+const ACK_MAX_WORDS = 6;
+export function isShortAck(text: string): boolean {
+  const t = text.trim();
+  return !!t && !t.includes('?') && t.split(/\s+/).length <= ACK_MAX_WORDS;
+}
+
+/** assistant_text.purpose for model words of this step (VOICE-UX-V2 §10.19, §11.4). */
+function purposeOf(state: TurnState, about: string | null, text: string): 'intro' | 'ack' | undefined {
+  if (state.introDue && state.introDue === about) return 'intro';
+  return state.acted && isShortAck(text) ? 'ack' : undefined;
 }
 
 const sessionTails = new Map<string, Promise<void>>();
@@ -697,7 +714,8 @@ async function executeToolCall(ctx: AgentContext, call: HistoryToolCall, run?: I
   const retry = !ok && result.retryable && ctx.mode === 'voice' ? retryFor(internal.name, args, threadId) : undefined;
   const what = ok ? undefined : await failureWhat(ctx, internal, result, threadId);
   const trace = result.trace ?? (ok ? logged : undefined);
-  ctx.emit({ type: 'tool_finished', name: call.name, label, ok, summary, threadId, ...ids, ...(retry ? { retry } : {}), ...(what ? { what } : {}), ...(trace ? { trace } : {}) });
+  const note = ok ? result.note : undefined;
+  ctx.emit({ type: 'tool_finished', name: call.name, label, ok, summary, threadId, ...ids, ...(retry ? { retry } : {}), ...(what ? { what } : {}), ...(trace ? { trace } : {}), ...(note ? { note } : {}) });
   if (!ok) console.warn('[agent/loop] tool failed', internal.name, result.content);
   // "It" meant the email on screen only until the focus moves: a further call acts on the focus.
   if (ctx.session.focus.threadId !== focusBefore) ctx.pronounThreadId = undefined;
@@ -1057,6 +1075,7 @@ async function runToolCalls(state: TurnState, calls: HistoryToolCall[], early: R
   const finish = (call: HistoryToolCall, run: ToolRun): void => {
     const { result, internal } = run;
     outcomes.push({ id: call.id, content: result.content, isError: isFailure(result) });
+    if (!isFailure(result) && !getTool(internal.name)?.readOnly) state.acted = true;
     if (WEB_TOOLS.has(internal.name) && !isFailure(result)) ctx.session.segment.webTainted = true;
     if (result.endTurn) {
       endTurn = true;
@@ -1127,6 +1146,9 @@ async function runToolCalls(state: TurnState, calls: HistoryToolCall[], early: R
   }
   // Speak first: the canned line and the intro must not wait for bookkeeping.
   if (endTurn) sayToolEnding(state, canned, intro);
+  // The focus moved and no tool introduced the new email: the model's next words do (purpose 'intro').
+  const focusNow = ctx.session.focus.threadId;
+  state.introDue = !endTurn && !interrupted && focusNow && focusNow !== focusBefore ? focusNow : undefined;
   await handover(state, focusBefore, outcomes, endTurn || interrupted);
   // What the app said for the tools (acks, canned lines, the intro) is the assistant's words of this turn.
   const appSaid = state.spoken.slice(said).join(' ');
@@ -1165,7 +1187,9 @@ async function runModelSteps(state: TurnState, system: string): Promise<void> {
         maxTokens: MAX_TOKENS,
         signal: params.signal,
         onText: (delta) => {
-          ctx.emit({ type: 'assistant_text', text: delta, final: false, threadId: about, ...(webId ? { webId } : {}) });
+          // The purpose of the words so far (provisional; the final event decides).
+          const purpose = purposeOf(state, about, partial + delta);
+          ctx.emit({ type: 'assistant_text', text: delta, final: false, threadId: about, ...(webId ? { webId } : {}), ...(purpose ? { purpose } : {}) });
           params.onSpokenDelta?.(!partial && state.spoken.length ? ` ${delta}` : delta);
           partial += delta;
         },
@@ -1187,9 +1211,11 @@ async function runModelSteps(state: TurnState, system: string): Promise<void> {
     }
     timer.modelCall(resolved.modelId, step, callStartedAt);
     if (step.text) {
-      ctx.emit({ type: 'assistant_text', text: step.text, final: true, threadId: about, ...(webId ? { webId } : {}) });
+      const purpose = purposeOf(state, about, step.text);
+      ctx.emit({ type: 'assistant_text', text: step.text, final: true, threadId: about, ...(webId ? { webId } : {}), ...(purpose ? { purpose } : {}) });
       state.spoken.push(step.text);
     }
+    state.introDue = undefined; // only the step right after the move introduces
     const index = appendAssistant(seg, step.text, step.toolCalls);
     if (!step.toolCalls.length) break;
     if (index >= 0 && step.carried.length) carry.set(index, step.carried);

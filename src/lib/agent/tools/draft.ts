@@ -15,6 +15,9 @@ import { applyDraftPatch, buildDraft, type DraftArgs, type DraftPatch } from '..
 import { attachRefsFromGmailDraft, draftForStorage, needsAttachmentFetch } from '../draft-storage';
 import type { AgentContext, AgentTool, ToolResult } from '../types';
 import { isBrief } from '../speech-policy';
+import { draftedNote, updatedNote } from '../notes';
+import { plainLabel } from '../text';
+import { nameFor } from './read-aloud';
 import { currentThread, currentThreadId, describeThread, errorText, fail, ok, stringArg } from './helpers';
 
 /**
@@ -163,7 +166,12 @@ async function prepareDraft(ctx: AgentContext, args: Record<string, unknown>): P
   }
   setDraft(ctx, draft);
   ctx.log({ kind: 'draft', label: `Drafted a ${draft.type} to ${draft.to.join(', ')}${thread ? ` re ${describeThread(thread)}` : ''}`, threadId: draft.threadId });
-  return ok(`${summarise(draft)}${unsaved}`);
+  return { ...ok(`${summarise(draft)}${unsaved}`), note: draftedNote(draft, firstNameOf(thread)) };
+}
+
+/** A recipient as a note names them: the first name the thread knows, else the mailbox name. */
+function firstNameOf(thread: import('@/types').EmailThread | null): (address: string) => string {
+  return (address) => plainLabel(nameFor(address, thread)).split(/\s+/)[0] || address.split('@')[0];
 }
 
 async function updateDraft(ctx: AgentContext, args: Record<string, unknown>): Promise<ToolResult> {
@@ -190,7 +198,8 @@ async function updateDraft(ctx: AgentContext, args: Record<string, unknown>): Pr
   ctx.draftRevision = { before: current };
   const changed = Object.entries(patch).filter(([, v]) => v !== undefined).map(([k]) => k).join(', ');
   ctx.log({ kind: 'draft', label: `Updated the draft (${changed})`, threadId: next.threadId });
-  return ok(`Draft updated (${changed}). ${summarise(next)}${unsaved}`);
+  const thread = next.threadId ? await ctx.getThread(next.threadId).catch(() => null) : null;
+  return { ...ok(`Draft updated (${changed}). ${summarise(next)}${unsaved}`), note: updatedNote(current, next, firstNameOf(thread)) };
 }
 
 async function discardDraft(ctx: AgentContext): Promise<ToolResult> {

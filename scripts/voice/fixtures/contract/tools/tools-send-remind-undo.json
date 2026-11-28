@@ -195,7 +195,8 @@
           "threadId": "fx-parth",
           "callId": "toolu_fx_remind_draft",
           "action": "reply",
-          "trace": "Drafted a reply to parth@example.edu re 'Thanks for the class' from Parth Nikumbh"
+          "trace": "Drafted a reply to parth@example.edu re 'Thanks for the class' from Parth Nikumbh",
+          "note": "Drafted a reply to Parth"
         },
         {
           "type": "assistant_text",

@@ -142,7 +142,7 @@ async function showPage(ctx: AgentContext, page: StoredPage, snippet?: string): 
   const full = ctx.mode === 'voice' && !isBrief(ctx.attention);
   const line = full ? `From ${page.host}: ${page.title}. About ${view.minutes} minute${view.minutes === 1 ? '' : 's'} — want me to read it?` : `Opened ${page.host}.`;
   if (full) ctx.patchSession({ lastOffer: { kind: 'read', threadId: ctx.session.focus.threadId, at: Date.now() } });
-  return { content: `The page card shows ${page.host} — "${asData(page.title)}" (${view.minutes} min); read_aloud page reads it. Questions about it: answer from the page only through the reader, never in your own voice. The app said: "${line}"`, spoken: line, endTurn: true, trace: `Opened ${page.host}` };
+  return { content: `The page card shows ${page.host} — "${asData(page.title)}" (${view.minutes} min); read_aloud page reads it. Questions about it: answer from the page only through the reader, never in your own voice. The app said: "${line}"`, spoken: line, endTurn: true, trace: `Opened ${page.host}`, note: `Opened ${page.host}` };
 }
 
 async function fetchPage(ctx: AgentContext, ref: string, url: string, title: string | undefined, date: string | undefined, snippet: string | undefined): Promise<StoredPage> {
@@ -214,7 +214,7 @@ async function readPage(ctx: AgentContext, args: Record<string, unknown> = {}): 
   ctx.emit({ type: 'reading', plan: view.plan, startAt: place ?? start, reason: place ? 'resume' : 'tool' });
   ctx.patchSession({ readCursor: { threadId: view.plan.threadId, which: 'all', hash: view.plan.hash, place: place ?? start, state: 'reading', at: Date.now() } });
   ctx.log({ kind: 'read', label: `Read ${page.host} aloud (${view.plan.words} words)` });
-  return { content: `The reader is reading ${page.host} (${view.plan.words} words, ${view.minutes} min); do not repeat it.`, endTurn: true, trace: `Read ${page.host} aloud` };
+  return { content: `The reader is reading ${page.host} (${view.plan.words} words, ${view.minutes} min); do not repeat it.`, endTurn: true, trace: `Read ${page.host} aloud`, note: `Read ${page.host}` };
 }
 
 export const readPageTool: AgentTool = {

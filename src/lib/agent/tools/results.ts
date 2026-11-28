@@ -246,6 +246,14 @@ function filterLine(query: MailQuery, people: PersonMatch[], span: DateSpan | nu
   return [person, words && `“${words}”`, span?.label, where, String(total)].filter(Boolean).join(' · ');
 }
 
+/** The lane note of a search (VOICE-UX-V2 §4.1): "Found 3 from Maya about lab", "Nothing from Maya". */
+export function searchNote(query: MailQuery, people: PersonMatch[], total: number): string {
+  const who = people[0] ? plainLabel((people[0].name || people[0].email).split(/[\s@]+/)[0]) : query.person ? plainLabel(query.person) : '';
+  const about = aboutWords(query.about).join(' ');
+  const what = `${who ? ` from ${who}` : ''}${about ? ` about ${about}` : ''}`;
+  return total ? `Found ${total}${what}` : `Nothing${what || ' found'}`;
+}
+
 function traceLine(query: MailQuery, people: PersonMatch[], span: DateSpan | null, total: number, relaxed?: string): string {
   const where = query.where && /^label:/.test(query.where) ? `the label ${query.where.slice(6)}` : WHERE_WORDS[query.where || 'all'];
   const bits = [people[0] ? `from ${plainLabel(people[0].name || people[0].email)}` : query.person ? `from ${plainLabel(query.person)}` : '', aboutWords(query.about).length ? `about “${aboutWords(query.about).join(' ')}”` : '', span ? span.label : ''].filter(Boolean);
@@ -435,6 +443,7 @@ async function searchMailRun(ctx: AgentContext, args: Record<string, unknown>): 
     ...(page.nextPageToken ? { pageToken: page.nextPageToken } : {}),
   };
   const trace = traceLine(query, people, span, total, relaxed);
+  const note = searchNote(query, people, rows.length ? total : 0);
   saveResults(ctx, stored);
   ctx.emit({ type: 'results', results: publicResults(stored) });
   const relaxedLine = relaxed && span ? `Nothing ${span.label} — ` : relaxed ? `Nothing with “${aboutWords(query.about).join(' ')}” — ` : '';
@@ -442,27 +451,27 @@ async function searchMailRun(ctx: AgentContext, args: Record<string, unknown>): 
     ? `${rows.length} result${rows.length === 1 ? '' : 's'} (about ${total})${relaxed ? `; ${relaxed} to find them` : ''}:\n${modelRows(rows, now, tz)}`
     : `No results for ${trace.replace(/ → 0 results.*$/, '')}.`;
   const setRef = { resultsId: stored.id };
-  if (!rows.length) return { content: `${forModel} The app told the user.`, spoken: nothingLine(query, span), spokenRef: setRef, endTurn: query.intent !== 'answer', trace };
+  if (!rows.length) return { content: `${forModel} The app told the user.`, spoken: nothingLine(query, span), spokenRef: setRef, endTurn: query.intent !== 'answer', trace, note };
   // While a read is in progress the focus never moves: the hits go in the aside (§14.3).
   if (reading) {
-    return { content: `${forModel}\nShown beside the email being read; the focus did not move.`, spoken: `${countLine(rows.length, total, query)}:`, spokenRef: setRef, lines: rowLines(stored, rows.slice(0, 3), now, tz), endTurn: query.intent !== 'answer', trace };
+    return { content: `${forModel}\nShown beside the email being read; the focus did not move.`, spoken: `${countLine(rows.length, total, query)}:`, spokenRef: setRef, lines: rowLines(stored, rows.slice(0, 3), now, tz), endTurn: query.intent !== 'answer', trace, note };
   }
   if (confident || queueMode) {
     const { threadId, arrival } = await openAt(ctx, stored, 0);
     const intro = await introFor(ctx, threadId, arrival, false); // found / opened, not "next"
     const lead = confident ? (full ? `Found it — from ${spokenDay(rows[0].date, now, tz)}.${whereItLives(rows[0])}` : 'Found it.') : `${countLine(rows.length, total, query)} — best match first.`;
     const content = `${forModel}\nOpened ${rows[0].ref} on screen${queueMode ? ` as 1 of ${refs.length} (say next to walk them)` : ''}.`;
-    if (query.intent === 'answer') return { content: `${content} Answer the user's question about it (get_email gives its text).`, trace };
+    if (query.intent === 'answer') return { content: `${content} Answer the user's question about it (get_email gives its text).`, trace, note };
     // "Found it." is about the row it opens; "best match first" about the set.
     const leadRef = confident ? { ...setRef, row: rows[0].ref, threadId: rows[0].threadId } : setRef;
-    return { content: `${content} The app said: "${lead}"`, spoken: `${relaxedLine}${lead}`, spokenRef: leadRef, intro, endTurn: true, trace };
+    return { content: `${content} The app said: "${lead}"`, spoken: `${relaxedLine}${lead}`, spokenRef: leadRef, intro, endTurn: true, trace, note };
   }
   setFocus(ctx, { ...resultsLevel(ctx.session.focus, stored), stack: stackUnder(ctx.session.focus) });
   const labelled = full && rows.length <= 3;
   const line = labelled ? `${countLine(rows.length, total, query)}:` : `${countLine(rows.length, total, query)}.`;
-  if (query.intent === 'answer') return { content: `${forModel}\nShown as the results card. Answer the user's question from these rows (open one with navigate open "r2" for its text).`, trace };
+  if (query.intent === 'answer') return { content: `${forModel}\nShown as the results card. Answer the user's question from these rows (open one with navigate open "r2" for its text).`, trace, note };
   const lines = labelled ? rowLines(stored, rows, now, tz) : [];
-  return { content: `${forModel}\nShown as the results card. The app said: "${[line, ...lines.map((l) => l.text)].join(' ')}"`, spoken: `${relaxedLine}${line}`, spokenRef: setRef, ...(lines.length ? { lines } : {}), endTurn: true, trace };
+  return { content: `${forModel}\nShown as the results card. The app said: "${[line, ...lines.map((l) => l.text)].join(' ')}"`, spoken: `${relaxedLine}${line}`, spokenRef: setRef, ...(lines.length ? { lines } : {}), endTurn: true, trace, note };
 }
 
 export const searchMailRunTool: AgentTool = {
@@ -521,6 +530,7 @@ async function catchUp(ctx: AgentContext, args: Record<string, unknown>): Promis
   const rows = ranked.map((r, i) => toRow(r, i, ctx.userEmail, displayed, query));
   const needs = ranked.filter((r) => r.score > 0);
   const trace = `Caught up since ${sinceClock(since, ctx.tz)} → ${rows.length} new, ${needs.length} need${needs.length === 1 ? 's' : ''} you`;
+  const note = rows.length ? `${rows.length} new since ${sinceClock(since, ctx.tz)}` : `Nothing new since ${sinceClock(since, ctx.tz)}`;
   const stored: StoredResults = {
     id: resultsId(`${ctx.session.id}|catch_up|${since}|${turnSeed(ctx)}`),
     kind: 'catch_up',
@@ -538,13 +548,13 @@ async function catchUp(ctx: AgentContext, args: Record<string, unknown>): Promis
   };
   saveResults(ctx, stored);
   ctx.emit({ type: 'results', results: publicResults(stored) });
-  if (!rows.length) return { content: `Nothing new since ${spokenSince}.`, spoken: `Nothing new since ${spokenSince}.`, spokenRef: { resultsId: stored.id }, endTurn: true, trace };
+  if (!rows.length) return { content: `Nothing new since ${spokenSince}.`, spoken: `Nothing new since ${spokenSince}.`, spokenRef: { resultsId: stored.id }, endTurn: true, trace, note };
   const names = [...new Set(needs.map((r) => plainLabel(firstName(r.message.from))))].slice(0, 3);
   const who = names.length ? ` — ${names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0]}` : '';
   const line = `Since ${spokenSince}: ${numberWord(rows.length)} new, ${needs.length ? `${numberWord(needs.length)} need${needs.length === 1 ? 's' : ''} you${who}` : 'none that need you'}.`;
   const { threadId, arrival } = await openAt(ctx, stored, 0);
   const intro = await introFor(ctx, threadId, arrival, false); // found / opened, not "next"
-  return { content: `${rows.length} new since ${spokenSince} (needs-you first):\n${modelRows(rows, now, ctx.tz)}\nOpened r1; "next" walks them. The app said: "${line}"`, spoken: line, spokenRef: { resultsId: stored.id }, intro, endTurn: true, trace };
+  return { content: `${rows.length} new since ${spokenSince} (needs-you first):\n${modelRows(rows, now, ctx.tz)}\nOpened r1; "next" walks them. The app said: "${line}"`, spoken: line, spokenRef: { resultsId: stored.id }, intro, endTurn: true, trace, note };
 }
 
 export const catchUpTool: AgentTool = {

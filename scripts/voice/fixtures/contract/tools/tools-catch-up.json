@@ -363,7 +363,8 @@
           "threadId": "fx-parth",
           "callId": "toolu_fx_catch_up",
           "action": "catch_up",
-          "trace": "Caught up since 9:00 → 2 new, 1 needs you"
+          "trace": "Caught up since 9:00 → 2 new, 1 needs you",
+          "note": "2 new since 9:00"
         },
         {
           "type": "speak",
