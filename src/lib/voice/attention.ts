@@ -3,8 +3,10 @@
  * feeds it interaction, visibility and the clock.
  *
  *  - Brief ('screen') only while the page is visible AND there was a touch,
- *    scroll or key press (desktop also pointer movement / window focus) in the
+ *    wheel or key press (desktop also pointer movement / window focus) in the
  *    last 30 s; otherwise Full ('eyes-free') — the fallback when unsure.
+ *    `scroll` events never count: the reader's follow-scroll and the card
+ *    swap's scroll reset are the app's own, not the user looking.
  *  - At session start: Full, unless voice mode was opened by a tap.
  *  - The automatic mode switches only at item boundaries (`boundary()`), never
  *    mid-item. A manual override (the top-strip toggle, "I'm looking") applies at
@@ -15,11 +17,16 @@ import type { AttentionMode } from '@/lib/agent/types';
 export const ATTENTION_WINDOW_MS = 30_000;
 export const OVERRIDE_IDLE_MS = 120_000;
 
+/** DOM events that are the user's hand on the screen (window, capture phase). Never `scroll`. */
+export const INTERACTION_EVENTS = ['pointerdown', 'touchstart', 'wheel', 'keydown'] as const;
+
 export interface AttentionOptions {
   now: () => number;
   /** Voice mode was opened by a tap just now. */
   openedByTap: boolean;
   visible?: boolean;
+  /** ATTENTION_WINDOW_MS unless set (the dev harness shortens it). */
+  windowMs?: number;
 }
 
 export class AttentionTracker {
@@ -34,7 +41,7 @@ export class AttentionTracker {
     this.committed = opts.openedByTap && this.visible ? 'screen' : 'eyes-free';
   }
 
-  /** A touch, scroll, key press (desktop: pointer move, window focus). */
+  /** A touch, wheel, key press (desktop: pointer move, window focus). */
   interaction(): void {
     this.lastInteraction = this.opts.now();
   }
@@ -60,7 +67,7 @@ export class AttentionTracker {
     const now = this.opts.now();
     if (this.override && (!this.visible || now - this.lastInteraction > OVERRIDE_IDLE_MS)) this.override = null;
     if (this.override) return this.override;
-    return this.visible && now - this.lastInteraction <= ATTENTION_WINDOW_MS ? 'screen' : 'eyes-free';
+    return this.visible && now - this.lastInteraction <= (this.opts.windowMs ?? ATTENTION_WINDOW_MS) ? 'screen' : 'eyes-free';
   }
 
   /** An item boundary (the card changed): the automatic mode may switch here. */

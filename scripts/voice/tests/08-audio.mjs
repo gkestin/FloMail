@@ -193,6 +193,30 @@ export async function run({ test, load, assert }) {
     assert.ok(intro.at - (ack.at + 0.6) >= ITEM_GAP_MS / 1000 - 1e-9);
   });
 
+  await test('m10: no voice connected (idle-closed socket reopening): the ack\'s earcon and card change go out at once; its words wait for the voice', () => {
+    const r = rig();
+    r.tts.ready = false;
+    r.queue.beginTurn();
+    r.queue.pushSpeak('ack', 'Archived.', { kind: 'ack', threadId: 'A', earcon: 'done' });
+    r.queue.pushSpeak('intro', 'Next, from Maya Chen — lab schedule.', { kind: 'intro', threadId: 'B' });
+    r.queue.endTurn();
+    assert.deepEqual(r.cues.map((c) => [c.key, c.earcon ?? null]), [['ack', 'done']], 'the head cue went out without a voice');
+    assert.ok(r.ctx.sources.some((s) => s.connections[0] === r.playback.earconBus), 'the earcon is scheduled now');
+    assert.deepEqual(r.tts.calls, [], 'no words without a voice');
+    r.queue.tick();
+    assert.equal(r.cues.length, 1, 'the intro cue waits behind the ack words');
+    // the voice is back: the ack words, then (after their audio) the intro's gap and words
+    r.tts.ready = true;
+    r.queue.tick();
+    assert.deepEqual(r.tts.calls.map((c) => c[0]), ['begin', 'speak', 'end']);
+    assert.equal(r.cues.length, 1, 'the ack cue is not sent twice');
+    r.ctx.currentTime = 10.25;
+    r.audio('u1', 600);
+    r.done('u1');
+    r.queue.tick();
+    assert.deepEqual(r.cues.map((c) => c.key), ['ack', 'intro']);
+  });
+
   await test('skip: a change of email without an ack breaks the utterance with 300 ms of silence; same email, no break', () => {
     const r = rig();
     r.queue.beginTurn();

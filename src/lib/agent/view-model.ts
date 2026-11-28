@@ -6,9 +6,11 @@
  */
 import type { EmailDraft } from '@/types';
 import type {
+  ActionKind,
   AgentMode,
   AgentSession,
   BatchPreviewItem,
+  CardActionKind,
   InboxBrief,
   ItemHeader,
   LedgerEntry,
@@ -382,6 +384,8 @@ export const INBOX_CARD = '__inbox__';
 export const FLASH_MS = 1000;
 /** A receipt is at full salience this long, then 70 % (L9). */
 export const RECEIPT_FULL_MS = 1000;
+/** A non-action error is the dock's caption this long (M7); action failures stay in the outcome slot. */
+export const DOCK_ALERT_MS = 6000;
 /** The latest message is longer than this: the card has a gist line and the intro speaks it (§4.2). */
 export const GIST_MIN_WORDS = 60;
 const MAX_DONE = 50;
@@ -439,6 +443,8 @@ export interface VoiceFailure {
   threadId?: string;
   /** "Couldn't archive" */
   what: string;
+  /** 'send': a send that failed or could not be confirmed — stays until dismissed (✕), whatever else happens. */
+  kind?: 'action' | 'send';
   who?: string;
   /** The card action that repeats it (Retry; once automatically after 3 s). */
   retry?: CardAction;
@@ -491,8 +497,10 @@ export interface VoiceItems {
   request: { text: string; threadId: string | null } | null;
   /** Caption key → where its words went. */
   routes: Record<string, VoiceRoute>;
-  /** The turn in progress: emails acted on, a tool failed, an undo brought the email just left back. */
-  turn: { acted: string[]; failed: boolean; refocused: boolean };
+  /** The turn in progress: emails acted on, a tool failed, an undo brought the email just left back, the focus moved. */
+  turn: { acted: string[]; failed: boolean; refocused: boolean; moved?: boolean };
+  /** An error that is not an action's (the turn failed, a request was refused): the dock's caption for DOCK_ALERT_MS. */
+  alert: { id: string; text: string; at: number } | null;
   /** One line for the status line (provider fallback, auto-pause …). */
   notice: { text: string; at: number } | null;
   /** The style saved last (preference_saved). */
@@ -502,7 +510,7 @@ export interface VoiceItems {
 }
 
 export function initialVoiceItems(): VoiceItems {
-  return { cards: {}, focusThreadId: null, failures: [], receipt: null, done: [], ephemeral: null, request: null, routes: {}, turn: { acted: [], failed: false, refocused: false }, notice: null, style: null, readingSeq: 0, seq: 0 };
+  return { cards: {}, focusThreadId: null, failures: [], receipt: null, done: [], ephemeral: null, request: null, routes: {}, turn: { acted: [], failed: false, refocused: false }, alert: null, notice: null, style: null, readingSeq: 0, seq: 0 };
 }
 
 /** "Parth Nikumbh" (or the address). */
@@ -558,23 +566,64 @@ function whoFromLabel(label: string): string | undefined {
   return m ? m[1].trim() : undefined;
 }
 
-const TOOL_VERB: Array<[RegExp, string]> = [
-  [/move_to_inbox|move.*inbox/, 'move to inbox'],
-  [/unsubscribe/, 'unsubscribe'],
-  [/unsnooze/, 'unsnooze'],
-  [/snooze/, 'snooze'],
-  [/unstar/, 'unstar'],
-  [/star/, 'star'],
-  [/archive/, 'archive'],
-  [/undo/, 'undo'],
-  [/send/, 'send'],
-];
+/** The tools whose failure is shown in the outcome slot (exact names: `start_triage` is not a star). */
+const TOOL_VERB: Readonly<Record<string, string>> = {
+  archive_email: 'archive',
+  star_email: 'star',
+  unstar_email: 'unstar',
+  move_to_inbox: 'move to inbox',
+  snooze_email: 'snooze',
+  unsnooze_email: 'unsnooze',
+  undo_last_action: 'undo',
+  send_email: 'send',
+  discard_draft: 'discard the draft',
+};
+const KIND_VERB: Readonly<Partial<Record<CardActionKind, string>>> = {
+  archive: 'archive',
+  star: 'star',
+  unstar: 'unstar',
+  move_to_inbox: 'move to inbox',
+  snooze: 'snooze',
+  undo: 'undo',
+  send: 'send',
+  discard_draft: 'discard the draft',
+};
 
-function failureWhat(toolName: string, retry?: CardAction): string | null {
-  const source = retry ? retry.kind : toolName;
-  for (const [re, verb] of TOOL_VERB) if (re.test(source)) return `Couldn't ${verb}`;
+/** "Couldn't archive" for a failed card-able tool (or the card action that repeats it); null for any other tool. */
+export function failureWhat(toolName: string, retry?: CardAction): string | null {
+  const verb = (retry ? KIND_VERB[retry.kind] : undefined) ?? (Object.prototype.hasOwnProperty.call(TOOL_VERB, toolName) ? TOOL_VERB[toolName] : undefined);
+  if (verb) return `Couldn't ${verb}`;
   return retry ? `Couldn't ${retry.kind.replace(/_/g, ' ')}` : null;
 }
+
+/** The client's words for a send it could not confirm (useAgentTurn); the outcome slot keeps it until dismissed. */
+export function sendUncertainNotice(to: string[]): string {
+  return `Couldn't confirm whether the email to ${to.join(', ')} went out — check Sent in Gmail.`;
+}
+/** The client's words for a send Gmail refused (useAgentTurn); an action failure, kept like one. */
+export function sendFailedError(to: string[]): string {
+  return `Couldn't send to ${to.join(', ')} — it is still saved as a draft.`;
+}
+const SEND_UNCERTAIN_RE = /^Couldn't confirm whether the email to (.+?) went out\b/;
+const SEND_FAILED_RE = /^Couldn't send to (.+?) — it is still saved as a draft/;
+
+/** "to Parth" for addresses, with the names the cards know. */
+function recipients(v: VoiceItems, to: string[]): string {
+  const names = Object.values(v.cards).flatMap((c) => (c.header ? [c.header.from] : []));
+  return to.map((a) => names.find((n) => n.email.toLowerCase() === a.toLowerCase() && n.name)?.name ?? a.split('@')[0]).join(', ');
+}
+
+/** What an undo reversed, as the receipt says it (m1). */
+const UNDONE_WHAT: Readonly<Record<ActionKind, string>> = {
+  archive: 'Back in inbox',
+  snooze: 'Back in inbox',
+  batch: 'Back in inbox',
+  unsubscribe: 'Back in inbox',
+  unsnooze: 'Snoozed again',
+  move_to_inbox: 'Moved back',
+  star: 'Unstarred',
+  unstar: 'Starred again',
+};
 
 function nextVoiceId(v: VoiceItems, prefix: string): [string, VoiceItems] {
   const seq = v.seq + 1;
@@ -605,13 +654,12 @@ function captionText(state: AgentViewState, itemId: string): string {
 
 /** Where do these words go (§8.4)? Notes for answers; the dock for confirmations; a model intro becomes the gist. */
 function routeModelText(v: VoiceItems, threadId: string | null | undefined): { where: VoiceRoute; card: string } {
-  if (v.turn.acted.length) {
-    const target = threadId ?? undefined;
-    const card = target ? v.cards[target] : undefined;
-    // An uncached intro: the email that came into focus after the action (§7.1).
-    if (target && !v.turn.acted.includes(target) && target === v.focusThreadId && !card?.gist?.key) return { where: 'gist', card: target };
-    return { where: 'ephemeral', card: '' };
-  }
+  const target = threadId ?? undefined;
+  // An uncached intro: about the email that came into focus in this turn, which has no spoken gist yet (§7.1).
+  const intro = !!target && target === v.focusThreadId && !v.cards[target]?.gist?.key && !v.turn.acted.includes(target);
+  if (v.turn.acted.length) return intro ? { where: 'gist', card: target as string } : { where: 'ephemeral', card: '' };
+  // "Next one" / "go back" with no action: the model's intro of the email it moved to is its gist, not a note (m3).
+  if (v.turn.moved && intro) return { where: 'gist', card: target as string };
   const card = threadId === null ? INBOX_CARD : threadId ?? v.request?.threadId ?? v.focusThreadId ?? INBOX_CARD;
   return { where: 'note', card };
 }
@@ -661,12 +709,11 @@ function applyVoiceItems(prev: AgentViewState, next: AgentViewState, event: UIEv
       break;
     }
     case 'focus':
-      v = { ...v, focusThreadId: event.focus.threadId ?? null };
+    case 'navigate': {
+      const to = event.type === 'focus' ? event.focus.threadId ?? null : event.target.kind === 'thread' ? event.target.threadId : event.target.kind === 'inbox' ? null : v.focusThreadId;
+      if (to !== v.focusThreadId) v = { ...v, focusThreadId: to, turn: { ...v.turn, moved: true } };
       break;
-    case 'navigate':
-      if (event.target.kind === 'thread') v = { ...v, focusThreadId: event.target.threadId };
-      else if (event.target.kind === 'inbox') v = { ...v, focusThreadId: null };
-      break;
+    }
     case 'speak': {
       const key = caption?.key;
       if (!key) break;
@@ -719,7 +766,7 @@ function applyVoiceItems(prev: AgentViewState, next: AgentViewState, event: UIEv
       const [id, w] = nextVoiceId(v, 'receipt');
       v = { ...w, receipt: { id, kind: 'action', action: event.action, what, who, threadIds, undo: event.undo, at: now }, turn: { ...w.turn, acted: [...w.turn.acted, ...threadIds] } };
       // The action happened: a failure of it (or any failure on these emails) is over.
-      v = { ...v, failures: v.failures.filter((f) => !f.threadId || !threadIds.includes(f.threadId)) };
+      v = { ...v, failures: v.failures.filter((f) => f.kind === 'send' || !f.threadId || !threadIds.includes(f.threadId)) };
       for (const threadId of threadIds) {
         v = updateCard(v, threadId, (c) => {
           const h = c.header;
@@ -738,41 +785,65 @@ function applyVoiceItems(prev: AgentViewState, next: AgentViewState, event: UIEv
       break;
     }
     case 'undone': {
+      const kind: ActionKind = event.kind ?? 'archive';
       const threadIds = event.threadIds ?? v.done.filter((d) => d.undo?.id === event.undoId).map((d) => d.threadId);
-      const matches = (undo?: { id: string }, label?: string): boolean => (event.undoId ? undo?.id === event.undoId : label === event.label);
-      v = { ...v, done: v.done.map((d) => (matches(d.undo) || (!event.undoId && threadIds.includes(d.threadId) && !d.undone) ? { ...d, undone: true } : d)) };
-      for (const threadId of threadIds) v = updateCard(v, threadId, (c) => ({ ...c, handled: undefined, header: c.header ? { ...c.header, inInbox: true } : c.header }));
+      const matches = (undo?: { id: string }): boolean => !!event.undoId && undo?.id === event.undoId;
+      // Only the Done entries of what was undone (an undone star leaves the archive of the same email alone).
+      v = { ...v, done: v.done.map((d) => (matches(d.undo) || (!event.undoId && !d.undone && d.action === kind && threadIds.includes(d.threadId)) ? { ...d, undone: true } : d)) };
+      for (const threadId of threadIds) {
+        v = updateCard(v, threadId, (c) => {
+          const h = c.header;
+          if (kind === 'star' || kind === 'unstar') return { ...c, header: h ? { ...h, starred: kind === 'unstar' } : h, flash: undefined };
+          if (kind === 'move_to_inbox' || kind === 'unsnooze') {
+            const action: VoiceActionKind = kind === 'unsnooze' ? 'snooze' : 'archive';
+            return { ...c, header: h ? { ...h, inInbox: false } : h, handled: { action, at: now } };
+          }
+          return { ...c, handled: undefined, header: h ? { ...h, inInbox: true } : h };
+        });
+      }
       const who = threadIds.length === 1 ? whoOf(v.cards[threadIds[0]]?.header) ?? whoFromLabel(event.label) : undefined;
       if (event.refocused) {
         // The email itself comes back on screen: that is the confirmation.
         v = { ...v, receipt: v.receipt && (matches(v.receipt.undo) || v.receipt.threadIds.some((t) => threadIds.includes(t))) ? null : v.receipt };
       } else {
         const [id, w] = nextVoiceId(v, 'receipt');
-        v = { ...w, receipt: { id, kind: 'undone', what: 'Back in inbox', who, threadIds, at: now } };
+        v = { ...w, receipt: { id, kind: 'undone', action: kind, what: UNDONE_WHAT[kind] ?? 'Undone', who, threadIds, at: now } };
       }
       v = { ...v, turn: { ...v.turn, acted: [...v.turn.acted, ...threadIds], refocused: v.turn.refocused || !!event.refocused } };
       break;
     }
     case 'tool_finished': {
-      if (event.ok) break;
+      if (event.ok) {
+        // It worked after all (a retry, or "already archived"): its failure on this email is over (M1).
+        const what = failureWhat(event.name);
+        const threadId = event.threadId ?? undefined;
+        if (what && v.failures.some((f) => f.kind !== 'send' && f.what === what && f.threadId === threadId)) v = { ...v, failures: v.failures.filter((f) => f.kind === 'send' || f.what !== what || f.threadId !== threadId) };
+        break;
+      }
       const what = failureWhat(event.name, event.retry);
       v = { ...v, turn: { ...v.turn, failed: true } };
       if (!what) break;
       const threadId = event.retry?.threadId ?? event.threadId ?? undefined;
       const same = v.failures.find((f) => f.threadId === threadId && f.what === what);
       const [id, w] = nextVoiceId(v, 'failure');
-      const failure: VoiceFailure = { id, threadId, what, who: threadId ? whoOf(w.cards[threadId]?.header) : undefined, retry: event.retry, attempts: (same?.attempts ?? 0) + 1, at: now };
+      const failure: VoiceFailure = { id, threadId, what, kind: 'action', who: threadId ? whoOf(w.cards[threadId]?.header) : undefined, retry: event.retry, attempts: (same?.attempts ?? 0) + 1, at: now };
       v = { ...w, failures: [...w.failures.filter((f) => f !== same), failure] };
       break;
     }
     case 'error': {
-      const [id, w] = nextVoiceId(v, 'failure');
-      v = { ...w, failures: [...w.failures, { id, what: event.text, attempts: 1, at: now }] };
+      // A send Gmail refused is an action failure (it stays); anything else is the dock's caption for a while (M7).
+      const failed = SEND_FAILED_RE.exec(event.text);
+      if (failed) {
+        const [id, w] = nextVoiceId(v, 'failure');
+        v = { ...w, failures: [...w.failures, { id, kind: 'send', what: "Couldn't send", who: `to ${recipients(w, failed[1].split(', '))} · still a draft`, attempts: 1, at: now }] };
+      } else {
+        const [id, w] = nextVoiceId(v, 'alert');
+        v = { ...w, alert: { id, text: event.text, at: now } };
+      }
       break;
     }
     case 'send_committed': {
-      const names = Object.values(v.cards).flatMap((c) => (c.header ? [c.header.from] : []));
-      const who = event.to.map((a) => names.find((n) => n.email.toLowerCase() === a.toLowerCase() && n.name)?.name ?? a.split('@')[0]).join(', ');
+      const who = recipients(v, event.to);
       const [id, w] = nextVoiceId(v, 'receipt');
       v = { ...w, receipt: { id, kind: 'sent', what: 'Sent', who: `to ${who}`, threadIds: [], at: now } };
       break;
@@ -787,9 +858,15 @@ function applyVoiceItems(prev: AgentViewState, next: AgentViewState, event: UIEv
       v = updateCard({ ...v, readingSeq: seq }, event.plan.threadId, (c) => ({ ...c, reading: { plan: event.plan, startAt: event.startAt, reason: event.reason, seq, at: now } }));
       break;
     }
-    case 'notice':
-      v = { ...v, notice: { text: event.text, at: now } };
+    case 'notice': {
+      const uncertain = SEND_UNCERTAIN_RE.exec(event.text);
+      if (uncertain) {
+        // Whether an email went out is never a passing line: it stays in the outcome slot until dismissed (M7).
+        const [id, w] = nextVoiceId(v, 'failure');
+        v = { ...w, failures: [...w.failures, { id, kind: 'send', what: 'Not sure it was sent', who: `to ${recipients(w, uncertain[1].split(', '))} · check Sent`, attempts: 1, at: now }] };
+      } else v = { ...v, notice: { text: event.text, at: now } };
       break;
+    }
     case 'turn_done':
       v = { ...v, turn: { acted: [], failed: false, refocused: false }, request: null };
       break;
@@ -806,7 +883,11 @@ export type OutcomeView =
   | { type: 'sending'; pending: PendingSend }
   | { type: 'receipt'; receipt: VoiceReceipt; dim: boolean; expiresAt: number };
 
-/** What the outcome slot shows at `now` (failure > pending send > receipt / saved preference). */
+/**
+ * What the outcome slot shows at `now` (failure > pending send > receipt / saved preference).
+ * Only action failures are in it: any other error is the dock's caption (`alert`), so a pending
+ * send is never hidden by one (M7).
+ */
 export function outcomeSlot(state: Pick<AgentViewState, 'voice' | 'pendingSend'>, now: number): OutcomeView | null {
   const failure = state.voice.failures[state.voice.failures.length - 1];
   if (failure) return { type: 'failure', failure };

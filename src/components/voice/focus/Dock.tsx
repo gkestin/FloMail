@@ -34,6 +34,8 @@ export interface DockView {
   final: string | null;
   /** The agent's ephemeral line (ack / canned / words of a turn that acted). */
   ephemeral: { key: string; text: string; at: number } | null;
+  /** An error that is not an action's (the turn failed …): the caption while it lasts (DOCK_ALERT_MS). */
+  alert?: { id: string; text: string } | null;
   /** One-time hint or notice for the status line when idle (§13). */
   hint: string | null;
 }
@@ -190,6 +192,13 @@ export function Dock({ view, reveals, onLevel, onRight, onSendText, onTyping, in
   if (readingStatus && view.state !== 'hearing' && view.state !== 'thinking' && view.state !== 'acting' && right !== 'blocked') {
     status = readingStatus.text;
     indicator = readingStatus.indicator === 'ring' ? ring : speaker;
+  }
+  if (!caption && view.alert && view.state !== 'hearing') {
+    caption = (
+      <div className={[s.cap, s.capErr].join(' ')} data-testid="vf-caption" data-kind="error" role="alert" key={view.alert.id}>
+        {view.alert.text}
+      </div>
+    );
   }
   if (!caption && view.ephemeral && !spent.current.has(view.ephemeral.key) && (view.state === 'speaking' || view.state === 'listening' || view.state === 'thinking')) {
     caption = <AgentCaption key={view.ephemeral.key} reveals={reveals} line={view.ephemeral} onFaded={markSpent} />;

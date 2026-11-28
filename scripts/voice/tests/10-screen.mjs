@@ -3,7 +3,7 @@
  * app focus, §2/§7), the action bar's slots (≤ 1 emphasized, §5), swap directions (L11).
  */
 export async function run({ test, load, assert }) {
-  const { AttentionTracker, ATTENTION_WINDOW_MS, OVERRIDE_IDLE_MS } = await load('src/lib/voice/attention.ts');
+  const { AttentionTracker, ATTENTION_WINDOW_MS, OVERRIDE_IDLE_MS, INTERACTION_EVENTS } = await load('src/lib/voice/attention.ts');
   const { Choreographer, ACK_SWAP_FALLBACK_MS } = await load('src/lib/voice/choreographer.ts');
   const { actionsFor } = await load('src/components/voice/focus/model.ts');
   const vm = await load('src/lib/agent/view-model.ts');
@@ -23,6 +23,16 @@ export async function run({ test, load, assert }) {
     assert.equal(a.mode, 'eyes-free', 'hidden is never looking');
     const b = new AttentionTracker({ now: () => 0, openedByTap: false });
     assert.equal(b.mode, 'eyes-free', 'not opened by a tap: Full');
+  });
+
+  await test('M6: attention counts touch, wheel, key and pointer-down — never scroll events (follow-scroll and the swap reset are the app\'s own)', () => {
+    assert.deepEqual([...INTERACTION_EVENTS].sort(), ['keydown', 'pointerdown', 'touchstart', 'wheel']);
+    assert.ok(!INTERACTION_EVENTS.includes('scroll'));
+    // a shorter window (dev harness) is honoured
+    let now = 0;
+    const a = new AttentionTracker({ now: () => now, openedByTap: true, windowMs: 2000 });
+    now = 2001;
+    assert.equal(a.live(), 'eyes-free');
   });
 
   await test('attention: a manual override applies at once and lasts until hidden or 2 min without interaction', () => {

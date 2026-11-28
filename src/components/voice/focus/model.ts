@@ -150,7 +150,9 @@ export type ActionId =
   | 'start'
   | 'cleanup'
   | 'waiting'
-  | 'search';
+  | 'search'
+  | 'batch_confirm'
+  | 'batch_cancel';
 
 export const ACTION_LABEL: Record<ActionId, string> = {
   archive: 'Archive',
@@ -169,6 +171,8 @@ export const ACTION_LABEL: Record<ActionId, string> = {
   cleanup: 'Clean up noise',
   waiting: 'Waiting on',
   search: 'Search',
+  batch_confirm: 'Confirm',
+  batch_cancel: 'Cancel',
 };
 
 /** In-progress label after 1 s (L5, §5). */
@@ -191,7 +195,7 @@ export interface ActionSet {
 }
 
 export interface ActionContext {
-  kind: 'email' | 'inbox';
+  kind: 'email' | 'inbox' | 'batch';
   category?: ItemHeader['category'];
   hasUnsubscribe?: boolean;
   inInbox?: boolean;
@@ -209,6 +213,8 @@ export interface ActionContext {
 export function actionsFor(ctx: ActionContext): ActionSet {
   const star: ActionId = ctx.starred ? 'unstar' : 'star';
   if (ctx.kind === 'inbox') return { primary: 'start', secondary: ['cleanup', 'waiting'], overflow: ['search'] };
+  // The batch card (§4, §5): "Archive N" · Cancel, nothing else.
+  if (ctx.kind === 'batch') return { primary: 'batch_confirm', secondary: ['batch_cancel'], overflow: [] };
   let set: ActionSet;
   if (ctx.draft) set = { primary: 'send', secondary: ['edit', 'discard'], overflow: ['archive', 'snooze', star] };
   else if (ctx.inInbox === false) set = { primary: 'move_to_inbox', secondary: ['reply', 'snooze'], overflow: [star, 'summary'] };
@@ -245,4 +251,13 @@ export function nameForAddress(address: string, known: ReadonlyArray<{ name?: st
   const email = address.replace(/^.*<(.+)>.*$/, '$1').trim().toLowerCase();
   const hit = known.find((k) => k.email.toLowerCase() === email && k.name);
   return hit?.name ?? email.split('@')[0];
+}
+
+const BATCH_VERB: Record<string, string> = { archive: 'Archive', star: 'Star', unstar: 'Unstar', snooze: 'Snooze', unsubscribe: 'Unsubscribe', batch: 'Apply to' };
+
+/** The batch card's title and primary: "Archive 14 emails?" · "Archive 14" (§4). */
+export function batchLabels(action: string, count: number): { title: string; primary: string } {
+  const verb = BATCH_VERB[action] ?? 'Apply to';
+  const noun = count === 1 ? 'email' : 'emails';
+  return { title: `${verb} ${count} ${noun}?`, primary: `${verb} ${count}` };
 }

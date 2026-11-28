@@ -472,6 +472,12 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.rowOut {
+  opacity: 0.45;
+}
+.rowOut .rowN {
+  text-decoration: line-through;
+}
 
 /* ── outcome slot (T2): a constant 52 px inset above the action bar ────── */
 .outcome {
@@ -527,6 +533,9 @@
 }
 .ocErr .ocWhat,
 .ocErr > svg {
+  color: var(--err);
+}
+.capErr {
   color: var(--err);
 }
 

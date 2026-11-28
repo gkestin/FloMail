@@ -477,6 +477,29 @@ export class SpeechQueue {
     this.order.push({ item, start: 0, end: 0, speech: '', timeline: null, offset: 0, fed: false, cue });
   }
 
+  /**
+   * No voice connected (the socket closed while idle and is reopening): a cue at
+   * the head of what is left needs none — its earcon and the card change it
+   * carries go out now; the words after it wait for the voice.
+   */
+  private sendHeadCues(): void {
+    if (this.current) return;
+    while (this.next < this.order.length) {
+      const seg = this.order[this.next];
+      if (seg.item.interruptedAt !== null || (seg.cue && seg.fed)) {
+        this.next += 1;
+        continue;
+      }
+      if (!seg.cue || !this.earlierDelivered()) return;
+      seg.fed = true;
+      this.next += 1;
+      if (!seg.cue.sent) {
+        seg.cue.sent = true;
+        this.deps.cue?.(seg.cue);
+      }
+    }
+  }
+
   /** Every earlier utterance has received all of its audio (or never will): a cue scheduled now lands after it. */
   private earlierDelivered(): boolean {
     for (const tl of this.timelines.values()) {
@@ -547,7 +570,10 @@ export class SpeechQueue {
       return;
     }
     const tts = this.deps.tts();
-    if (!tts || !tts.ready) return;
+    if (!tts || !tts.ready) {
+      this.sendHeadCues();
+      return;
+    }
     const speed = this.deps.speed?.() || 1;
     while (this.next < this.order.length) {
       const seg = this.order[this.next];

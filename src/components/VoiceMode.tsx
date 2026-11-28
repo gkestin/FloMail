@@ -1,46 +1,28 @@
 'use client';
 
 /**
- * Voice mode (v3, docs/VOICE-V3.md): a client-orchestrated cascade. The mic,
- * speech recognition, the brain turn (SSE — same endpoint as text mode), speech
- * and captions are driven by lib/voice/engine through useVoiceSession; the
- * screen state comes from the ONE reducer (useAgentTurn), which also owns the
- * undo-send clock.
+ * Voice mode (docs/VOICE-V3.md, docs/VOICE-UX.md): a client-orchestrated
+ * cascade on the focus screen. The mic, speech recognition, the brain turn
+ * (SSE — same endpoint as text mode), speech and reading are driven by
+ * lib/voice/engine through useVoiceSession; the screen state comes from the ONE
+ * reducer (useAgentTurn, its item-centric layer), which also owns the
+ * undo-send clock; VoiceFocusScreen shows one email at a time.
  *
- * One continuous `voice:{uuid}` session per tab across threads — and across the
- * inbox: with no thread open the header says "Inbox" and the brief / intel
- * cards land in the transcript. When the user opens another thread by hand the
- * brain gets `event:'focus_changed'` and introduces it; navigation the brain
- * asked for is not echoed back, and "back to the inbox" keeps the session.
+ * One continuous `voice:{uuid}` session per tab across threads and the inbox.
+ * The server owns the voice queue: the client's list goes out once with `open`;
+ * an email opened by hand is reported as `focus_changed`; navigation the brain
+ * asked for is not echoed back.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
-import { ArrowRight, Ghost } from 'lucide-react';
-import { AgentBatchPreview } from './AgentIntelCards';
-import { DraftCard } from './DraftCard';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { MailFolder } from './InboxList';
 import { EventFeed, VoiceFocusScreen } from './voice/focus/VoiceFocusScreen';
-import { VoiceBanners } from './voice/VoiceBanners';
-import { VoiceControls } from './voice/VoiceControls';
-import { VoiceHeader } from './voice/VoiceHeader';
-import { ThinkingDots, VoiceTranscript } from './voice/VoiceTranscript';
 import { useVoiceNavigation } from './voice/useVoiceNavigation';
 import type { EmailDraft, EmailThread } from '@/types';
 import { useAuth } from '@/contexts/AuthContext';
 import { useAgentTurn } from '@/hooks/useAgentTurn';
 import { useAttention } from '@/hooks/useAttention';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
-import {
-  fetchSession,
-  fetchVoiceGrants,
-  patchSession,
-  prefetchVoiceIntros,
-  streamTurn,
-  userTz,
-  voiceSessionId,
-  type AgentViewState,
-  type TranscriptItem,
-} from '@/lib/agent-client';
+import { fetchSession, fetchVoiceGrants, prefetchVoiceIntros, streamTurn, userTz, voiceSessionId, type TranscriptItem } from '@/lib/agent-client';
 import type { AgentSession, UIEvent } from '@/lib/agent/types';
 import { voicePrefsFrom, type VoiceSettings } from '@/lib/voice-settings';
 import { useVoiceSession } from '@/lib/voice/session';
@@ -48,7 +30,7 @@ import { useVoiceSession } from '@/lib/voice/session';
 export interface VoiceModeProps {
   thread?: EmailThread;
   folder?: MailFolder;
-  /** Thread ids of the current list in order (the server computes next/previous). */
+  /** Thread ids of the current list in order (sent once, with `open`: the server owns the queue from there). */
   navQueue?: string[];
   onPreviousEmail?: () => void;
   onNextEmail?: () => void;
@@ -61,7 +43,7 @@ export interface VoiceModeProps {
   voiceSettings: VoiceSettings;
   /** Claude model for spoken turns (Settings → Voice agent model); the server validates it. */
   voiceAgentModel?: string;
-  /** The current list (the focus screen's rail / inbox card; headers before the server's `item`). */
+  /** The current list (the rail / inbox card; headers before the server's `item`). */
   listThreads?: EmailThread[];
 }
 
@@ -70,13 +52,7 @@ const SPEECH_UNDO_GRACE_MS = 3_000;
 /** How many upcoming threads the brain is asked to warm after each navigation. */
 const PREFETCH_AHEAD = 3;
 
-function threadHeadline(thread: EmailThread | undefined): string {
-  if (!thread) return 'the inbox';
-  const last = thread.messages[thread.messages.length - 1];
-  const sender = last?.from?.name || last?.from?.email?.split('@')[0] || 'someone';
-  return `${sender} — ${thread.subject || '(no subject)'}`;
-}
-
+/** Earlier turns of this tab's voice session (the Done sheet's Transcript tab). */
 function historyToItems(session: AgentSession | null): TranscriptItem[] {
   if (!session) return [];
   return session.history
@@ -92,26 +68,22 @@ function historyToItems(session: AgentSession | null): TranscriptItem[] {
 
 export function VoiceMode({ thread, folder = 'inbox', navQueue, onPreviousEmail, onNextEmail, onGoToInbox, onNavigateToThread, onAgentAction, onExitVoiceMode, voiceSettings, voiceAgentModel, listThreads }: VoiceModeProps) {
   const { user } = useAuth();
-  // The focus screen (VOICE-UX) or the transcript screen; decided when voice mode opens.
-  const [focusScreen] = useState(voiceSettings.focusScreen);
   const attention = useAttention(true);
   const feed = useMemo(() => new EventFeed(), []);
   const displayedRef = useRef<string | null>(thread?.id ?? null);
-  const threadCache = useRef(new Map<string, EmailThread>());
-  if (thread) threadCache.current.set(thread.id, thread);
+  // Every thread shown in this session (the card's body after the app moved on).
+  const [threadCache] = useState(() => new Map<string, EmailThread>());
+  useLayoutEffect(() => {
+    if (thread) threadCache.set(thread.id, thread);
+  }, [thread, threadCache]);
   const desktop = useMediaQuery('(min-width: 1024px)');
-  const sessionIdRef = useRef<string>(voiceSessionId());
-  const sessionId = sessionIdRef.current;
+  const [sessionId] = useState(voiceSessionId);
 
-  const [headerExpanded, setHeaderExpanded] = useState(false);
-  const [isIncognito, setIsIncognito] = useState(false);
-  const [historyCount, setHistoryCount] = useState(0);
-  const [draftBusy, setDraftBusy] = useState<'send' | 'save' | 'discard' | null>(null);
-
-  const bottomRef = useRef<HTMLDivElement>(null);
-  const scrollRef = useRef<HTMLDivElement>(null);
+  // Callbacks the engine calls later read the latest props / state through these.
   const propsRef = useRef({ thread, folder, navQueue, onPreviousEmail, onNextEmail, onGoToInbox, onNavigateToThread, onAgentAction, voiceAgentModel });
-  propsRef.current = { thread, folder, navQueue, onPreviousEmail, onNextEmail, onGoToInbox, onNavigateToThread, onAgentAction, voiceAgentModel };
+  useLayoutEffect(() => {
+    propsRef.current = { thread, folder, navQueue, onPreviousEmail, onNextEmail, onGoToInbox, onNavigateToThread, onAgentAction, voiceAgentModel };
+  });
   const prevThreadIdRef = useRef<string | undefined>(thread?.id);
   const draftRef = useRef<EmailDraft | null>(null);
 
@@ -142,9 +114,10 @@ export function VoiceMode({ thread, folder = 'inbox', navQueue, onPreviousEmail,
     },
   });
   const agentRef = useRef(agent);
-  agentRef.current = agent;
-  const view: AgentViewState = agent.state;
-  draftRef.current = view.draft;
+  useLayoutEffect(() => {
+    agentRef.current = agent;
+    draftRef.current = agent.state.draft;
+  });
 
   const prefs = useMemo(() => voicePrefsFrom(voiceSettings), [voiceSettings]);
   const transport = useMemo(() => ({ fetchGrants: fetchVoiceGrants, streamTurn }), []);
@@ -159,9 +132,12 @@ export function VoiceMode({ thread, folder = 'inbox', navQueue, onPreviousEmail,
       focus: focusOf(),
       draft: draftRef.current,
       threadId: propsRef.current.thread?.id,
-      ...(focusScreen ? { serverOwnedFocus: true, attention: attention.get(), displayedThreadId: displayedRef.current ?? undefined, reading: feed.readingReport?.() ?? undefined } : {}),
+      serverOwnedFocus: true,
+      attention: attention.get(),
+      displayedThreadId: displayedRef.current ?? undefined,
+      reading: feed.readingReport?.() ?? undefined,
     }),
-    localCommand: (text) => (focusScreen ? feed.localCommand?.(text) ?? false : false),
+    localCommand: (text) => feed.localCommand?.(text) ?? false,
     prefs,
     // A spoken "undo" inside the send window must win over the client commit timer.
     onUserSpeech: () => agentRef.current.extendCommit(SPEECH_UNDO_GRACE_MS),
@@ -170,7 +146,9 @@ export function VoiceMode({ thread, folder = 'inbox', navQueue, onPreviousEmail,
     undoSend: (apply) => agentRef.current.performAction('undo_send', undefined, (res) => apply({ ok: res.ok, events: res.events, spoken: res.spoken })),
   });
   const sessionRef = useRef(session);
-  sessionRef.current = session;
+  useLayoutEffect(() => {
+    sessionRef.current = session;
+  });
 
   const prefetchAhead = useCallback(() => {
     const { navQueue: queue = [], thread: current } = propsRef.current;
@@ -178,7 +156,7 @@ export function VoiceMode({ thread, folder = 'inbox', navQueue, onPreviousEmail,
     prefetchVoiceIntros(sessionId, queue.slice(at + 1, at + 1 + PREFETCH_AHEAD));
   }, [sessionId]);
 
-  // ── Session bootstrap: earlier turns of this tab's voice session, dimmed above "Now" ──
+  // ── Session bootstrap: earlier turns of this tab's voice session (Transcript tab), a stored draft ──
   useEffect(() => {
     if (!user?.uid) return;
     let cancelled = false;
@@ -187,8 +165,6 @@ export function VoiceMode({ thread, folder = 'inbox', navQueue, onPreviousEmail,
       .then((stored) => {
         if (cancelled || !stored) return;
         const items = historyToItems(stored);
-        setHistoryCount(items.length);
-        setIsIncognito(!!stored.incognito);
         // Merge: the opening turn may already have put items on screen.
         agentRef.current.update((s) => ({ ...s, transcript: [...items, ...s.transcript], draft: s.draft ?? stored.draft ?? null, ledger: stored.ledger }));
       })
@@ -201,13 +177,11 @@ export function VoiceMode({ thread, folder = 'inbox', navQueue, onPreviousEmail,
   // Leaving voice mode inside the undo window: the send goes out now (the draft is the user's decision).
   useEffect(() => () => void agentRef.current.commitNow(), []);
 
-  // ── Thread change (no session restart) ──
+  // ── Thread change (no session restart): one opened by hand is introduced by the brain ──
   useEffect(() => {
     const id = thread?.id;
     if (id === prevThreadIdRef.current) return;
     prevThreadIdRef.current = id;
-    agentRef.current.addItem({ kind: 'context', text: thread ? `Now viewing: ${threadHeadline(thread)}` : 'Now viewing: the inbox' });
-    setHeaderExpanded(false);
     prefetchAhead();
     if (nav.arrivedByHand(id)) sessionRef.current.focusChanged();
   }, [thread, prefetchAhead, nav]);
@@ -219,172 +193,31 @@ export function VoiceMode({ thread, folder = 'inbox', navQueue, onPreviousEmail,
     if (!agentBusy) nav.turnEnded();
   }, [agentBusy, nav]);
 
-  // ── Draft card (server-owned draft; edits are PATCHed back, debounced) ──
-  const draftAction = useCallback(async (kind: 'send' | 'save_draft' | 'discard_draft', draft: EmailDraft) => {
-    setDraftBusy(kind === 'send' ? 'send' : kind === 'save_draft' ? 'save' : 'discard');
-    try {
-      await agentRef.current.runAction(kind, { draft });
-    } finally {
-      setDraftBusy(null);
-    }
-  }, []);
-
-  const toggleIncognito = useCallback(() => {
-    setIsIncognito((v) => {
-      patchSession({ sessionId, incognito: !v }).catch(() => undefined);
-      return !v;
-    });
-  }, [sessionId]);
-
   const exit = useCallback(() => {
     sessionRef.current.end();
     onExitVoiceMode();
   }, [onExitVoiceMode]);
 
-  const liveText = view.liveUserId ? view.transcript.find((i) => i.id === view.liveUserId) : null;
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [view.transcript.length, liveText, session.state]);
-
-  // Captions grow word by word without re-rendering this component: keep the newest words in view
-  // (unless the user scrolled up to read something).
-  const reveals = session.reveals;
-  useEffect(() => {
-    let frame = 0;
-    const follow = (): void => {
-      if (frame) return;
-      frame = requestAnimationFrame(() => {
-        frame = 0;
-        const box = scrollRef.current;
-        if (box && box.scrollHeight - box.scrollTop - box.clientHeight < 160) bottomRef.current?.scrollIntoView({ block: 'end' });
-      });
-    };
-    const unsubscribe = reveals.subscribe(follow);
-    return () => {
-      unsubscribe();
-      if (frame) cancelAnimationFrame(frame);
-    };
-  }, [reveals]);
-
-  // The message being read aloud right now (highlighted in the header thread view).
-  const readingMessageId = useMemo(() => {
-    if (session.state !== 'speaking') return null;
-    const reading = [...view.transcript].reverse().find((i) => i.kind === 'reading');
-    return reading?.kind === 'reading' && reading.source === 'email' ? reading.ref?.messageId ?? null : null;
-  }, [session.state, view.transcript]);
-
-  const waiting = (session.state === 'thinking' || session.state === 'acting') && !view.status;
-  const lastItem = view.transcript[view.transcript.length - 1];
-  const empty = view.transcript.length === 0;
-
-  if (focusScreen) {
-    return (
-      <VoiceFocusScreen
-        agent={agent}
-        session={session}
-        attention={attention}
-        feed={feed}
-        initialThreadId={thread?.id ?? null}
-        threadFor={(id) => threadCache.current.get(id) ?? (thread?.id === id ? thread : undefined)}
-        list={listThreads ?? []}
-        speed={voiceSettings.speed}
-        desktop={desktop}
-        tapReads={voiceSettings.tapReads}
-        onOpenThread={(id) => onNavigateToThread?.(id)}
-        onExit={exit}
-        onDraftAction={(kind) => {
-          const draft = draftRef.current;
-          if (!draft) return;
-          void agentRef.current.performAction(kind, { draft }, (res) => session.engine?.applyExternal(res.events));
-        }}
-        onUndoSend={() => void agentRef.current.performAction('undo_send', undefined, (res) => session.engine?.applyExternal(res.events))}
-        onDisplayed={(id) => {
-          displayedRef.current = id;
-        }}
-      />
-    );
-  }
-
   return (
-    <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.3 }} className="flex flex-col h-full" style={{ background: 'var(--bg-primary)' }}>
-      <VoiceHeader thread={thread} state={session.state} activity={view.status} onLevel={session.onLevel} expanded={headerExpanded} onToggle={() => setHeaderExpanded((v) => !v)} readingMessageId={readingMessageId} onClose={exit} />
-
-      <VoiceBanners error={session.error} onReconnect={session.start} incognito={isIncognito} onToggleIncognito={toggleIncognito} pendingSend={view.pendingSend} onUndoSend={() => void agent.runAction('undo_send')} />
-
-      <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-3 space-y-2.5">
-        <div className="flex items-center justify-end gap-1 -mt-1 mb-1">
-          <button onClick={toggleIncognito} className="flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] transition-colors" style={{ color: isIncognito ? 'rgb(139,92,246)' : 'var(--text-muted)', background: isIncognito ? 'rgba(139,92,246,0.15)' : 'transparent', opacity: isIncognito ? 1 : 0.6 }} title={isIncognito ? 'Incognito ON' : 'Enable incognito'}>
-            <Ghost className="w-3 h-3" />
-            {isIncognito && <span>Incognito</span>}
-          </button>
-        </div>
-
-        {empty && (
-          <div className="flex items-center justify-center h-full">
-            <p className="text-sm" style={{ color: 'var(--text-muted)' }}>
-              {session.needsGesture ? 'Tap the mic to start' : session.state === 'listening' ? 'Just start speaking…' : session.state === 'connecting' ? 'Getting ready…' : session.state === 'paused' ? 'Paused — the mic is off' : session.state === 'error' || session.state === 'idle' ? 'Voice is off' : ''}
-            </p>
-          </div>
-        )}
-
-        <VoiceTranscript items={view.transcript} reveals={session.reveals} historyCount={historyCount} lastAction={view.lastAction} onUndoAction={() => void agent.runAction('undo_last')} onOpenThread={onNavigateToThread} />
-
-        {/* Pending batch preview (confirm / cancel go through the session so "undo" works) */}
-        {view.batchPreview && (
-          <motion.div key={view.batchPreview.batchId} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} className="max-w-[92%]">
-            <AgentBatchPreview preview={view.batchPreview} runAction={agent.runAction} />
-          </motion.div>
-        )}
-
-        {lastItem?.kind === 'sent' && (
-          <div className="flex items-center gap-1.5">
-            <button onClick={() => onNextEmail?.()} className="flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium hover:bg-white/5" style={{ color: 'var(--text-muted)', border: '1px solid var(--border-subtle)' }}>
-              Next <ArrowRight className="w-3 h-3" />
-            </button>
-          </div>
-        )}
-
-        {waiting && <ThinkingDots />}
-        <div ref={bottomRef} />
-      </div>
-
-      {/* Docked draft card, at most half the screen */}
-      <AnimatePresence mode="wait">
-        {view.draft && (
-          <motion.div key={view.draft.gmailDraftId || 'draft'} initial={{ y: 20, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: 20, opacity: 0 }} className="w-full px-4 py-2 flex-shrink-0 overflow-y-auto" style={{ maxHeight: '50vh' }}>
-            <DraftCard
-              draft={view.draft}
-              thread={thread}
-              userEmail={user?.email}
-              onSend={(d) => void draftAction('send', d)}
-              onSaveDraft={(d) => draftAction('save_draft', d)}
-              onDiscard={(d) => void draftAction('discard_draft', d)}
-              onDraftChange={(d) => {
-                draftRef.current = d;
-                agent.onDraftChanged(d);
-              }}
-              isSending={draftBusy === 'send'}
-              isSaving={draftBusy === 'save'}
-              isDeleting={draftBusy === 'discard'}
-            />
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      <VoiceControls
-        state={session.state}
-        activity={view.status}
-        needsGesture={session.needsGesture}
-        timings={session.timings}
-        showTimings={voiceSettings.showTimings}
-        onLevel={session.onLevel}
-        onTap={session.tap}
-        onPause={session.pause}
-        onResume={session.resume}
-        onEnd={exit}
-        onSendText={session.sendText}
-        onTyping={session.typing}
-      />
-    </motion.div>
+    <VoiceFocusScreen
+      agent={agent}
+      session={session}
+      attention={attention}
+      feed={feed}
+      initialThreadId={thread?.id ?? null}
+      threadFor={(id) => (thread?.id === id ? thread : threadCache.get(id))}
+      list={listThreads ?? []}
+      speed={voiceSettings.speed}
+      desktop={desktop}
+      tapReads={voiceSettings.tapReads}
+      onOpenThread={(id) => onNavigateToThread?.(id)}
+      onExit={exit}
+      // undo_send keeps its fast path (/api/agent/action); its events are spoken like a turn.
+      onUndoSend={() => void agentRef.current.performAction('undo_send', undefined, (res) => session.engine?.applyExternal(res.events))}
+      onBatch={(kind, batchId, threadIds) => void agentRef.current.performAction(kind, { batchId, threadIds }, (res) => session.engine?.applyExternal(res.events))}
+      onDisplayed={(id) => {
+        displayedRef.current = id;
+      }}
+    />
   );
 }

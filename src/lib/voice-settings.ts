@@ -47,8 +47,6 @@ export interface VoiceSettings {
   showTimings: boolean;
   /** Voice mode pauses itself (mic + connections closed) after this many minutes without anyone speaking. 0 = never. */
   autoPauseMinutes: AutoPauseMinutes;
-  /** The focus screen (one email in focus, docs/VOICE-UX.md); off = the transcript screen. */
-  focusScreen: boolean;
   /** Tapping an email's body opens the reading view and reads it aloud (VOICE-UX §4.3). */
   tapReads: boolean;
 }
@@ -68,7 +66,6 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   instantCommands: true,
   showTimings: false,
   autoPauseMinutes: 5,
-  focusScreen: true,
   tapReads: true,
 };
 
@@ -131,7 +128,6 @@ export function coerceVoiceSettings(input: unknown): VoiceSettings {
     voiceInterrupt: bool(o.voiceInterrupt, d.voiceInterrupt),
     instantCommands: bool(o.instantCommands, d.instantCommands),
     showTimings: bool(o.showTimings, d.showTimings),
-    focusScreen: bool(o.focusScreen, d.focusScreen),
     tapReads: bool(o.tapReads, d.tapReads),
     autoPauseMinutes: (AUTO_PAUSE_CHOICES as readonly unknown[]).includes(o.autoPauseMinutes) ? (o.autoPauseMinutes as AutoPauseMinutes) : d.autoPauseMinutes,
   };

@@ -64,6 +64,8 @@ export interface VoiceSessionApi extends VoiceView {
   focusChanged: () => void;
   /** A card button / key as a `card_action` turn (after interrupt-and-drain). */
   cardAction: (action: CardAction) => void;
+  /** The automatic retry of a failed card action: sent only while nothing is going on (false = not now). */
+  retryAction: (action: CardAction) => boolean;
   /** Mic only; speech goes on. */
   setMuted: (on: boolean) => void;
   /** Mic level (0..1) per 80 ms frame. */
@@ -156,6 +158,7 @@ export function useVoiceSession(opts: UseVoiceSessionOptions): VoiceSessionApi {
       typing: () => e()?.typing(),
       focusChanged: () => e()?.focusChanged(),
       cardAction: (action) => e()?.cardAction(action),
+      retryAction: (action) => e()?.retryAction(action) ?? false,
       setMuted: (on) => e()?.setMuted(on),
       onLevel: (fn) => e()?.onLevel(fn) ?? (() => undefined),
       debug: () => e()?.debug() ?? null,

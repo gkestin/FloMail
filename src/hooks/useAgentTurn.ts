@@ -26,6 +26,8 @@ import {
   initialAgentView,
   patchSession,
   resolveCommitFromSession,
+  sendFailedError,
+  sendUncertainNotice,
   streamTurn,
   userTz,
   type AgentActionKind,
@@ -168,7 +170,7 @@ export function useAgentTurn(opts: UseAgentTurnOptions): AgentTurnApi {
       dispatch({ type: 'notice', text: 'That send was cancelled elsewhere; the draft is still here.' });
       return;
     }
-    dispatch({ type: 'notice', text: `Couldn't confirm whether the email to ${armed.pending.to.join(', ')} went out — check Sent in Gmail.` });
+    dispatch({ type: 'notice', text: sendUncertainNotice(armed.pending.to) });
   }, [dispatch]);
 
   const commitNow = useCallback(async () => {
@@ -186,7 +188,7 @@ export function useAgentTurn(opts: UseAgentTurnOptions): AgentTurnApi {
         case 'failed':
           dispatch({ type: 'send_cancelled', draftId: pending.draftId });
           if (lastDraftRef.current) dispatch({ type: 'draft', draft: lastDraftRef.current });
-          dispatch({ type: 'error', text: `Couldn't send to ${pending.to.join(', ')} — it is still saved as a draft.` });
+          dispatch({ type: 'error', text: sendFailedError(pending.to) });
           return;
         case 'retrying':
         case 'in_progress':

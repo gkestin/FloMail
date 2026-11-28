@@ -71,7 +71,7 @@ function FocusHarness() {
   const step = (by: number): void => setThreadId((id) => queue[Math.max(0, Math.min(queue.length - 1, (id ? queue.indexOf(id) : -1) + by))]);
   const nav = useVoiceNavigation(() => ({ threadId: threadRef.current, onNextEmail: () => step(1), onPreviousEmail: () => step(-1), onGoToInbox: () => setThreadId(undefined), onNavigateToThread: (id) => setThreadId(id) }));
 
-  const attention = useAttention(query('attention') !== 'full');
+  const attention = useAttention(query('attention') !== 'full', query('attentionWindow') ? Number(query('attentionWindow')) : undefined);
   const feed = useMemo(() => new EventFeed(), []);
   const displayedRef = useRef<string | null>(threadId ?? null);
   const agent = useAgentTurn({ enabled: false, sessionId: 'voice:harness', mode: 'voice', getFocus: focusOf, getDraft: () => null, onNavigate: nav.onNavigate, onEvent: (event, state) => feed.emit(event, state) });
@@ -127,6 +127,7 @@ function FocusHarness() {
         focus: view.voice.focusThreadId,
         voice: { receipt: view.voice.receipt, failures: view.voice.failures, ephemeral: view.voice.ephemeral, done: view.voice.done.length },
         attention: attention.get(),
+        attentionLive: attention.live(),
       };
     };
     window.__openThread = (id) => setThreadId(id ?? undefined);
@@ -152,8 +153,14 @@ function FocusHarness() {
           desktop={desktop}
           onOpenThread={(id) => setThreadId(id)}
           onExit={session.end}
-          onDraftAction={() => undefined}
-          onUndoSend={() => undefined}
+          onUndoSend={() => {
+            trace('undo_send_tap', {});
+            void Promise.resolve(mockAction('undo_send')).then((res) => session.engine?.applyExternal(res.events));
+          }}
+          onBatch={(kind, batchId, threadIds) => {
+            trace('batch_tap', { kind, batchId, threadIds });
+            void Promise.resolve(mockAction(kind)).then((res) => session.engine?.applyExternal(res.events));
+          }}
           onDisplayed={(id) => {
             displayedRef.current = id;
             trace('displayed', { threadId: id });

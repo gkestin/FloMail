@@ -157,11 +157,13 @@ export interface ActionBarProps {
   onAction: (id: ActionId) => void;
   onSnooze: (option: SnoozeOptionId) => void;
   waitingCount?: number;
+  /** The batch card's primary ("Archive 14"). */
+  batchLabel?: string;
 }
 
 const SNOOZE_PRESETS: SnoozeOptionId[] = ['later_today', 'tomorrow', 'this_weekend', 'next_week'];
 
-export function ActionBar({ set, pressed, pressedAt, onAction, onSnooze, waitingCount }: ActionBarProps) {
+export function ActionBar({ set, pressed, pressedAt, onAction, onSnooze, waitingCount, batchLabel }: ActionBarProps) {
   const [menu, setMenu] = useState<null | 'more' | 'snooze'>(null);
   const [slow, setSlow] = useState(false);
   const barRef = useRef<HTMLDivElement>(null);
@@ -183,6 +185,7 @@ export function ActionBar({ set, pressed, pressedAt, onAction, onSnooze, waiting
   const label = (id: ActionId): string => {
     if (pressed === id && slow && ACTION_PROGRESS[id]) return ACTION_PROGRESS[id] as string;
     if (id === 'waiting' && waitingCount) return `Waiting on (${waitingCount})`;
+    if (id === 'batch_confirm' && batchLabel) return batchLabel;
     return ACTION_LABEL[id];
   };
   const run = (id: ActionId): void => {

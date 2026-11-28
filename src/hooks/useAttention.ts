@@ -2,20 +2,23 @@
 
 /**
  * Looking or listening (docs/VOICE-UX.md §10) for the voice screen: feeds the
- * pure AttentionTracker with touches, scrolls and keys (desktop also pointer
- * movement and window focus) and the page's visibility. The mode in force
+ * pure AttentionTracker with touches, wheels and keys (desktop also pointer
+ * movement and window focus) and the page's visibility — never `scroll`
+ * events, which the app itself causes (follow-scroll, the swap's reset). The mode in force
  * changes only at item boundaries (`boundary()`, called by the choreographer
  * on a card swap) or by a manual override (the toggle, "I'm looking").
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { AttentionMode } from '@/lib/agent/types';
-import { AttentionTracker } from '@/lib/voice/attention';
+import { AttentionTracker, INTERACTION_EVENTS } from '@/lib/voice/attention';
 
 export interface AttentionApi {
   mode: AttentionMode;
   manual: boolean;
   /** Read at send time (always current). */
   get: () => AttentionMode;
+  /** What the signals say right now (before the next boundary commits it). */
+  live: () => AttentionMode;
   /** The card changed: the automatic mode may switch now. */
   boundary: () => void;
   /** The top-strip toggle. */
@@ -24,9 +27,9 @@ export interface AttentionApi {
   set: (mode: AttentionMode) => void;
 }
 
-export function useAttention(openedByTap = true): AttentionApi {
+export function useAttention(openedByTap = true, windowMs?: number): AttentionApi {
   const tracker = useMemo(
-    () => new AttentionTracker({ now: () => Date.now(), openedByTap, visible: typeof document === 'undefined' || document.visibilityState !== 'hidden' }),
+    () => new AttentionTracker({ now: () => Date.now(), openedByTap, windowMs, visible: typeof document === 'undefined' || document.visibilityState !== 'hidden' }),
     // One tracker per screen.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
@@ -52,22 +55,14 @@ export function useAttention(openedByTap = true): AttentionApi {
       publish();
     };
     const opts: AddEventListenerOptions = { passive: true, capture: true };
-    window.addEventListener('pointerdown', touch, opts);
-    window.addEventListener('touchstart', touch, opts);
-    window.addEventListener('wheel', touch, opts);
-    window.addEventListener('scroll', touch, opts);
-    window.addEventListener('keydown', touch, opts);
+    for (const type of INTERACTION_EVENTS) window.addEventListener(type, touch, opts);
     window.addEventListener('focus', touch);
     window.addEventListener('pointermove', move, opts);
     document.addEventListener('visibilitychange', visibility);
     // A lapsed override shows up on the toggle within a few seconds.
     const timer = setInterval(publish, 5000);
     return () => {
-      window.removeEventListener('pointerdown', touch, opts);
-      window.removeEventListener('touchstart', touch, opts);
-      window.removeEventListener('wheel', touch, opts);
-      window.removeEventListener('scroll', touch, opts);
-      window.removeEventListener('keydown', touch, opts);
+      for (const type of INTERACTION_EVENTS) window.removeEventListener(type, touch, opts);
       window.removeEventListener('focus', touch);
       window.removeEventListener('pointermove', move, opts);
       document.removeEventListener('visibilitychange', visibility);
@@ -80,6 +75,7 @@ export function useAttention(openedByTap = true): AttentionApi {
       mode: snapshot.mode,
       manual: snapshot.manual,
       get: () => tracker.mode,
+      live: () => tracker.live(),
       boundary: () => {
         tracker.boundary();
         publish();

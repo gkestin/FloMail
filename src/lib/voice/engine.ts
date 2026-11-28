@@ -514,6 +514,29 @@ export class VoiceEngine {
   }
 
   /**
+   * Nothing is going on: the user is not talking, no turn is in flight, nothing is
+   * queued or audible (the agent's words or a read), no undo is on its way.
+   */
+  get quiet(): boolean {
+    const state = this.view.get().state;
+    if (state === 'hearing' || state === 'thinking' || state === 'acting' || state === 'speaking' || state === 'connecting') return false;
+    return !this.runner.busy && !this.queue.pending && !this.wasAudible && !this.guard.inFlight;
+  }
+
+  /**
+   * The automatic retry of a failed card action (§7.9): a `card_action` turn like a
+   * tap, but it never cuts anyone off — sent only while idle (no reset, no
+   * interrupt). Returns false when now is not the time; the caller tries later.
+   */
+  retryAction(action: CardAction): boolean {
+    if (this.ended || !this.quiet) return false;
+    if (!this.isLive()) this.queue.setSilent(true);
+    this.trace('card_action', { ...action, auto: true });
+    this.sendTurn({ event: 'card_action', cardAction: action });
+    return true;
+  }
+
+  /**
    * Events that came back from POST /api/agent/action (a Send / Discard / Undo tap):
    * the agent stops, then they are applied and spoken like a turn (earcons included).
    */
@@ -656,7 +679,8 @@ export class VoiceEngine {
           break;
         case 'userFinal': {
           this.touch();
-          if (this.opts.localCommand?.(effect.text)) {
+          // A send in its undo window comes first: "stop" then calls the send off, never the reader.
+          if (this.guard.consumeLocal(effect.text, this.opts.localCommand)) {
             // The reader's control word: shown nowhere, sent nowhere (§7.6.2).
             this.opts.reducer.update(dropLiveUser);
             this.speechDisplayed = undefined;

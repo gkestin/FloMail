@@ -8,7 +8,7 @@
  */
 import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { EmailDraft, EmailMessage } from '@/types';
-import type { InboxBrief } from '@/lib/agent/types';
+import type { BatchPreviewItem, InboxBrief } from '@/lib/agent/types';
 import { FLASH_MS, visibleNotes, type VoiceCard, type VoiceNote } from '@/lib/agent/view-model';
 import type { RevealStore } from '@/lib/voice/store';
 import { useReveal } from '@/lib/voice/session';
@@ -341,5 +341,37 @@ export function InboxCardContent({ brief, rows, total, onOpen, notes }: { brief:
       )}
       {notes}
     </>
+  );
+}
+
+/**
+ * The batch card (§4): "Archive 14 emails?", one row per email (tap to leave one
+ * out), primary "Archive N" and Cancel in the action bar. Shown while the
+ * brain's `batch_preview` waits for an answer.
+ */
+export function BatchCardContent({ title, items, excluded, onToggle }: { title: string; items: BatchPreviewItem[]; excluded: ReadonlySet<string>; onToggle: (threadId: string) => void }) {
+  return (
+    <div data-testid="vf-batch">
+      <h2 className={s.inboxH} tabIndex={-1} data-voice-heading="1" data-testid="vf-batch-title">
+        {title}
+      </h2>
+      <div className={s.counts}>Tap one to leave it out.</div>
+      <div className={s.lbl}>Emails</div>
+      {items.map((it) => {
+        const name = it.from.replace(/<.*>/, '').trim() || it.from;
+        const out = excluded.has(it.threadId);
+        return (
+          <button key={it.threadId} className={[s.row, out ? s.rowOut : ''].join(' ')} onClick={() => onToggle(it.threadId)} aria-pressed={!out} data-testid="vf-batch-row" data-selected={out ? '0' : '1'}>
+            <div className={s.av} style={{ background: avatarColor(it.from) }} aria-hidden="true">
+              {out ? <Icon name="x" small /> : initialOf(name)}
+            </div>
+            <div style={{ minWidth: 0 }}>
+              <div className={s.rowN}>{name}</div>
+              <div className={s.rowW}>{it.subject}</div>
+            </div>
+          </button>
+        );
+      })}
+    </div>
   );
 }

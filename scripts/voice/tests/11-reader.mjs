@@ -78,6 +78,9 @@ export async function run({ test, load, assert }) {
     assert.deepEqual(r.reader.report().place, { message: 0, block: 1, sentence: 1 });
     assert.equal(r.reader.report().state, 'reading');
     assert.equal(r.reader.report().hash, plan.hash);
+    // m5: the plan's selection and the message read go with the place
+    assert.equal(r.reader.report().which, 'latest');
+    assert.equal(r.reader.report().messageId, 'm1');
   });
 
   await test('reader: a barge-in cut keeps the interrupted sentence as the marker; resume re-synthesizes from it (with "Back to the email —")', () => {

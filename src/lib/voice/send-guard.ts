@@ -51,6 +51,19 @@ export class SendGuard {
     return send && !(fired && isCancelOnly(text));
   }
 
+  /**
+   * A final utterance the client may answer itself (the reader's control words):
+   * only when no send is pending and this utterance has not called one off —
+   * "stop" inside the undo window is always the send's. Consumed → the
+   * utterance ends here (the guard is reset for the next one).
+   */
+  consumeLocal(text: string, local?: (text: string) => boolean): boolean {
+    if (!local || this.fired || this.deps.pending()) return false;
+    if (!local(text)) return false;
+    this.drop();
+    return true;
+  }
+
   /** The utterance was dropped (nothing usable heard, or replaced by a typed turn). */
   drop(): void {
     this.fired = false;

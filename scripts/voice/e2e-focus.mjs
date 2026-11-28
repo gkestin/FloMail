@@ -95,6 +95,7 @@ function installBrain({ turns, delays, planOverride }) {
       if (e.undoUntil) e.undoUntil = now + 5000;
     }
     if (e.type === 'undone' && e.undoId) e.undoId = window.__lastUndoId ?? e.undoId;
+    if (e.type === 'send_pending') e.pending = { ...e.pending, commitAt: now + 120_000, createdAt: now };
     if (e.type === 'item') e.header.date = now - 2 * 3_600_000;
     if (e.type === 'reading' && planOverride) e.plan = { ...planOverride, threadId: e.plan.threadId };
     return e;
@@ -191,7 +192,15 @@ async function openPage(base, sc, viewport) {
   await page.addInitScript((mail) => {
     window.__mockMail = mail;
   }, mailFrom(fx, sc.extraMail !== false));
-  await page.addInitScript(installBrain, { turns: [...fx.turns, ...(sc.extraTurns ?? [])], delays: sc.delays, planOverride: sc.plan ?? null });
+  await page.addInitScript(installBrain, { turns: sc.turns ? sc.turns(fx) : [...fx.turns, ...(sc.extraTurns ?? [])], delays: sc.delays, planOverride: sc.plan ?? null });
+  // POST /api/agent/action (undo_send, confirm_batch, cancel_batch): scripted events per kind.
+  await page.addInitScript((actions) => {
+    window.__actions = [];
+    window.__mockAction = (kind) => {
+      window.__actions.push({ t: performance.now(), kind });
+      return { ok: true, events: actions[kind] ?? [] };
+    };
+  }, sc.actions ?? {});
   await page.addInitScript(installSampler);
   const params = new URLSearchParams({ screen: 'focus', autostart: '1', ...(sc.query ?? {}) });
   if (sc.attention === 'full') params.set('attention', 'full');
@@ -797,6 +806,313 @@ const scenarios = [
       const moved = dom.filter((d) => d.transform && d.transform !== 'none' && d.transform !== 'matrix(1, 0, 0, 1, 0, 0)');
       results.push({ name: 'no transforms on the card in any frame', pass: moved.length === 0, detail: moved.length ? moved[0].transform : `${dom.length} frames` });
       results.push({ name: 'the card did change', pass: dom.some((d) => d.displayed === 'fx-maya') });
+      return results;
+    },
+  },
+  {
+    id: 'send-undo',
+    fixture: 'archive-intro-cached',
+    phoneOnly: false,
+    extraTurns: [
+      {
+        request: { text: 'Reply saying office hours are Tuesday three to five.' },
+        events: [
+          { type: 'draft', draft: { threadId: 'fx-parth', to: ['parth@example.edu'], subject: 'Re: Thanks for the class', type: 'reply', body: 'Hi Parth — yes, office hours are Tuesday 3–5.\n\nGreg' } },
+          { type: 'speak', kind: 'canned', text: 'Send it to Parth?', ref: { threadId: 'fx-parth' } },
+          { type: 'turn_done' },
+        ],
+      },
+      ...[1, 2].map(() => ({
+        request: { event: 'card_action', voice: { cardAction: { kind: 'send', threadId: 'fx-parth' } } },
+        events: [
+          { type: 'tool_started', name: 'send_email', label: 'Sending…', threadId: 'fx-parth' },
+          { type: 'send_pending', pending: { draftId: 'd1', threadId: 'fx-parth', to: ['parth@example.edu'], subject: 'Re: Thanks for the class', commitAt: 0, createdAt: 0 } },
+          { type: 'speak', kind: 'ack', text: '', earcon: 'sent', ref: { threadId: 'fx-parth' } },
+          { type: 'tool_finished', name: 'send_email', label: 'Sending…', ok: true, threadId: 'fx-parth' },
+          { type: 'turn_done' },
+        ],
+      })),
+      {
+        request: { text: 'Star it.' },
+        events: [
+          { type: 'action', action: 'star', threadIds: ['fx-parth'], label: "Starred 'Thanks for the class' from Parth Nikumbh", undo: { id: 'u-star', expiresAt: 0 } },
+          { type: 'speak', kind: 'ack', text: '', earcon: 'done', ref: { threadId: 'fx-parth' } },
+          { type: 'turn_done' },
+        ],
+      },
+      { request: { text: "What's the weather tomorrow?" }, events: [{ type: 'error', text: 'The agent could not answer.' }, { type: 'turn_done' }] },
+    ],
+    actions: {
+      undo_send: [
+        { type: 'send_cancelled', draftId: 'd1' },
+        { type: 'draft', draft: { threadId: 'fx-parth', to: ['parth@example.edu'], subject: 'Re: Thanks for the class', type: 'reply', body: 'Hi Parth — yes, office hours are Tuesday 3–5.\n\nGreg' } },
+        { type: 'speak', kind: 'canned', text: 'Okay — not sent. The draft is still here.' },
+      ],
+    },
+    title: 'A pending send: tapped Send is a card_action; an error keeps "Sending · Undo" (dock caption instead); Z cancels the SEND, not the star before it',
+    async run({ page, desktop }) {
+      const results = [];
+      const type = async (text) => {
+        await page.keyboard.press('/');
+        await page.fill('[data-testid="vf-input"]', text);
+        await page.keyboard.press('Enter');
+      };
+      await waitTrace(page, turnsDone(1), 30_000);
+      await sleep(300);
+      await type('Reply saying office hours are Tuesday three to five.');
+      await page.waitForSelector('[data-testid="vf-action-send"]', { timeout: 10_000 });
+      await waitTrace(page, turnsDone(2), 15_000);
+      await page.click('[data-testid="vf-action-send"]');
+      await page.waitForSelector('[data-testid="vf-outcome"][data-kind="sending"]', { timeout: 10_000 }).catch(() => undefined);
+      const reqs = () => page.evaluate(() => window.__requests.map((r) => r.request));
+      const send = (await reqs()).find((r) => r.event === 'card_action' && r.voice?.cardAction?.kind === 'send');
+      results.push({ name: 'M5: a tapped Send is a card_action turn {kind: send} (not /api/agent/action)', pass: !!send && send.voice.cardAction.threadId === 'fx-parth' && (await page.evaluate(() => window.__actions.length)) === 0, detail: JSON.stringify(send?.voice?.cardAction ?? null) });
+      results.push({ name: '… and shows "Sending · Undo"', pass: !!(await page.$('[data-testid="vf-outcome"][data-kind="sending"]')) });
+      await waitTrace(page, turnsDone(3), 15_000);
+      await type('Star it.');
+      await waitTrace(page, turnsDone(4), 15_000);
+      await type("What's the weather tomorrow?");
+      await page.waitForSelector('[data-testid="vf-caption"][data-kind="error"]', { timeout: 8000 }).catch(() => undefined);
+      await sleep(150);
+      await shot(page, 'send-error', desktop);
+      const slot = await page.evaluate(() => document.querySelector('[data-testid="vf-outcome"]')?.getAttribute('data-kind') ?? null);
+      const caption = await page.evaluate(() => document.querySelector('[data-testid="vf-caption"][data-kind="error"]')?.textContent ?? null);
+      results.push({ name: 'M7: error + pending send — the outcome slot keeps "Sending · Undo"', pass: slot === 'sending', detail: slot ?? 'none' });
+      results.push({ name: 'M7: the error is the dock caption, not a failure', pass: caption === 'The agent could not answer.' && !(await page.evaluate(() => window.__voiceProbe().voice.failures.length)), detail: caption ?? 'no caption' });
+      await waitTrace(page, turnsDone(5), 15_000);
+      await page.evaluate(() => (document.activeElement instanceof HTMLElement ? document.activeElement.blur() : undefined));
+      await page.keyboard.press('z');
+      await page.waitForFunction(() => window.__actions.some((a) => a.kind === 'undo_send'), null, { timeout: 5000 }).catch(() => undefined);
+      await sleep(500);
+      const tr = await trace(page);
+      results.push({ name: 'B1: Z while a send is pending calls the send off (undo_send fast path)', pass: tr.some((e) => e.type === 'undo_send_tap') && (await page.evaluate(() => window.__actions.filter((a) => a.kind === 'undo_send').length)) === 1 });
+      results.push({ name: 'B1: … and never undoes the star before it (no card_action undo)', pass: !tr.some((e) => e.type === 'card_action' && e.kind === 'undo') && !(await reqs()).some((r) => r.voice?.cardAction?.kind === 'undo') });
+      const after = await page.evaluate(() => document.querySelector('[data-testid="vf-outcome"]')?.getAttribute('data-kind') ?? null);
+      results.push({ name: 'the send is cancelled: "Sending" is gone, the draft is back with Send', pass: after !== 'sending' && !!(await page.$('[data-testid="vf-action-send"]')), detail: after ?? 'none' });
+      // a second send, called off by the slot's Undo
+      await page.click('[data-testid="vf-action-send"]');
+      await page.waitForSelector('[data-testid="vf-undo-send"]', { timeout: 10_000 }).catch(() => undefined);
+      await waitTrace(page, turnsDone(6), 15_000);
+      await page.click('[data-testid="vf-undo-send"]');
+      await page.waitForFunction(() => window.__actions.filter((a) => a.kind === 'undo_send').length >= 2, null, { timeout: 5000 }).catch(() => undefined);
+      results.push({ name: 'a second send: the slot\'s Undo calls it off too', pass: (await page.evaluate(() => window.__actions.filter((a) => a.kind === 'undo_send').length)) === 2 });
+      return results;
+    },
+  },
+  {
+    id: 'retry-quiet',
+    fixture: 'failure-retry',
+    turns: (fx) => [
+      fx.turns[0],
+      fx.turns[1],
+      {
+        request: { event: 'card_action', voice: { cardAction: { kind: 'archive', threadId: 'fx-parth', retry: true } } },
+        events: [
+          { type: 'tool_started', name: 'archive_email', label: 'Archiving…', threadId: 'fx-parth' },
+          { type: 'tool_finished', name: 'archive_email', label: 'Archiving…', ok: true, summary: 'already archived', threadId: 'fx-parth' },
+          { type: 'speak', kind: 'canned', text: "It's archived already.", ref: { threadId: 'fx-parth' } },
+          { type: 'turn_done' },
+        ],
+      },
+      { request: { text: 'Hmm, hold on, let me think about that one.' }, events: [{ type: 'speak', kind: 'canned', text: 'Sure.' }, { type: 'turn_done' }] },
+    ],
+    title: 'M1: the automatic retry waits while the user talks (never cuts them off), goes once when quiet; "already archived" ends the failure',
+    async run({ page, flux, desktop }) {
+      const results = [];
+      await waitTrace(page, turnsDone(1), 30_000);
+      await sleep(400);
+      await page.click('[data-testid="vf-action-archive"]');
+      await page.waitForSelector('[data-testid="vf-outcome"][data-kind="failure"]', { timeout: 10_000 });
+      const failedAt = await page.evaluate(() => performance.now());
+      // the user starts talking before the 3 s are up and is still talking when they are
+      await sleep(1500);
+      flux.say('Hmm, hold on, let me think about that one.', 2800);
+      await waitTrace(page, `(t) => t.some((e) => e.type === 'card_action' && e.retry)`, 15_000);
+      const tr = await trace(page);
+      const retry = tr.find((e) => e.type === 'card_action' && e.retry);
+      const userReq = tr.find((e) => e.type === 'turn_request' && /hold on/i.test(e.text || ''));
+      results.push({ name: 'the user\'s words reached the brain whole (the retry did not reset them)', pass: !!userReq && !tr.some((e) => e.type === 'discard'), detail: userReq ? 'sent' : 'never sent' });
+      results.push({ name: 'the retry went after the user\'s turn, not at 3 s while they talked', pass: !!retry && !!userReq && retry.t > userReq.t && retry.t - failedAt > 3000, detail: retry ? `${Math.round(retry.t - failedAt)} ms after the failure` : 'none' });
+      results.push({ name: 'it is the automatic one (sent when quiet, no interrupt)', pass: !!retry?.auto && !tr.some((e) => e.type === 'barge_in' && e.t >= (retry?.t ?? 0) - 5 && e.t <= (retry?.t ?? 0) + 5) });
+      await waitTrace(page, turnsDone(4), 15_000);
+      await sleep(600);
+      const slot = await page.evaluate(() => document.querySelector('[data-testid="vf-outcome"]')?.getAttribute('data-kind') ?? null);
+      results.push({ name: '"already archived" (ok tool_finished, same tool + email) ends the failure', pass: slot !== 'failure', detail: slot ?? 'none' });
+      await sleep(4000);
+      const retries = (await trace(page)).filter((e) => e.type === 'card_action' && e.retry).length;
+      results.push({ name: 'exactly one automatic retry (no loop)', pass: retries === 1, detail: `${retries}` });
+      await shot(page, 'retry-quiet', desktop);
+      return results;
+    },
+  },
+  {
+    id: 'attention-read',
+    fixture: 'read-start-resume',
+    plan: longPlan(),
+    phoneOnly: true,
+    query: { attentionWindow: '2500' },
+    title: 'M6: after a read with follow-scroll and no touch, attention is "eyes-free" (scroll is not interaction); a key press is',
+    async run({ page, flux }) {
+      const results = [];
+      await waitTrace(page, turnsDone(1), 30_000);
+      flux.say('Read it.', 700);
+      await page.waitForSelector('[data-on="1"]', { timeout: 15_000 }).catch(() => undefined);
+      await sleep(3500);
+      // A programmatic scroll of the reading view, as the follow-scroll and the swap's reset do (scroll events, no hand).
+      const scrolled = await page.evaluate(async () => {
+        const el = document.querySelector('[data-testid="vf-reading"]');
+        if (!el) return 0;
+        el.scrollTop = Math.min(400, el.scrollHeight - el.clientHeight);
+        await new Promise((r) => setTimeout(r, 100));
+        el.scrollTop = Math.max(0, el.scrollTop - 120);
+        await new Promise((r) => setTimeout(r, 100));
+        return el.scrollTop;
+      });
+      await sleep(400);
+      const live = await page.evaluate(() => window.__voiceProbe().attentionLive);
+      results.push({ name: 'the reading view scrolled (scroll events fired, as by the follow-scroll)', pass: scrolled > 0, detail: `${Math.round(scrolled)} px` });
+      results.push({ name: 'no touch for longer than the window: eyes-free, whatever the follow-scroll did', pass: live === 'eyes-free', detail: live });
+      await page.keyboard.press('Shift');
+      const after = await page.evaluate(() => window.__voiceProbe().attentionLive);
+      results.push({ name: 'a key press is interaction: screen', pass: after === 'screen', detail: after });
+      return results;
+    },
+  },
+  {
+    id: 'batch',
+    fixture: 'archive-intro-cached',
+    extraTurns: [
+      {
+        request: { text: 'Clean up the noise.' },
+        events: [
+          {
+            type: 'batch_preview',
+            batchId: 'b1',
+            action: 'archive',
+            items: [
+              { threadId: 'fx-klarna', from: 'Klarna <news@klarna.com>', subject: 'Use Klarna everywhere', selected: true },
+              { threadId: 'fx-registrar', from: 'Registrar <registrar@example.edu>', subject: 'Final exam room assignments', selected: true },
+              { threadId: 'fx-jordan', from: 'Jordan Pike <jordan@example.edu>', subject: 'Re: demo day equipment list', selected: true },
+            ],
+          },
+          { type: 'speak', kind: 'canned', text: 'Archive these 3?' },
+          { type: 'turn_done' },
+        ],
+      },
+    ],
+    actions: {
+      confirm_batch: [
+        { type: 'batch_done', batchId: 'b1', count: 2 },
+        { type: 'action', action: 'batch', threadIds: ['fx-klarna', 'fx-jordan'], label: 'Archived 2', undo: { id: 'u-batch', expiresAt: 4102444800000 } },
+        { type: 'speak', kind: 'ack', text: '', earcon: 'done' },
+      ],
+    },
+    title: 'M8: "Clean up noise" → the batch card (rows, "Archive N", Cancel); a row left out; Archive 2 → receipt',
+    async run({ page, desktop }) {
+      const results = [];
+      await waitTrace(page, turnsDone(1), 30_000);
+      await sleep(300);
+      await page.keyboard.press('/');
+      await page.fill('[data-testid="vf-input"]', 'Clean up the noise.');
+      await page.keyboard.press('Enter');
+      await page.waitForSelector('[data-testid="vf-batch"]', { timeout: 10_000 }).catch(() => undefined);
+      await sleep(400);
+      await shot(page, 'batch', desktop);
+      const rows = await page.$$('[data-testid="vf-batch-row"]');
+      const primary = await page.evaluate(() => [...document.querySelectorAll('[data-primary="1"]')].map((b) => b.textContent));
+      results.push({ name: 'the batch card: title, one row per email', pass: rows.length === 3 && (await page.evaluate(() => document.querySelector('[data-testid="vf-batch-title"]')?.textContent)) === 'Archive 3 emails?', detail: `${rows.length} rows` });
+      results.push({ name: 'primary "Archive 3", secondary Cancel, nothing else', pass: primary.length === 1 && primary[0] === 'Archive 3' && !!(await page.$('[data-testid="vf-action-batch_cancel"]')) && !(await page.$('[data-testid="vf-more"]')), detail: primary.join(',') });
+      await rows[1].click();
+      const primary2 = await page.evaluate(() => document.querySelector('[data-primary="1"]')?.textContent);
+      results.push({ name: 'a tapped row is left out: "Archive 2"', pass: primary2 === 'Archive 2', detail: primary2 });
+      await page.click('[data-testid="vf-action-batch_confirm"]');
+      await waitTrace(page, `(t) => t.some((e) => e.type === 'batch_tap')`, 5000);
+      const tap = (await trace(page)).find((e) => e.type === 'batch_tap');
+      results.push({ name: 'confirm_batch with the emails left in', pass: tap?.kind === 'confirm_batch' && tap.batchId === 'b1' && JSON.stringify(tap.threadIds) === JSON.stringify(['fx-klarna', 'fx-jordan']), detail: JSON.stringify(tap ?? null) });
+      await page.waitForSelector('[data-testid="vf-batch"]', { state: 'detached', timeout: 5000 }).catch(() => undefined);
+      await sleep(300);
+      const gone = !(await page.$('[data-testid="vf-batch"]'));
+      const slot = await page.evaluate(() => document.querySelector('[data-testid="vf-outcome"]')?.textContent ?? null);
+      results.push({ name: 'the batch card leaves; the receipt "Archived 2 · Undo"', pass: gone && !!slot && /Archived 2/.test(slot) && /Undo/.test(slot), detail: slot ?? 'none' });
+      await shot(page, 'batch-done', desktop);
+      return results;
+    },
+  },
+  {
+    id: 'nothing-to-undo',
+    fixture: 'archive-intro-cached',
+    phoneOnly: true,
+    query: { thread: '0' },
+    turns: () => [
+      {
+        request: { event: 'open' },
+        events: [
+          { type: 'focus', focus: { folder: 'inbox', queue: ['fx-parth', 'fx-maya', 'fx-klarna'], index: -1, queueSource: 'voice', handled: [] } },
+          { type: 'speak', kind: 'canned', text: 'Three in the queue.' },
+          { type: 'turn_done' },
+        ],
+      },
+    ],
+    title: 'm6: Z on the inbox with nothing done — "Nothing to undo", no request (never threadId "")',
+    async run({ page }) {
+      const results = [];
+      await waitTrace(page, turnsDone(1), 30_000);
+      await sleep(2500);
+      const before = await page.evaluate(() => window.__requests.length);
+      await page.keyboard.press('z');
+      await sleep(600);
+      const reqs = await page.evaluate(() => window.__requests.map((r) => r.request));
+      const status = await page.evaluate(() => document.querySelector('[data-testid="vf-status"]')?.textContent ?? null);
+      results.push({ name: 'no card_action undo is sent', pass: reqs.length === before && !reqs.some((r) => r.voice?.cardAction?.kind === 'undo'), detail: `${reqs.length - before} new requests` });
+      results.push({ name: 'the status line says "Nothing to undo"', pass: status === 'Nothing to undo', detail: status });
+      return results;
+    },
+  },
+  {
+    id: 'skip-outside',
+    fixture: 'skip',
+    attention: 'full',
+    phoneOnly: true,
+    // The server's M3 (queue steps): an email opened outside the queue joins it after where the user was.
+    extraTurns: [
+      {
+        request: { event: 'focus_changed' },
+        events: [
+          { type: 'focus', focus: { folder: 'inbox', queue: ['fx-parth', 'fx-ana', 'fx-maya', 'fx-klarna'], index: 1, queueSource: 'voice', handled: [], threadId: 'fx-ana' } },
+          { type: 'item', header: { threadId: 'fx-ana', from: { name: 'Ana Ruiz', email: 'ana@example.com' }, subject: 'Coffee next week?', date: 0, snippet: 'Want to grab coffee next week?', messageCount: 1, unread: false, starred: false, hasAttachments: false, latestMessageId: 'fx-ana-m1', inInbox: true, wordCount: 13 } },
+          { type: 'speak', kind: 'intro', text: 'From Ana Ruiz — Want to grab coffee next week? Tuesday or Thursday afternoon works for me.', ref: { threadId: 'fx-ana' } },
+          { type: 'turn_done' },
+        ],
+      },
+      {
+        request: { event: 'card_action', voice: { cardAction: { kind: 'skip', threadId: 'fx-ana' } } },
+        events: [
+          { type: 'tool_started', name: 'go_to_next_email', label: 'Next email…', threadId: 'fx-ana' },
+          { type: 'focus', focus: { folder: 'inbox', queue: ['fx-parth', 'fx-ana', 'fx-maya', 'fx-klarna'], index: 2, queueSource: 'voice', handled: [], threadId: 'fx-maya' } },
+          { type: 'navigate', target: { kind: 'thread', threadId: 'fx-maya' } },
+          { type: 'item', header: { threadId: 'fx-maya', from: { name: 'Maya Chen', email: 'maya@example.edu' }, subject: 'December lab schedule + room change', date: 0, snippet: 'Hi all', messageCount: 1, unread: false, starred: false, hasAttachments: false, latestMessageId: 'fx-maya-m1', inInbox: true, wordCount: 90 } },
+          { type: 'tool_finished', name: 'go_to_next_email', label: 'Next email…', ok: true, threadId: 'fx-ana' },
+          { type: 'speak', kind: 'intro', text: 'Next, from Maya Chen — the Thursday section moves to SC 304.', ref: { threadId: 'fx-maya' } },
+          { type: 'turn_done' },
+        ],
+      },
+    ],
+    title: 'Skip with the focus outside the queue: an email opened by hand (not in the list) → J goes on to the next one in the queue',
+    async run({ page }) {
+      const results = [];
+      await waitTrace(page, turnsDone(1), 30_000);
+      await sleep(300);
+      await page.evaluate(() => window.__openThread('fx-ana'));
+      await waitTrace(page, `(t) => t.some((e) => e.type === 'displayed' && e.threadId === 'fx-ana')`, 10_000);
+      await waitTrace(page, turnsDone(2), 15_000);
+      const skip = await page.$('[data-testid="vf-skip"]');
+      results.push({ name: 'Skip is available on the email opened outside the list', pass: !!skip && !(await skip.isDisabled()) });
+      await page.keyboard.press('j');
+      await waitTrace(page, `(t) => t.some((e) => e.type === 'displayed' && e.threadId === 'fx-maya')`, 15_000);
+      const req = (await page.evaluate(() => window.__requests.map((r) => r.request))).find((r) => r.voice?.cardAction?.kind === 'skip');
+      results.push({ name: 'the skip names the email on screen (card_action skip on fx-ana, displayed fx-ana)', pass: req?.voice.cardAction.threadId === 'fx-ana' && req.voice.displayedThreadId === 'fx-ana', detail: JSON.stringify(req?.voice ?? null) });
+      const displayed = await page.evaluate(() => document.querySelector('[data-testid="voice-focus"]')?.getAttribute('data-displayed'));
+      results.push({ name: 'the next email of the queue is on screen', pass: displayed === 'fx-maya', detail: displayed });
       return results;
     },
   },

@@ -20,19 +20,19 @@ import type { AgentTurnApi } from '@/hooks/useAgentTurn';
 import type { AttentionApi } from '@/hooks/useAttention';
 import type { UIEvent } from '@/lib/agent/types';
 import { matchReflex } from '@/lib/agent/reflex';
-import { dismissFailure, INBOX_CARD, outcomeSlot, RECEIPT_FULL_MS, toGo, type AgentViewState, type OutcomeView } from '@/lib/agent/view-model';
+import { dismissFailure, DOCK_ALERT_MS, INBOX_CARD, outcomeSlot, RECEIPT_FULL_MS, toGo, type AgentViewState, type OutcomeView } from '@/lib/agent/view-model';
 import { RECEIPT_MS } from '@/lib/voice/contract';
 import { Choreographer, swapDirection, type CardRef, type Swap, type SwapDirection } from '@/lib/voice/choreographer';
 import type { CardAction, ReadingReport } from '@/lib/voice/contract';
 import type { VoiceSessionApi } from '@/lib/voice/session';
 import type { SnoozeOptionId } from '@/lib/snooze-options';
-import { EmailCardContent, InboxCardContent, type InboxRow } from './Card';
+import { BatchCardContent, EmailCardContent, InboxCardContent, type InboxRow } from './Card';
 import { ActionBar, DoneSheet, OutcomeSlot, Rail, TopStrip, type RailItem } from './Chrome';
 import { Dock, Transport, type DockView, type RightButton } from './Dock';
 import { ReadingView } from './ReadingView';
 import { browserHintStorage, HINT_MS, HINT_TEXT, HintBook, type HintId } from './hints';
 import { useReading } from './useReading';
-import { actionsFor, cardModel, draftForThread, nameForAddress, TOOL_ACTION, type ActionId } from './model';
+import { actionsFor, batchLabels, cardModel, draftForThread, nameForAddress, TOOL_ACTION, type ActionId } from './model';
 import s from './focus.module.css';
 
 /**
@@ -55,8 +55,14 @@ export class EventFeed {
   }
 }
 
-/** A failed card action is re-sent once, automatically, after this (§7.9). */
+/** A failed card action is re-sent once, automatically, after this (§7.9)… */
 export const AUTO_RETRY_MS = 3000;
+/** …or, when the user is talking / the agent busy then, as soon as it is quiet (checked this often). */
+const AUTO_RETRY_POLL_MS = 400;
+/** A retry still not sent after this (a long conversation in between) is left to the Retry button. */
+const AUTO_RETRY_GIVE_UP_MS = 60_000;
+/** Z with nothing on screen to undo. */
+export const NOTHING_TO_UNDO = 'Nothing to undo';
 /** A pressed button lets go if nothing came back. */
 const PRESS_MAX_MS = 6000;
 
@@ -96,8 +102,10 @@ export interface VoiceFocusScreenProps {
   /** The user opened an email by hand (rail, inbox row, Done list). */
   onOpenThread: (threadId: string) => void;
   onExit: () => void;
-  onDraftAction: (kind: 'send' | 'discard_draft') => void;
+  /** Undo of a pending send: its fast path (/api/agent/action undo_send), never a card_action turn. */
   onUndoSend: () => void;
+  /** The batch card's answer (confirm_batch with the emails left in, or cancel_batch). */
+  onBatch: (kind: 'confirm_batch' | 'cancel_batch', batchId: string, threadIds?: string[]) => void;
   /** The card on screen changed (sent as voice.displayedThreadId). */
   onDisplayed: (threadId: string | null) => void;
   onEditPreference?: () => void;
@@ -135,31 +143,51 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
     [attention],
   );
 
+  /** A swap whose exit animation is running: its card is committed when it ends, or at once by new input. */
+  const pendingCommit = useRef<{ seq: number; to: CardRef } | null>(null);
+  const settleCard = useCallback((el: HTMLDivElement) => {
+    const heading = el.querySelector<HTMLElement>('[data-voice-heading]');
+    heading?.focus({ preventScroll: true });
+    el.querySelector('[data-scroll]')?.scrollTo({ top: 0 });
+  }, []);
+
   const performSwap = useCallback(
     async (swap: Swap) => {
       const seq = ++swapSeq.current;
       running.current?.complete();
+      pendingCommit.current = null;
       const el = scope.current;
       if (!el || swap.from === undefined) {
         commit(swap.to);
         return;
       }
+      if (fast.current) {
+        // New input completes the transition: the card is the new one NOW, so the input acts on it (L3, m9).
+        flushSync(() => commit(swap.to));
+        settleCard(el);
+        running.current = null;
+        await animateEl(el, { x: 0, y: 0, opacity: 1 }, { duration: 0 });
+        return;
+      }
       const dir = reduced ? 'fade' : swap.direction;
       const tapFade = swap.direction === 'fade';
-      running.current = animateEl(el, EXIT[dir], { duration: fast.current ? 0 : reduced ? 0.075 : tapFade ? 0.1 : 0.18, ease: EXIT_EASE });
+      pendingCommit.current = { seq, to: swap.to };
+      running.current = animateEl(el, EXIT[dir], { duration: reduced ? 0.075 : tapFade ? 0.1 : 0.18, ease: EXIT_EASE });
       await running.current;
       if (seq !== swapSeq.current) return;
-      flushSync(() => commit(swap.to));
-      const heading = el.querySelector<HTMLElement>('[data-voice-heading]');
-      heading?.focus({ preventScroll: true });
-      el.querySelector('[data-scroll]')?.scrollTo({ top: 0 });
+      // Committed already when an input completed the exit (completeTransition).
+      if (pendingCommit.current?.seq === seq) {
+        pendingCommit.current = null;
+        flushSync(() => commit(swap.to));
+      }
+      settleCard(el);
       if (seq !== swapSeq.current) return;
       await animateEl(el, ENTER_FROM[dir], { duration: 0 });
       running.current = animateEl(el, { x: 0, y: 0, opacity: 1 }, { duration: fast.current ? 0 : reduced ? 0.075 : tapFade ? 0.1 : 0.26, ease: ENTER_EASE });
       await running.current;
       if (seq === swapSeq.current) running.current = null;
     },
-    [animateEl, commit, reduced, scope],
+    [animateEl, commit, reduced, scope, settleCard],
   );
   const performRef = useRef(performSwap);
   performRef.current = performSwap;
@@ -177,15 +205,24 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
   );
   useEffect(() => () => choreo.dispose(), [choreo]);
 
-  /** L3: a key or tap first completes any running transition, then acts on the card now displayed. */
+  /**
+   * L3: a key or tap first completes any running transition — a waiting swap and an
+   * exit in progress are committed synchronously — then acts on the card now displayed
+   * (so voice.displayedThreadId of the turn it sends is that card, m9).
+   */
   const completeTransition = useCallback(() => {
     fast.current = true;
     choreo.flush();
     running.current?.complete();
+    const waiting = pendingCommit.current;
+    if (waiting) {
+      pendingCommit.current = null;
+      flushSync(() => commit(waiting.to));
+    }
     setTimeout(() => {
       fast.current = false;
     }, 0);
-  }, [choreo]);
+  }, [choreo, commit]);
 
   // The first card: the email voice mode was opened on (the server's first focus confirms or moves it).
   useEffect(() => {
@@ -275,12 +312,34 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
     return () => clearTimeout(timer);
   }, [view.voice.receipt]);
   const failure = view.voice.failures[view.voice.failures.length - 1];
+  // One automatic retry per failure (§7.9, M1): AUTO_RETRY_MS after it, and only while nothing is going on —
+  // it never cuts the user or the agent off (no reset, no interrupt); a failure over by then is not retried.
+  const retried = useRef(new Set<string>());
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
+  const autoRetryIds = view.voice.failures
+    .filter((f) => f.retry && f.attempts === 1 && !retried.current.has(f.id))
+    .map((f) => f.id)
+    .join(' ');
   useEffect(() => {
-    if (!failure?.retry || failure.attempts !== 1) return;
-    const retry: CardAction = { ...failure.retry, retry: true };
-    const timer = setTimeout(() => session.cardAction(retry), AUTO_RETRY_MS);
-    return () => clearTimeout(timer);
-  }, [failure, session]);
+    if (!autoRetryIds) return;
+    const timers = new Map<string, ReturnType<typeof setTimeout>>();
+    for (const id of autoRetryIds.split(' ')) {
+      const due = Date.now() + AUTO_RETRY_MS;
+      const attempt = (): void => {
+        timers.delete(id);
+        const f = stateRef.current.voice.failures.find((x) => x.id === id);
+        if (!f?.retry || retried.current.has(id) || Date.now() - due > AUTO_RETRY_GIVE_UP_MS) return;
+        if (sessionRef.current.retryAction({ ...f.retry, retry: true })) {
+          retried.current.add(id);
+          return;
+        }
+        timers.set(id, setTimeout(attempt, AUTO_RETRY_POLL_MS));
+      };
+      timers.set(id, setTimeout(attempt, AUTO_RETRY_MS));
+    }
+    return () => timers.forEach((t) => clearTimeout(t));
+  }, [autoRetryIds]);
 
   // The receipt of an action that takes the displayed email away has its onset with the swap (§7.1);
   // its 1 s of full salience and its RECEIPT_MS count from that onset.
@@ -335,10 +394,34 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
   const draft = threadId ? draftForThread(view.draft ?? (sending ? lastDraft.current : null), threadId) : null;
   const handled = new Set(shownFocus?.handled ?? []);
   const readerSnap = threadId && reading.openFor === threadId ? reading.snapshot(threadId) : null;
+  // The batch card (M8): while the brain's preview waits for an answer it is the card.
+  const batch = view.batchPreview;
+  const [batchOut, setBatchOut] = useState<{ batchId: string; ids: Set<string> } | null>(null);
+  const excluded = useMemo(() => {
+    if (!batch) return new Set<string>();
+    if (batchOut?.batchId === batch.batchId) return batchOut.ids;
+    return new Set(batch.items.filter((i) => !i.selected).map((i) => i.threadId));
+  }, [batch, batchOut]);
+  const batchOutRef = useRef(excluded);
+  batchOutRef.current = excluded;
+  const batchCount = batch ? batch.items.length - batch.items.filter((i) => excluded.has(i.threadId)).length : 0;
+  const batchText = batch ? batchLabels(batch.action, batchCount) : null;
+  const toggleBatchRow = useCallback(
+    (id: string) => {
+      if (!batch) return;
+      const ids = new Set(excluded);
+      if (ids.has(id)) ids.delete(id);
+      else ids.add(id);
+      setBatchOut({ batchId: batch.batchId, ids });
+    },
+    [batch, excluded],
+  );
   const actionSet = actionsFor(
-    threadId && model
-      ? { kind: 'email', category: model.category, hasUnsubscribe: model.hasUnsubscribe, inInbox: model.inInbox, starred: model.starred, draft: !!draft && !sending, sending, reading: !!readerSnap }
-      : { kind: 'inbox' },
+    batch
+      ? { kind: 'batch' }
+      : threadId && model
+        ? { kind: 'email', category: model.category, hasUnsubscribe: model.hasUnsubscribe, inInbox: model.inInbox, starred: model.starred, draft: !!draft && !sending, sending, reading: !!readerSnap }
+        : { kind: 'inbox' },
   );
 
   const known = useMemo(
@@ -426,11 +509,20 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
           session.sendText('Unsubscribe me from these.');
           break;
         case 'send':
-          if (st.draft) propsRef.current.onDraftAction('send');
+        case 'discard': {
+          // Card actions after C0.1 (M5): a turn under the session lock, acked by the server (earcon "sent").
+          const on = st.draft?.threadId ?? tid;
+          if (st.draft && on) session.cardAction({ kind: id === 'send' ? 'send' : 'discard_draft', threadId: on });
           break;
-        case 'discard':
-          if (st.draft) propsRef.current.onDraftAction('discard_draft');
+        }
+        case 'batch_confirm':
+        case 'batch_cancel': {
+          const batch = st.batchPreview;
+          if (!batch) break;
+          if (id === 'batch_cancel') propsRef.current.onBatch('cancel_batch', batch.batchId);
+          else propsRef.current.onBatch('confirm_batch', batch.batchId, batch.items.filter((i) => !batchOutRef.current.has(i.threadId)).map((i) => i.threadId));
           break;
+        }
         case 'edit':
         case 'search':
           setInputOpen(true);
@@ -468,10 +560,22 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
   );
   const undoLatest = useCallback(
     (undoId?: string) => {
-      const tid = choreo.displayed ?? stateRef.current.voice.receipt?.threadIds[0];
-      card_({ kind: 'undo', threadId: tid ?? stateRef.current.voice.done.at(-1)?.threadId ?? '', ...(undoId ? { undoId } : {}) });
+      const st = stateRef.current;
+      // While a send waits in its undo window, "undo" is always the send's (§7.7, B1) — its fast path.
+      if (st.pendingSend) {
+        completeTransition();
+        propsRef.current.onUndoSend();
+        return;
+      }
+      const tid = choreo.displayed ?? st.voice.receipt?.threadIds[0] ?? st.voice.done.filter((d) => !d.undone).at(-1)?.threadId;
+      if (!tid) {
+        // Nothing on screen and nothing done: no request (a card action needs its email, m6).
+        agent.dispatch({ type: 'notice', text: NOTHING_TO_UNDO });
+        return;
+      }
+      card_({ kind: 'undo', threadId: tid, ...(undoId ? { undoId } : {}) });
     },
-    [card_, choreo],
+    [agent, card_, choreo, completeTransition],
   );
   const onRight = useCallback(
     (button: RightButton) => {
@@ -513,6 +617,15 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
   }, [act, step, undoLatest, completeTransition, session]);
 
   // ── dock ──────────────────────────────────────────────────────────────────
+  // A non-action error is the dock's caption for DOCK_ALERT_MS (M7), then gone.
+  const alert = view.voice.alert;
+  const alertShown = !!alert && Date.now() - alert.at < DOCK_ALERT_MS;
+  const alertAt = alert?.at ?? null;
+  useEffect(() => {
+    if (alertAt === null) return;
+    const timer = setTimeout(() => setNow(Date.now()), Math.max(0, alertAt + DOCK_ALERT_MS - Date.now()) + 10);
+    return () => clearTimeout(timer);
+  }, [alertAt]);
   const live = view.liveUserId ? view.transcript.find((i) => i.id === view.liveUserId) : null;
   const dockView: DockView = {
     state: session.state,
@@ -523,6 +636,7 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
     live: live && live.kind === 'user' ? live.text : null,
     final: lastUser && lastUser.kind === 'user' && (session.state === 'thinking' || session.state === 'acting') ? lastUser.text : null,
     ephemeral: view.voice.ephemeral,
+    alert: alertShown ? view.voice.alert : null,
     hint: view.voice.notice && Date.now() - view.voice.notice.at < 6000 ? view.voice.notice.text : hint && hintVisible && hint.id !== 'read' ? HINT_TEXT[hint.id] : null,
   };
   const readingStatus = reading.status && hint?.id === 'read' && hintVisible ? { ...reading.status, text: HINT_TEXT.read } : reading.status;
@@ -561,7 +675,11 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
           <div className={s.cardwrap}>
             <div className={s.card} data-testid="vf-card" data-thread-id={threadId ?? ''}>
               <div className={s.stage} ref={scope}>
-                {model && readerSnap && threadId ? (
+                {batch && batchText ? (
+                  <div className={s.scroll} data-scroll="1">
+                    <BatchCardContent title={batchText.title} items={batch.items} excluded={excluded} onToggle={toggleBatchRow} />
+                  </div>
+                ) : model && readerSnap && threadId ? (
                   <ReadingView
                     model={model}
                     reader={reading.reader(threadId) as NonNullable<ReturnType<typeof reading.reader>>}
@@ -598,7 +716,11 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
                 outcome={outcome}
                 onUndo={(undoId) => undoLatest(undoId)}
                 onUndoSend={props.onUndoSend}
-                onRetry={() => failure?.retry && card_({ ...failure.retry, retry: true })}
+                onRetry={() => {
+                  if (!failure?.retry) return;
+                  retried.current.add(failure.id);
+                  card_({ ...failure.retry, retry: true });
+                }}
                 onDismiss={(id) => agent.update((st) => dismissFailure(st, id))}
                 onEditPreference={() => props.onEditPreference?.()}
                 nameFor={nameFor}
@@ -611,6 +733,7 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
                 onAction={act}
                 onSnooze={snooze}
                 waitingCount={view.brief?.waitingOn?.length}
+                batchLabel={batchText?.primary}
               />
               )}
             </div>

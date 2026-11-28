@@ -264,6 +264,59 @@ export async function run({ test, load, assert }) {
     assert.equal(undos, 1);
   });
 
+  // The engine's userFinal, in miniature: the reader's control words first ask the guard (M2).
+  const finalOf = (guard, text, local) => (guard.consumeLocal(text, local) ? 'local' : guard.finish(text, true) ? 'brain' : 'undo-only');
+  const readerWords = () => {
+    const heard = [];
+    return { heard, local: (text) => (/^(stop|pause|go on|wait)\b/i.test(text.trim()) ? (heard.push(text), true) : false) };
+  };
+
+  await test('M2: a control word while a send is pending (final only) calls the SEND off, never the reader; then a second send', async () => {
+    const state = { pending: true, undos: 0 };
+    const guard = new SendGuard({ pending: () => state.pending, undo: async () => void ((state.undos += 1), (state.pending = false)) });
+    const reader = readerWords();
+    assert.equal(finalOf(guard, 'Stop.', reader.local), 'undo-only');
+    assert.equal(state.undos, 1);
+    assert.deepEqual(reader.heard, [], 'the reader never saw it');
+    await guard.inFlight;
+    // nothing pending now: the same word is the reader's again
+    assert.equal(finalOf(guard, 'Stop.', reader.local), 'local');
+    assert.deepEqual(reader.heard, ['Stop.']);
+    // a second send goes out and is called off the same way
+    state.pending = true;
+    assert.equal(finalOf(guard, 'Wait.', reader.local), 'undo-only');
+    assert.equal(state.undos, 2);
+    assert.deepEqual(reader.heard, ['Stop.']);
+    await guard.inFlight;
+    assert.equal(finalOf(guard, 'Send it again.', reader.local), 'brain');
+  });
+
+  await test('M2: with an interim "stop" the send is called off on the interim; the final is neither the reader\'s nor a new undo; the next utterance is clean', async () => {
+    const state = { pending: true, undos: 0 };
+    const guard = new SendGuard({ pending: () => state.pending, undo: async () => void ((state.undos += 1), (state.pending = false)) });
+    const reader = readerWords();
+    assert.equal(guard.heard('Stop'), true);
+    await guard.inFlight;
+    assert.equal(state.pending, false, 'the undo is through before the final');
+    assert.equal(finalOf(guard, 'Stop.', reader.local), 'undo-only');
+    assert.equal(state.undos, 1);
+    assert.deepEqual(reader.heard, []);
+    // the guard was reset by the final: "pause" is the reader's now
+    assert.equal(finalOf(guard, 'Pause.', reader.local), 'local');
+    // a control word consumed locally resets the guard as well (drop): a second send can be stopped
+    state.pending = true;
+    assert.equal(guard.heard('Wait'), true);
+    assert.equal(finalOf(guard, 'Wait, no.', reader.local), 'undo-only');
+    assert.equal(state.undos, 2);
+  });
+
+  await test('M2: while a send is pending a non-cancel control word ("go on") goes to the brain, not the reader', () => {
+    const guard = new SendGuard({ pending: () => true, undo: async () => undefined });
+    const reader = readerWords();
+    assert.equal(finalOf(guard, 'Go on.', reader.local), 'brain');
+    assert.deepEqual(reader.heard, []);
+  });
+
   // ── turn manager ──────────────────────────────────────────────────────────
   function manager(opts = {}) {
     const clock = { t: 0 };

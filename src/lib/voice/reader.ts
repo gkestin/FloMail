@@ -247,7 +247,12 @@ export class Reader {
   report(): ReadingReport | null {
     const place = this.snap.state === 'reading' ? this.heardPlace() ?? this.snap.place : this.snap.marker ?? this.snap.place;
     if (!place) return null;
-    return { threadId: this.snap.threadId, hash: this.snap.plan.hash, place, state: this.snap.state, at: Date.now() };
+    const plan = this.snap.plan;
+    const report: ReadingReport = { threadId: this.snap.threadId, which: plan.which, hash: plan.hash, place, state: this.snap.state, at: Date.now() };
+    // 'latest' / 'message': the message read, so "go on" continues the same text (m5).
+    const messageId = plan.which !== 'all' ? plan.messages[place.message]?.messageId : undefined;
+    if (messageId) report.messageId = messageId;
+    return report;
   }
 
   /** Seconds left at `speed` from the current place. */
