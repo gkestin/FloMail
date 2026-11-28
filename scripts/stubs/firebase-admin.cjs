@@ -10,6 +10,8 @@ let autoId = 0;
 
 const clone = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
 const isDelete = (v) => !!v && typeof v === 'object' && v.constructor && v.constructor.name === 'DeleteTransform';
+const isArrayUnion = (v) => !!v && typeof v === 'object' && v.constructor && v.constructor.name === 'ArrayUnionTransform';
+const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const read = (data, field) => field.split('.').reduce((o, k) => (o == null ? undefined : o[k]), data);
 
 /** Applies an update map (dotted paths, FieldValue.delete()) to a plain object. */
@@ -23,7 +25,10 @@ function applyUpdate(target, patch) {
     }
     const leaf = keys[keys.length - 1];
     if (isDelete(value)) delete node[leaf];
-    else if (value !== undefined) node[leaf] = clone(value);
+    else if (isArrayUnion(value)) {
+      const current = Array.isArray(node[leaf]) ? node[leaf] : [];
+      node[leaf] = [...current, ...clone(value.elements).filter((e) => !current.some((c) => sameJson(c, e)))];
+    } else if (value !== undefined) node[leaf] = clone(value);
   }
 }
 
@@ -71,13 +76,15 @@ const OPS = { '==': (a, b) => a === b, '<': (a, b) => a < b, '<=': (a, b) => a <
 
 function collectionRef(path) {
   const children = () => [...store.keys()].filter((k) => k.startsWith(`${path}/`) && !k.slice(path.length + 1).includes('/'));
-  const query = (filters, order, max) => ({
-    where: (field, op, value) => query([...filters, [field, op, value]], order, max),
-    orderBy: (field, direction) => query(filters, [field, direction === 'desc' ? -1 : 1], max),
-    limit: (n) => query(filters, order, n),
+  const query = (filters, order, max, skip = 0) => ({
+    where: (field, op, value) => query([...filters, [field, op, value]], order, max, skip),
+    orderBy: (field, direction) => query(filters, [field, direction === 'desc' ? -1 : 1], max, skip),
+    limit: (n) => query(filters, order, n, skip),
+    offset: (n) => query(filters, order, max, n),
     get: async () => {
       let docs = children().map(snapshot).filter((s) => filters.every(([f, op, v]) => OPS[op](s.get(f), v)));
       if (order) docs.sort((a, b) => (a.get(order[0]) > b.get(order[0]) ? 1 : a.get(order[0]) < b.get(order[0]) ? -1 : 0) * order[1]);
+      if (skip) docs = docs.slice(skip);
       if (max) docs = docs.slice(0, max);
       return { docs, empty: docs.length === 0, size: docs.length };
     },
