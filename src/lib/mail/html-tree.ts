@@ -30,6 +30,12 @@ function flattenDeep(doc: PDocument): void {
   const stack: { node: PParent; depth: number }[] = [{ node: doc, depth: 0 }];
   while (stack.length) {
     const { node, depth } = stack.pop()!;
+    // Whitespace runs of 200+ characters carry no layout (even in <pre>) and are what makes regex
+    // heuristics slow: cut them down once, here, for every consumer.
+    for (const c of node.childNodes) {
+      if (isText(c) && c.value.length >= 200 && /\s{200}/.test(c.value)) c.value = c.value.replace(/\s{200,}/g, (w) => (w.includes('\n') ? '\n\n' : ' '.repeat(8)));
+      else if (isElement(c) && c.attrs.length) for (const a of c.attrs) if (a.value.length >= 200 && /\s{200}/.test(a.value)) a.value = a.value.replace(/\s{200,}/g, ' ');
+    }
     if (depth >= MAX_DEPTH) {
       const flat: PNode[] = [];
       const todo: PNode[] = [...node.childNodes].reverse();
@@ -188,7 +194,8 @@ export function unwrap(n: PElement): void {
   if (!p) return;
   const i = p.childNodes.indexOf(n);
   for (const c of n.childNodes) (c as { parentNode: PParent | null }).parentNode = p;
-  p.childNodes.splice(i, 1, ...n.childNodes);
+  // concat, not splice(...spread): an element with 100k+ children would overflow the argument list
+  p.childNodes = p.childNodes.slice(0, i).concat(n.childNodes, p.childNodes.slice(i + 1));
 }
 
 export function ancestors(n: PNode): PElement[] {
@@ -246,7 +253,8 @@ export const BLOCK_TAGS = new Set([
 /** px from "12px" / "12" / "9pt" / "0.75em" (em/rem as 16px); NaN when unknown. */
 export function toPx(v: string | undefined): number {
   if (!v) return NaN;
-  const m = /^\s*(-?[\d.]+)\s*(px|pt|em|rem|%)?\s*(!important)?\s*$/i.exec(v);
+  // whitespace removed first: the pattern then has no ambiguous runs (it was cubic on "0" + spaces)
+  const m = /^(-?[\d.]+)(px|pt|em|rem|%)?(!important)?$/i.exec(v.length > 64 ? '' : v.replace(/\s+/g, ''));
   if (!m) return NaN;
   const n = parseFloat(m[1]);
   const unit = (m[2] || 'px').toLowerCase();

@@ -156,7 +156,8 @@ export function blockSentences(text: string): string[] {
   const segments: string[] = [];
   let cur = '';
   lines.forEach((line, i) => {
-    cur = cur ? `${cur} ${line}` : line;
+    // a word hyphenated across a line break ("TAIL-" / "WAGGERS") is one word
+    cur = cur ? (/\p{L}-$/u.test(cur) && /^\p{L}/u.test(line) ? `${cur}${line}` : `${cur} ${line}`) : line;
     const next = lines[i + 1];
     const boundary = !!next && line.length <= 40 && !/[.!?:;,…—–-]$/.test(line) && /^[\p{Lu}"“‘'(]/u.test(next) && !/^[\p{Lu}]\.?$/u.test(line);
     if (boundary) {
@@ -194,7 +195,7 @@ export interface MessageBlockOptions {
   tz?: string;
 }
 
-type PlanMessage = Pick<EmailMessage, 'body' | 'bodyHtml' | 'attachments'> & Partial<Pick<EmailMessage, 'id' | 'subject' | 'from' | 'listUnsubscribe' | 'calendar' | 'calendarMethod' | 'inlineImages'>>;
+type PlanMessage = Pick<EmailMessage, 'body' | 'bodyHtml' | 'attachments'> & Partial<Pick<EmailMessage, 'id' | 'subject' | 'from' | 'listUnsubscribe' | 'calendar' | 'calendarMethod' | 'inlineImages' | 'to'>>;
 
 /**
  * Images without words: body images with no meaningful alt (cid: ones only when the message carries
@@ -218,7 +219,7 @@ function countedImages(doc: MailDoc, message: PlanMessage): { body: MailBlock[];
 export function messageBlocks(message: PlanMessage, options: MessageBlockOptions = {}): { blocks: ReadBlock[]; images: number } {
   const doc = analyzeMessage(message);
   const calendar = message.calendar ? parseCalendar(message.calendar, message.calendarMethod) : null;
-  const spoken = spokenBlocks(doc, { calendar, tz: options.tz, fromName: message.from?.name, subject: message.subject });
+  const spoken = spokenBlocks(doc, { calendar, tz: options.tz, fromName: message.from?.name, fromEmail: message.from?.email, toName: message.to?.[0]?.name, subject: message.subject });
   const blocks: ReadBlock[] = [];
   for (const b of spoken.blocks) {
     const rb = toReadBlock(b);
@@ -230,7 +231,10 @@ export function messageBlocks(message: PlanMessage, options: MessageBlockOptions
   // Images without words: image attachments, and body images with no meaningful alt.
   const counted = countedImages(doc, message);
   const images = counted.attachments.length + counted.body.length;
-  if (images > 0) blocks.push({ kind: 'attachment', sentences: [imagesLine(images)] });
+  // "3 images." says something when the pictures are the message (photos sent with a line, an image-only
+  // promo); after a whole newsletter of text it is noise. Attached pictures are always mentioned.
+  const textWords = blocks.reduce((n, b) => n + (b.kind === 'attachment' ? 0 : b.sentences.join(' ').split(/\s+/).filter(Boolean).length), 0);
+  if (images > 0 && (counted.attachments.length > 0 || textWords < 60)) blocks.push({ kind: 'attachment', sentences: [imagesLine(images)] });
   return { blocks, images };
 }
 
@@ -318,9 +322,9 @@ export function pageBlocks(text: string): ReadBlock[] {
   const clean = (line: string): string =>
     line
       .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
-      .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .replace(/\[([^[\]]*)\]\([^()]*\)/g, '$1')
       .replace(/[*_`]{1,3}([^*_`]+)[*_`]{1,3}/g, '$1')
-      .replace(/<[^>]+>/g, ' ')
+      .replace(/<[^<>]+>/g, ' ')
       .trim();
   for (const raw of text.replace(/\r/g, '').split('\n')) {
     const line = raw.trim();

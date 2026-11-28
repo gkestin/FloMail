@@ -12,7 +12,7 @@ import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { Copy, Check } from 'lucide-react';
 import { EmailMessage } from '@/types';
 import { TTSController } from './TTSController';
-import { EmailBody } from './mail/EmailBody';
+import { EmailBody, type EmailBodyProps } from './mail/EmailBody';
 import { readerText } from '@/lib/mail/text';
 import { getAttachment } from '@/lib/gmail';
 
@@ -25,6 +25,8 @@ interface ProfessionalEmailRendererProps {
   onPreviousEmail?: () => void;
   /** Gmail access token, to load cid: images Gmail did not inline. */
   getAccessToken?: () => Promise<string | null>;
+  /** The render lab: its own attachment bytes, a forced theme, images straight from senders. */
+  bodyProps?: Pick<EmailBodyProps, 'loadAttachment' | 'theme' | 'directImages'>;
 }
 
 const COLORS = {
@@ -34,7 +36,7 @@ const COLORS = {
   border: { default: 'rgba(255, 255, 255, 0.08)', strong: 'rgba(255, 255, 255, 0.12)', subtle: 'rgba(255, 255, 255, 0.04)' },
 };
 
-export function ProfessionalEmailRenderer({ message, isReply = false, depth = 0, className = '', getAccessToken }: ProfessionalEmailRendererProps) {
+export function ProfessionalEmailRenderer({ message, isReply = false, depth = 0, className = '', getAccessToken, bodyProps }: ProfessionalEmailRendererProps) {
   const [copied, setCopied] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const isMetadataOnly = !!message._metadataOnly;
@@ -87,8 +89,11 @@ export function ProfessionalEmailRenderer({ message, isReply = false, depth = 0,
         fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
       }}
     >
+      {/* The bleed host (EmailFrame): designed mail on a phone takes the whole card full-bleed and the card's
+          chrome goes (globals.css). On a phone the card's padding is 12 px (globals.css, .fm-msg-card). */}
       <div
-        className="message-card"
+        className={depth === 0 ? 'message-card fm-msg-card' : 'message-card'}
+        data-fm-bleed-host={depth === 0 ? '' : undefined}
         style={{
           background: depth === 0 ? COLORS.card : 'transparent',
           borderRadius: 8,
@@ -108,7 +113,7 @@ export function ProfessionalEmailRenderer({ message, isReply = false, depth = 0,
               </div>
             </div>
           ) : (
-            <EmailBody message={message} loadAttachment={getAccessToken ? loadAttachment : undefined} onVerticalScroll={onVerticalScroll} />
+            <EmailBody message={message} loadAttachment={getAccessToken ? loadAttachment : undefined} onVerticalScroll={onVerticalScroll} {...bodyProps} />
           )}
         </div>
 

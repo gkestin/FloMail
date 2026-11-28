@@ -7,7 +7,7 @@ import type { EmailDraft, EmailMessage, EmailThread } from '@/types';
 import type { ItemHeader } from '@/lib/agent/types';
 import { buildReadPlan, type ReadPlan } from '@/lib/agent/read-plan';
 import { GIST_MIN_WORDS, type VoiceCard } from '@/lib/agent/view-model';
-import { messageBodyText, stripQuotedAndSignature } from '@/lib/agent/text';
+import { readerText } from '@/lib/mail/text';
 
 /** Average speaking rate the "Read · 25 s" estimate uses (words per minute at 1.0×). */
 export const READ_WPM = 165;
@@ -94,6 +94,19 @@ export function listenerTz(): string {
   }
 }
 
+/**
+ * A message's own words for display — the earlier-message rows, the card's fallback paragraphs: the
+ * reader text (body + forwarded parts; no quoted history, signature or footers, and none of the agent
+ * text's markup such as "### …" or "[button: … → host]"). '' when there is none (or it cannot be had).
+ */
+export function displayText(m: EmailMessage): string {
+  try {
+    return readerText(m).trim();
+  } catch {
+    return '';
+  }
+}
+
 function sentMessagesOf(thread: EmailThread | undefined): EmailMessage[] {
   if (!thread) return [];
   return thread.messages.filter((m) => !m.labels?.includes('DRAFT'));
@@ -114,7 +127,7 @@ export function cardModel(threadId: string, card: VoiceCard | null, thread: Emai
     paragraphs = m ? m.blocks.filter((b) => b.kind === 'paragraph').map((b) => b.sentences.join(' ')) : [];
   }
   if (!paragraphs.length) {
-    const raw = latest ? stripQuotedAndSignature(messageBodyText(latest)).trim() : '';
+    const raw = latest ? displayText(latest) : '';
     const text = raw || header?.snippet || latest?.snippet || thread?.snippet || listThread?.snippet || '';
     paragraphs = text
       .split(/\n\s*\n/)

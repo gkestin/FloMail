@@ -213,5 +213,28 @@ canvas {
 /* a URL inside a sentence: its site as a chip (what the voice says: "a link to conf.example") */
 .fm-reader .fm-rlink { color: #7cb4ff; text-decoration: none; white-space: nowrap; font-size: 0.9em; padding: 0 5px; border: 1px solid rgba(124,180,255,.3); border-radius: 6px; }
 .fm-reader .fm-rlink:hover { border-color: rgba(124,180,255,.6); }
+/* an invitation's spoken note, shown as a compact invitation card (its sentences stay, unseen, for the highlight) */
+.fm-reader p[data-cal='1'] { font-style: normal; font-size: inherit; color: inherit; }
+.fm-reader .fm-rcal { display: block; padding: 10px 12px; border-radius: 12px; background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.1); line-height: 1.4; }
+.fm-reader .fm-rcal > span { display: block; }
+.fm-reader .fm-rcal > span > span { display: block; }
+.fm-reader .fm-rcal .fm-rcal-k { font-size: 11px; font-weight: 600; letter-spacing: .4px; text-transform: uppercase; color: var(--t3, rgba(255,255,255,.55)); }
+.fm-reader .fm-rcal .fm-rcal-k[data-canceled='1'] { color: #f87171; }
+.fm-reader .fm-rcal .fm-rcal-t { font-size: 16px; font-weight: 600; color: var(--t1, rgba(255,255,255,.95)); margin: 2px 0 4px; }
+.fm-reader .fm-rcal .fm-rcal-w { font-size: 14px; color: var(--t2, rgba(255,255,255,.85)); }
+.fm-reader .fm-rcal .fm-rcal-w .fm-rcal-dim { display: inline; color: var(--t3, rgba(255,255,255,.5)); }
+.fm-reader .fm-rcal .fm-rcal-m { font-size: 12.5px; color: var(--t3, rgba(255,255,255,.55)); margin-top: 2px; }
+.fm-reader .fm-rcal .fm-rcal-join { display: inline-flex; align-items: center; height: 30px; margin-top: 8px; padding: 0 14px; border-radius: 8px; background: rgba(124,180,255,.18); color: #a9cdff; font-size: 13px; font-weight: 500; }
+.fm-reader .fm-rsr { display: inline-block; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; vertical-align: top; }
+/* a one-time code: large, with Copy */
+.fm-reader p[data-code='1'] [data-s], .fm-reader .fm-rcode-v { font-size: 26px; line-height: 34px; font-weight: 700; letter-spacing: 3px; font-variant-numeric: tabular-nums; color: var(--t1, rgba(255,255,255,.95)); }
+.fm-reader .fm-rcode { display: flex; align-items: center; margin: -4px 0 14px; }
+.fm-reader .fm-rcopy { display: inline-flex; align-items: center; height: 28px; margin-left: 12px; padding: 0 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,.16); background: rgba(255,255,255,.06); color: var(--t2, rgba(255,255,255,.8)); font-size: 13px; font-weight: 500; letter-spacing: 0; line-height: 1; vertical-align: 6px; cursor: pointer; }
+.fm-reader .fm-rcopy:hover { border-color: rgba(255,255,255,.3); }
 /* plain-text mail in the thread view (§7.6): links look like links (Tailwind's preflight makes them plain text) */
 .fm-plain a { color: #7cb4ff; text-decoration: underline; text-underline-offset: 2px; text-decoration-thickness: 1px; }
+/* the thread view's message card (ProfessionalEmailRenderer): 12 px padding on a phone (more room for the text) */
+@media (max-width: 639.98px) { .fm-msg-card { padding: 12px !important; } }
+/* designed mail full-bleed on a phone (EmailFrame bleeds the card it sits in): the card's chrome goes, so its
+   calendar card, the paper and the Copy / Listen bar share one left edge */
+[data-fm-bleed-host][data-bleed] { background: transparent !important; padding: 0 !important; border: 0 !important; border-radius: 0 !important; }

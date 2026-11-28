@@ -390,7 +390,9 @@ function walk(part: GmailPart, depth: number): Walked {
   if (type === 'text/calendar' || type === 'application/ics') {
     const { params } = parseHeaderParams(header(part, 'Content-Type') || type);
     const text = partText(part);
-    w.calendar = { text: text ?? undefined, method: params.method?.toUpperCase(), attachmentId: text === null ? part.body?.attachmentId : undefined };
+    // an ICS Gmail didn't inline is fetched later by attachmentId — only if it is a sane size (an invite is a few KB)
+    const fetchable = text === null && (part.body?.size ?? 0) <= 256_000 ? part.body?.attachmentId : undefined;
+    w.calendar = { text: text ?? undefined, method: params.method?.toUpperCase(), attachmentId: fetchable };
     if (isAttachmentPart(part) || type === 'application/ics') w.attachments.push(attachmentOf(part, 'invite.ics'));
     return w;
   }

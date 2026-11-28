@@ -1434,9 +1434,9 @@ function MessageItem({
             // clip only vertically (the expand animation): designed mail goes full-bleed on phones (EmailFrame)
             style={{ overflowX: 'visible', overflowY: 'clip' }}
           >
-            <div className="pl-11 pb-3">
-              {/* Recipients info - inline, minimal */}
-              <div className="text-xs mb-1.5 flex items-center gap-2 flex-wrap" style={{ color: 'var(--text-muted)' }}>
+            <div className="pb-3">
+              {/* Recipients info - inline, minimal (the header: indented under the sender's name) */}
+              <div className="pl-11 text-xs mb-1.5 flex items-center gap-2 flex-wrap" style={{ color: 'var(--text-muted)' }}>
                 <span>
                   To: {message.to.map((t) => t.email).join(', ')}
                   {message.cc && message.cc.length > 0 && (
@@ -1466,6 +1466,8 @@ function MessageItem({
                 )}
               </div>
 
+              {/* On a phone only the header is indented: the body uses the 16 px margin (≈330 px of text, not 280) */}
+              <div className="sm:pl-11">
               {/* Edit Draft button at top for drafts */}
               {isDraft && onEditDraft && (
                 <div className="mb-3">
@@ -1524,6 +1526,7 @@ function MessageItem({
                   </button>
                 </div>
               )}
+              </div>
             </div>
           </motion.div>
         )}

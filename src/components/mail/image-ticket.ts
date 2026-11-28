@@ -3,11 +3,13 @@
 /**
  * The image-proxy ticket (src/lib/server/image-proxy.ts): fetched once per ~12 h for the signed-in
  * user and shared by every email frame; null until it arrives (frames hold remote images back).
+ * Forgotten when the signed-in user changes (sign-out, another account): a ticket is that user's bearer.
  */
 import { useEffect, useState } from 'react';
+import { getAuth, onAuthStateChanged } from 'firebase/auth';
 import { authedFetch } from '@/lib/api-client';
 
-let current: { ticket: string; expiresAt: number } | null = null;
+let current: { ticket: string; expiresAt: number; uid: string | null } | null = null;
 /** The render lab (dev only, no proxy ticket without sign-in) loads remote images straight from senders. */
 let labDirect = false;
 export function setLabDirectImages(on: boolean): void {
@@ -25,31 +27,66 @@ export function labImageUrl(url: string): string {
   return labMap(url);
 }
 let inflight: Promise<string | null> | null = null;
+/** Bumped when the user changes: a fetch begun before then is not kept. */
+let epoch = 0;
+let watching = false;
 const MARGIN_MS = 10 * 60 * 1000;
 /** After a failed fetch (offline, signed out) the next try. */
 const RETRY_MS = 60 * 1000;
 /** setTimeout's ceiling is ~24.8 days; a ticket lives 12 h — re-check at least daily. */
 const MAX_WAIT_MS = 24 * 60 * 60 * 1000;
 
+function signedInUid(): string | null {
+  try {
+    return getAuth().currentUser?.uid ?? null;
+  } catch {
+    return null; // no Firebase app (the lab, tests)
+  }
+}
+
+/** Drops the ticket (and any fetch in flight) whenever the signed-in user changes. Attached once, lazily. */
+function watchAuth(): void {
+  if (watching || typeof window === 'undefined') return;
+  watching = true;
+  try {
+    onAuthStateChanged(getAuth(), (user) => {
+      if (current && current.uid !== (user?.uid ?? null)) {
+        current = null;
+        inflight = null;
+        epoch++;
+      }
+    });
+  } catch {
+    watching = false; // no Firebase app yet: tickets are still checked against the user on use
+  }
+}
+
 function freshTicket(): string | null {
-  return current && current.expiresAt - MARGIN_MS > Date.now() ? current.ticket : null;
+  return current && current.expiresAt - MARGIN_MS > Date.now() && current.uid === signedInUid() ? current.ticket : null;
 }
 
 export function fetchImageTicket(): Promise<string | null> {
+  watchAuth();
   const fresh = freshTicket();
   if (fresh) return Promise.resolve(fresh);
   if (inflight) return inflight;
-  inflight = authedFetch('/api/mail/image-ticket', { method: 'POST' })
+  const at = epoch;
+  const uid = signedInUid();
+  const pending: Promise<string | null> = authedFetch('/api/mail/image-ticket', { method: 'POST' })
     .then(async (res) => {
       if (!res.ok) return null;
-      current = (await res.json()) as { ticket: string; expiresAt: number };
+      const got = (await res.json()) as { ticket: string; expiresAt: number };
+      // signed out, or someone else signed in, while it was on its way: not this session's ticket
+      if (at !== epoch || uid !== signedInUid()) return null;
+      current = { ...got, uid };
       return current.ticket;
     })
     .catch(() => null)
     .finally(() => {
-      inflight = null;
+      if (inflight === pending) inflight = null;
     });
-  return inflight;
+  inflight = pending;
+  return pending;
 }
 
 /**

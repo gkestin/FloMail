@@ -86,7 +86,9 @@ function zoneLines(text: string, subject?: string): { line: string; zone: Zone; 
   return out;
 }
 
-export function analyzePlain(text: string, ctx: { subject?: string; fromName?: string } = {}): MailBlock[] {
+export function analyzePlain(text0: string, ctx: { subject?: string; fromName?: string } = {}): MailBlock[] {
+  // whitespace runs of 200+ carry no layout and make line heuristics slow: cut them once, here
+  const text = text0.length >= 200 && /[ \t]{200}|\n{200}/.test(text0) ? text0.replace(/[ \t]{200,}/g, ' '.repeat(8)).replace(/\n{200,}/g, '\n\n') : text0;
   const zoned = zoneLines(text, ctx.subject);
   const blocks: MailBlock[] = [];
   let para: { lines: string[]; zone: Zone } | null = null;
@@ -103,7 +105,7 @@ export function analyzePlain(text: string, ctx: { subject?: string; fromName?: s
       return;
     }
     if (isPreformatted(nonEmpty)) {
-      blocks.push({ kind: 'code', zone, text: lines.join('\n').replace(/^\n+|\s+$/g, '') });
+      blocks.push({ kind: 'code', zone, text: lines.join('\n').replace(/^\n+/, '').trimEnd() });
       return;
     }
     // headings: "Title\n=====" / "Title\n-----"

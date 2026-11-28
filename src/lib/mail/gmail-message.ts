@@ -60,8 +60,8 @@ function convertHtmlToPlainText(html: string): string {
   // Convert </tr> to newline for table rows
   text = text.replace(/<\/tr>/gi, '\n');
 
-  // Remove remaining HTML tags
-  text = text.replace(/<[^>]*>/g, '');
+  // Remove remaining HTML tags ([^<>], not [^>]: a run of "<" without ">" would make this quadratic)
+  text = text.replace(/<[^<>]*>/g, '');
 
   // Decode HTML entities
   text = text.replace(/&nbsp;/gi, ' ');

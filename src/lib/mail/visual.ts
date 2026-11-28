@@ -9,7 +9,7 @@
  * colours adapted for the dark theme where the mode asks for it.
  */
 import DOMPurify from 'dompurify';
-import { adaptBackground, adaptText, parseColor, readableOn } from './color';
+import { adaptBackground, adaptText, luminance, parseColor, readableOn, type RGBA } from './color';
 import { sanitizeDeclarations, sanitizeStylesheet, type DeclTransform } from './css';
 import { linkInfo } from './links';
 
@@ -74,7 +74,7 @@ body:not(.fm-show-quote) [data-fm-zone=quote]{display:none!important}
 `;
   if (theme === 'native') {
     return `${common}
-:root{color-scheme:dark}
+:root{color-scheme:dark!important}
 html,body{background:transparent}
 body{color:#e6e6e8;font:15px/1.55 ${FONT};padding:2px 0 4px}
 a{color:#7cb4ff}
@@ -91,22 +91,27 @@ p.MsoNormal,li.MsoNormal,div.MsoNormal{margin:0}
   }
   if (theme === 'sender') {
     return `${common}
-:root{color-scheme:light dark}
+:root{color-scheme:dark!important}
 .fm-chip{background:rgba(127,127,127,.25);color:inherit}
 `;
   }
   // paper / recolor: the email as designed (recolor adapts its colours in the hooks); a small inset so
   // text never touches the card's rounded edge — the page behind it takes the email's own background
   return `${common}
-:root{color-scheme:${theme === 'recolor' ? 'dark' : 'light'}}
+:root{color-scheme:${theme === 'recolor' ? 'dark' : 'light'}!important}
 html{background:${theme === 'recolor' ? '#131316' : '#ffffff'}}
-body{font-family:${FONT};padding:8px 10px!important${theme === 'recolor' ? ';color:#e6e6e8' : ''}}
+body{font-family:${FONT};padding:8px 10px!important;color:${theme === 'recolor' ? '#e6e6e8' : '#000000'}}
 .fm-chip{background:rgba(0,0,0,.08);color:#444}
 `;
 }
 
 function cssUrl(value: string, opts: VisualOptions, counter: { blocked: number }): string | null {
-  return value.replace(/url\(\s*(['"]?)(.*?)\1\s*\)/gi, (_m, _q: string, u: string) => {
+  const total = (value.match(/url\s*\(/gi) || []).length;
+  let seen = 0;
+  // no backreference, bounded body: linear on hostile input (the old pattern was cubic)
+  const out = value.replace(/url\(\s*(?:"([^"]{0,4000})"|'([^']{0,4000})'|([^)"'\s][^)\s]{0,4000}))\s*\)/gi, (_m, dq: string | undefined, sq: string | undefined, bare: string | undefined) => {
+    const u = (dq ?? sq ?? bare ?? '').trim();
+    seen++;
     if (/^cid:/i.test(u)) {
       const r = opts.cid(u.slice(4));
       return r ? `url("${cssString(r)}")` : 'none';
@@ -121,16 +126,23 @@ function cssUrl(value: string, opts: VisualOptions, counter: { blocked: number }
     if (/^data:image\/(png|jpe?g|gif|webp)/i.test(u)) return `url("${cssString(u)}")`;
     return 'none';
   });
+  // a url( we couldn't read is never passed through unrewritten
+  return seen === total ? out : null;
 }
 
 function makeTransform(opts: VisualOptions, counter: { blocked: number }): DeclTransform {
   const adapt = opts.theme === 'native' || opts.theme === 'recolor';
   return (prop, value) => {
     let v = value;
-    if (/url\s*\(/i.test(v)) v = cssUrl(v, opts, counter) ?? v;
+    if (/url\s*\(/i.test(v)) {
+      const r = cssUrl(v, opts, counter);
+      if (r === null) return null;
+      v = r;
+    }
     if (!adapt) return v;
-    const important = /!important\s*$/i.test(v) ? ' !important' : '';
-    const bare = v.replace(/\s*!important\s*$/i, '');
+    const trimmed = v.trimEnd();
+    const important = /!important$/i.test(trimmed) ? ' !important' : '';
+    const bare = important ? trimmed.slice(0, -'!important'.length).trimEnd() : trimmed;
     if (prop === 'color') return (adaptText(bare) ?? bare) + important;
     if (prop === 'background-color' || prop === 'bgcolor') return (adaptBackground(bare) ?? bare) + important;
     if (prop === 'background' && !/url\(|gradient/i.test(bare)) {
@@ -149,10 +161,130 @@ function makeTransform(opts: VisualOptions, counter: { blocked: number }): DeclT
   };
 }
 
-/** A colour safe to put in CSS (parsed and re-serialized). */
-function pageColor(c: string): string {
-  const p = parseColor(c);
-  return p ? `rgb(${p.r},${p.g},${p.b})` : '#ffffff';
+// ── the page behind the email (docs/RENDERING.md §7.2) ─────────────────────────
+
+/** Whitespace and the invisible fillers preheaders are padded with. */
+const BLANK = /[\s­͏​-‍⁠﻿]+/g;
+/** Table structure walked through on the way down the outer chain (not a level of its own). */
+const PASS_THROUGH = /^(tbody|thead|tfoot|tr)$/;
+/** How deep the outer chain of wrappers is followed (levels below the body). */
+const CHAIN_DEPTH = 3;
+/** A wrapper's colour paints the page only when it is at least this light (WCAG relative luminance). */
+const MIN_PAGE_LUMINANCE = 0.4;
+/** The body's background properties, moved from data-fm-body onto the frame's own body (painted under the inset). */
+const BODY_BACKGROUND = ['background-color', 'background-image', 'background-size', 'background-position', 'background-repeat', 'background-origin', 'background-clip'];
+
+function rgb(c: RGBA): string {
+  return `rgb(${Math.round(c.r)},${Math.round(c.g)},${Math.round(c.b)})`;
+}
+
+/** Visible text length (the hidden preheader left out). */
+function textLength(el: Element): number {
+  let n = (el.textContent || '').replace(BLANK, '').length;
+  for (const p of Array.from(el.querySelectorAll('[data-fm-zone="preheader"]'))) n -= (p.textContent || '').replace(BLANK, '').length;
+  return Math.max(0, n);
+}
+
+/** An element's own opaque background colour: its inline style, else its bgcolor attribute. */
+function ownBackground(el: Element): RGBA | null {
+  const inline = (el as HTMLElement).style?.getPropertyValue('background-color') || '';
+  const c = inline ? parseColor(inline) : parseColor(el.getAttribute('bgcolor'));
+  return c && c.a >= 0.5 ? c : null;
+}
+
+/** As wide as the page: a 100% table / box, the only cell of a full-width table's row, or a block box with no width of its own. */
+function fullWidth(el: Element, depth = 0): boolean {
+  const tag = el.tagName.toLowerCase();
+  const st = (el as HTMLElement).style;
+  const max = st?.getPropertyValue('max-width') || '';
+  if (max && max !== 'none' && max !== '100%') return false;
+  const w = (el.getAttribute('width') || '').trim();
+  const sw = st?.getPropertyValue('width') || '';
+  if (/^100(\.0+)?%$/.test(w) || /^100(\.0+)?%$/.test(sw)) return true;
+  if (w || (sw && sw !== 'auto')) return false;
+  if (tag === 'td' || tag === 'th') {
+    const row = el.parentElement;
+    const cells = row ? Array.from(row.children).filter((c) => /^t[dh]$/i.test(c.tagName)) : [];
+    const table = row?.closest('table');
+    return cells.length === 1 && !!table && depth < 4 && fullWidth(table, depth + 1);
+  }
+  if (!/^(div|center|section|article|main|header|footer)$/.test(tag)) return false; // a table without a width shrinks to fit
+  return !/left|right/.test(st?.getPropertyValue('float') || '') && !/inline/.test(st?.getPropertyValue('display') || '');
+}
+
+/**
+ * The child box that holds most of the email's text (≥ 60% of `total`), when what comes before it is at
+ * most a line ("View in browser": ≤ 20% of the text, ≤ 120 characters). The hidden preheader is skipped.
+ */
+function mainBox(el: Element, total: number): Element | null {
+  let before = 0;
+  for (let n = el.firstChild; n; n = n.nextSibling) {
+    if (n.nodeType === 3) {
+      before += (n.nodeValue || '').replace(BLANK, '').length;
+    } else if (n.nodeType === 1) {
+      const e = n as Element;
+      if (e.getAttribute('data-fm-zone') === 'preheader') continue;
+      const len = textLength(e);
+      if (len >= total * 0.6) return e;
+      before += len;
+    }
+    if (before > Math.min(120, total * 0.2)) return null;
+  }
+  return null;
+}
+
+/**
+ * Moves data-fm-body's background (colour, gradient, image — already rewritten by the sanitizer) onto the
+ * frame's own body, so it runs under the inset as Gmail shows it (no frame of the solid fallback colour
+ * around a gradient). Returns the declarations for the body's style attribute.
+ */
+function moveBodyBackground(wrap: HTMLElement): string {
+  const st = wrap.style;
+  if (!st) return '';
+  const image = st.getPropertyValue('background-image');
+  if (!(image && image !== 'none' && image !== 'initial') && !ownBackground(wrap)) return '';
+  const out: string[] = [];
+  for (const p of BODY_BACKGROUND) {
+    const v = st.getPropertyValue(p);
+    if (v && !/^(initial|inherit|unset|revert)/i.test(v)) out.push(`${p}:${v}`);
+  }
+  st.removeProperty('background');
+  for (const p of [...BODY_BACKGROUND, 'background-attachment']) st.removeProperty(p);
+  if (!st.cssText.trim()) wrap.removeAttribute('style');
+  return out.join(';');
+}
+
+/**
+ * The page behind the inset. The body's own background (data-fm-body: bgcolor / background / style moved
+ * there by the analyzer) whatever its colour. Otherwise a wrapper's colour, looked for only down the outer
+ * chain — the box holding most of the email's text with at most a line before it, at most CHAIN_DEPTH
+ * levels — and only a full-width, light one: a dark tip box or footer band halfway down never paints the
+ * paper (fx_07). `pictured`: the body's background has an image or gradient (moved onto the frame's body).
+ */
+function pageBackground(root: Element, move: boolean): { color: string | null; bodyStyle: string; pictured: boolean } {
+  const wrap = Array.from(root.children).find((c) => c.hasAttribute('data-fm-body')) as HTMLElement | undefined;
+  const own = wrap ? ownBackground(wrap) : null;
+  const bodyStyle = wrap && move ? moveBodyBackground(wrap) : '';
+  const pictured = /(?:^|;)background-image:(?!\s*none\b)/i.test(bodyStyle);
+  if (own) return { color: rgb(own), bodyStyle, pictured };
+  const top = wrap ?? root;
+  const total = textLength(top);
+  let el: Element = top;
+  for (let depth = 0, steps = 0; depth < CHAIN_DEPTH && steps < 16; steps++) {
+    const next = mainBox(el, total);
+    if (!next) break; // no wrapper of the email
+    el = next;
+    if (PASS_THROUGH.test(el.tagName.toLowerCase())) continue;
+    depth++;
+    const c = ownBackground(el);
+    if (c) return { color: fullWidth(el) && luminance(c) >= MIN_PAGE_LUMINANCE ? rgb(c) : null, bodyStyle, pictured };
+  }
+  return { color: null, bodyStyle, pictured };
+}
+
+/** A value for a double-quoted HTML attribute. */
+function attrValue(v: string): string {
+  return v.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
 }
 
 /** The srcdoc for one email. */
@@ -160,9 +292,6 @@ export function buildSrcdoc(annotatedHtml: string, emailCss: string[], opts: Vis
   const purify = DOMPurify(window);
   const counter = { blocked: 0 };
   let suspicious = 0;
-  /** The email's own page colour (body bgcolor moved onto data-fm-body), painted behind the inset. */
-  let pageBg: string | null = null;
-  let pageBgDone = false;
   const pendingCids: string[] = [];
   const transform = makeTransform(opts, counter);
   const adapt = opts.theme === 'native' || opts.theme === 'recolor';
@@ -175,19 +304,6 @@ export function buildSrcdoc(annotatedHtml: string, emailCss: string[], opts: Vis
     if (!el.getAttribute) return;
     for (const a of HOOK_ATTRS) el.removeAttribute(a);
     const tag = el.tagName.toLowerCase();
-    // the page colour: the body's (moved onto data-fm-body), else the first full-width wrapper's
-    // (newsletters paint the page with an outer <table width="100%" bgcolor>)
-    if (pageBg === null || (pageBg === '' && !pageBgDone && /^(table|td|div|center)$/.test(tag))) {
-      const st = el.getAttribute('style') || '';
-      const full = el.hasAttribute('data-fm-body') || el.getAttribute('width') === '100%' || /(?:^|;)\s*width\s*:\s*100%/i.test(st);
-      if (full) {
-        const bg = el.getAttribute('bgcolor') || /(?:^|;)\s*background(?:-color)?\s*:\s*(#[0-9a-f]{3,8}|rgba?\([^)]*\)|[a-z]+)\s*(?:;|$|!)/i.exec(st)?.[1] || '';
-        if (parseColor(bg)) {
-          pageBg = bg;
-          pageBgDone = true;
-        } else if (pageBg === null) pageBg = '';
-      } else if (pageBg === '' && (tag === 'table' || tag === 'div')) pageBgDone = true; // a narrower box first: no page colour
-    }
     // inline style: safe + rewritten
     const style = el.getAttribute('style');
     if (style !== null) {
@@ -261,23 +377,30 @@ export function buildSrcdoc(annotatedHtml: string, emailCss: string[], opts: Vis
     }
   });
 
-  const body = purify.sanitize(annotatedHtml, {
+  // RETURN_DOM: the sanitized body of DOMPurify's own inert document (never imported into the app's, where
+  // an <img> would start loading), looked at for the page colour, then serialized exactly as DOMPurify does.
+  const root = purify.sanitize(annotatedHtml, {
     WHOLE_DOCUMENT: false,
     FORBID_TAGS: ['style', 'form', 'input', 'button', 'select', 'textarea', 'option', 'iframe', 'frame', 'frameset', 'object', 'embed', 'svg', 'math', 'script', 'link', 'meta', 'base', 'video', 'audio', 'source', 'template', 'dialog', 'portal'],
     ADD_ATTR: ['target', 'bgcolor', 'background', 'align', 'valign', 'cellpadding', 'cellspacing', 'border', 'color', 'face', 'size', 'nowrap', 'frame', 'rules', 'summary', 'abbr', 'headers', 'scope', 'hspace', 'vspace', 'start', 'type', 'dir', 'lang', 'role', 'width', 'height', 'referrerpolicy', 'decoding'],
     ALLOW_DATA_ATTR: false,
     ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|tel|sms|cid):|data:image\/(?:png|jpe?g|gif|webp|bmp|avif);|blob:|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$))/i,
     ADD_DATA_URI_TAGS: ['img'],
+    RETURN_DOM: true,
     RETURN_TRUSTED_TYPE: false,
-  }) as string;
+  }) as Element | null;
   purify.removeAllHooks();
 
   const theme = opts.theme;
+  // native mail sits on the app's own surface (no inset, no page of its own)
+  const page = root && theme !== 'native' ? pageBackground(root, true) : { color: null, bodyStyle: '', pictured: false };
+  const body = root ? root.innerHTML : '';
+  const pageCss = page.color && (theme === 'paper' || theme === 'sender') ? `html{background:${page.color}}` : '';
   // the sender's dark styles apply only when we render the sender's dark design
   const sheet = emailCss.map((c) => sanitizeStylesheet(c, transform, 0, theme === 'sender' ? 'dark' : 'light')).join('\n');
   const self = opts.imageOrigin && /^https?:\/\/[\w.-]+(:\d+)?$/.test(opts.imageOrigin) ? `'self' ${opts.imageOrigin}` : "'self'";
   const imgSrc = opts.directImages ? `${self} https: data: blob:` : `${self} data: blob:`;
   const csp = `default-src 'none'; img-src ${imgSrc}; style-src 'unsafe-inline'; font-src data:; media-src 'none'; base-uri 'none'; form-action 'none'`;
-  const srcdoc = `<!DOCTYPE html><html${opts.lang ? ` lang="${opts.lang.replace(/"/g, '')}"` : ''}${opts.rtl ? ' dir="rtl"' : ''}><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="no-referrer"><base target="_blank"><style>${baseCss(theme)}${pageBg && (theme === 'paper' || theme === 'sender') ? `html{background:${pageColor(pageBg)}}` : ''}</style>${sheet ? `<style>${sheet.replace(/<\/style/gi, '<\\/style')}</style>` : ''}</head><body class="fm-${theme}">${body}</body></html>`;
+  const srcdoc = `<!DOCTYPE html><html${opts.lang ? ` lang="${opts.lang.replace(/"/g, '')}"` : ''}${opts.rtl ? ' dir="rtl"' : ''}><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="no-referrer"><base target="_blank"><style>${baseCss(theme)}${pageCss}</style>${sheet ? `<style>${sheet.replace(/<\/style/gi, '<\\/style')}</style>` : ''}</head><body class="fm-${theme}${page.pictured ? ' fm-painted' : ''}"${page.bodyStyle ? ` style="${attrValue(page.bodyStyle)}"` : ''}>${body}</body></html>`;
   return { srcdoc, blockedImages: counter.blocked, pendingCids, suspicious };
 }

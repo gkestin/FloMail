@@ -21,7 +21,9 @@ const NAMED: Record<string, string> = {
 
 export function parseColor(input: string | undefined | null): RGBA | null {
   if (!input) return null;
-  const s = input.trim().toLowerCase().replace(/\s*!important$/, '');
+  if (input.length > 200) return null; // no colour is that long
+  const t = input.trim().toLowerCase();
+  const s = t.endsWith('!important') ? t.slice(0, -10).trimEnd() : t;
   if (!s || s === 'transparent' || s === 'inherit' || s === 'initial' || s === 'currentcolor' || s === 'none' || s === 'auto') return null;
   const hex = NAMED[s] ?? s;
   let m = /^#?([0-9a-f]{3,4})$/.exec(hex);

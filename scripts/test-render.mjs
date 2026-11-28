@@ -35,6 +35,7 @@ const { emlToGmailMessage, decodeEncodedWords } = await load('src/lib/mail/eml.t
 const mime = await load('src/lib/mail/mime.ts');
 const { parseGmailMessage } = await load('src/lib/mail/gmail-message.ts');
 const { analyzeMessage, clearAnalysisCache } = await load('src/lib/mail/analyze.ts');
+const { agentText } = await load('src/lib/mail/text.ts');
 const { buildReadPlan, planHash, blockSentences } = await load('src/lib/agent/read-plan.ts');
 const { messageBodyText } = await load('src/lib/agent/text.ts');
 const { readerText } = await load('src/lib/mail/text.ts');
@@ -256,10 +257,15 @@ await test('CSS: dangerous declarations removed, fixed → static, media queries
   assert.doesNotMatch(s, /@import|@font-face|expression|javascript|fixed/);
   assert.match(s, /position:static/);
   assert.match(s, /@media \(max-width:600px\)\{\.c\{display:block!important\}\}/);
-  const r = css.displayRules(['.desk{display:none} @media only screen and (max-width:620px){ .mob{display:block !important} .desk2{display:none !important} }']);
-  assert.equal(r.hide.length, 1);
-  assert.equal(r.mobileShow[0].parts[0].classes[0], 'mob');
-  assert.equal(r.mobileHide[0].parts[0].classes[0], 'desk2');
+  // the hiding cascade at phone width: a desktop-only block hidden, the mobile variant shown
+  const hs = css.hideSheet(['.desk{display:none} .mob{display:none} @media only screen and (max-width:620px){ .mob{display:block !important} .desk2{display:none !important} } @media (min-width:621px){ .wide{display:none} }']);
+  const el = (cls, style) => ({ nodeName: 'div', tagName: 'div', attrs: [{ name: 'class', value: cls }, ...(style ? [{ name: 'style', value: style }] : [])], childNodes: [], parentNode: null });
+  assert.equal(css.hidesElement(css.computedHiding(el('desk'), hs)), true);
+  assert.equal(css.hidesElement(css.computedHiding(el('mob'), hs)), false, 'mobile variant shown at phone width');
+  assert.equal(css.hidesElement(css.computedHiding(el('desk2'), hs)), true);
+  assert.equal(css.hidesElement(css.computedHiding(el('wide'), hs)), false, 'a desktop-only rule does not apply to a phone');
+  assert.equal(css.hidesElement(css.computedHiding(el('mob', 'display:none'), hs)), false, '!important in the sheet beats a normal inline style');
+  assert.equal(css.hidesElement(css.computedHiding(el('desk', 'display:block'), hs)), false, 'inline beats a normal sheet rule');
   assert.equal(css.hasDarkSupport(['@media (prefers-color-scheme: dark){.x{color:#fff}}'], 'light dark'), true);
   assert.equal(css.hasDarkSupport([], 'light only'), false);
 });
@@ -329,6 +335,68 @@ await test('speech normalization: money, times, dates, codes, ids, caps, emoji (
   assert.equal(toSpeech('The NASA and FBI teams'), 'The NASA and FBI teams', 'short acronyms untouched');
   assert.equal(friendlyDate('Mon, Nov 23, 2026 at 11:02 AM', 2026), 'November 23');
   assert.equal(friendlyDate('3 March 2025', 2026), 'March 3, 2025');
+});
+
+// ── review round 2 regressions ─────────────────────────────────────────────
+await test('round 2: an opening "Thanks!" is not a sign-off; repeated list answers are all read; newsletter articles survive legal words', () => {
+  const said = (m) => buildReadPlan({ id: 't', messages: [{ subject: 's', from: { name: 'Dana', email: 'd@example.org' }, to: [], date: '', ...m }] }).messages[0].blocks.map((b) => b.sentences.join(' ')).join(' | ');
+  assert.match(said({ id: 'r2a', body: 'Thanks!\n\nLooks good to me.\nShip it after lunch.' }), /Ship it after lunch/);
+  assert.match(said({ id: 'r2b', body: '', bodyHtml: '<div>Thank you!</div><div><br></div><div>I will be there at 6.</div><div>Can you save me a seat?</div>' }), /save me a seat/);
+  const answers = said({ id: 'r2c', body: '', bodyHtml: '<p>Answers to your questions:</p><ol><li>Yes</li><li>No</li><li>Yes</li><li>Yes</li></ol><p>Dan</p>' });
+  assert.equal((answers.match(/\bYes\b/g) || []).length, 3, answers);
+  const p = (t) => `<tr><td style="padding:12px 24px;font-size:16px">${t}</td></tr>`;
+  const news = `<table width="600" role="presentation">${p('<h1>The Money Brief</h1>')}${p('Good morning. Three stories today: mortgage rates, a new savings account, and how to stop junk calls.')}${p('<h2>How to make the robocalls stop</h2>')}${p('Readers keep asking how to unsubscribe from robocalls. The honest answer: you cannot unsubscribe from criminals, but your carrier can block most of them.')}${p('Your bank can also flag the numbers. Most credit unions and banks now offer free call screening as part of their terms for checking customers.')}${p('<span style="font-size:11px">© 2026 Money Brief Inc. All rights reserved. <a href="https://x.example/u">Unsubscribe</a></span>')}</table>`;
+  const n = said({ id: 'r2d', body: '', bodyHtml: news, listUnsubscribe: '<https://x.example/u>' });
+  assert.match(n, /Readers keep asking/);
+  assert.match(n, /Your bank can also/);
+  assert.doesNotMatch(n, /All rights reserved/);
+  assert.match(said({ id: 'r2e', body: '', bodyHtml: '<p>I looked at the vendor contract you sent over and it mostly looks fine to me.</p><p>Before you sign, read their privacy policy and terms of service, the unsubscribe clause is buried on page 9.</p>' }), /page 9/);
+});
+
+await test('round 2: hidden-text techniques are neither shown nor read', () => {
+  const cases = [
+    '<style>@media screen{.x{display:none}}</style><p class="x">SECRET</p>',
+    '<style>@supports (display:grid){.x{display:none}}</style><p class="x">SECRET</p>',
+    '<style>.x{display:block;display:none}</style><p class="x">SECRET</p>',
+    '<style>.x{display:\\6e one}</style><p class="x">SECRET</p>',
+    '<style>.a ~ .x{display:none}</style><p class="a">a</p><p class="x">SECRET</p>',
+    '<style>span:not(.keep){display:none}</style><p><span class="keep">kept</span> <span>SECRET</span></p>',
+    '<p style="height:0;overflow:hidden">SECRET</p>',
+    '<p style="opacity:0.01">SECRET</p>',
+    '<p style="position:absolute;left:-9999px">SECRET</p>',
+    '<p style="color:#ffffff">SECRET</p>',
+    '<details><summary>More</summary><p>SECRET</p></details>',
+  ];
+  for (const html of cases) {
+    const d = analyzeMessage({ id: `h-${html.length}-${html.slice(8, 30)}`, body: '', bodyHtml: `<p>Visible text for the reader.</p>${html}` });
+    const text = d.blocks.filter((b) => b.zone === 'body').map((b) => b.text).join(' ');
+    assert.ok(!text.includes('SECRET'), `${html} → ${text}`);
+    assert.match(text, /Visible text/);
+  }
+});
+
+await test('round 2: hidden or struck text in label/value rows is not read; a phishing link is called out; own address not read', () => {
+  const plan = (id, html, extra = {}) => buildReadPlan({ id, messages: [{ id, body: '', bodyHtml: html, subject: 'x', from: { name: 'Shop', email: 'orders@shop.example' }, to: [{ name: 'Greg Kestin', email: 'g@example.com' }], date: '', ...extra }] }).messages[0].blocks.map((b) => b.sentences.join(' ')).join(' | ');
+  const rows = plan('lv', '<style>.hid{display:none}</style><p>Thanks for your order.</p><table><tr><td>Order total</td><td>$25.00<span style="display:none"> Secret words</span><span class="hid"> More secret</span></td></tr><tr><td>Delivery fee</td><td><s>$4.99</s> $0.00</td></tr></table>');
+  assert.doesNotMatch(rows, /Secret|secret|4\.99/, rows);
+  assert.match(rows, /Order total: \$25/);
+  const phish = plan('ph', '<p>Please verify your account at <a href="https://evil.example/login">https://www.mybank.example/verify</a> within 24 hours.</p>');
+  assert.match(phish, /Careful: the link that says mybank\.example actually goes to evil\.example/);
+  assert.match(agentText({ id: 'ph2', body: '', bodyHtml: '<p>Verify at <a href="https://evil.example/login">paypal.com</a> today.</p>' }), /→ evil\.example — NOT the site/);
+  const own = plan('own', '<p>Your order is on its way.</p><p>Greg Kestin</p><p>12 Example Street</p><p>Apt 3</p><p>Springfield, IL 62704</p><p>Total Refund: N/A</p>');
+  assert.doesNotMatch(own, /Example Street|Apt 3|62704|Greg Kestin|N\/A/, own);
+});
+
+await test('round 2: link spoofs and CSS smuggling', () => {
+  assert.equal(linkInfo('www.paypal.com/signin', 'https://google.attacker.example/url?q=https://www.paypal.com/signin').suspicious, true);
+  assert.equal(linkInfo('paypal.com', 'https://paypal-security.substack.com/p/x').suspicious, true, 'publishing hosts are not exempt');
+  assert.equal(linkInfo('pay​pal.com.', 'https://evil.example/').suspicious, true, 'invisible characters and trailing dots');
+  assert.equal(linkInfo('https://nam12.safelinks.protection.outlook.com/?url=https%3A%2F%2Fexample.org%2Fa', 'https://nam12.safelinks.protection.outlook.com/?url=https%3A%2F%2Fexample.org%2Fa').suspicious, false, 'a wrapper shown as text names its own destination');
+  for (const sheet of ['a{color:red\\3b position:fixed;inset:0}', 'a{color:x\\2f\\2a}b{font-family:"*/;position:fixed"}', 'body{div:not(.zz){position:fixed;inset:0}}', 'a{font-family:"x\n}\n.z;position:fixed;inset:0;x{color:red}']) {
+    const out = css.sanitizeStylesheet(sheet);
+    assert.doesNotMatch(out.replace(/"[^"]*"/g, '""'), /position:fixed/, `${JSON.stringify(sheet)} → ${JSON.stringify(out)}`);
+  }
+  assert.doesNotMatch(css.sanitizeStylesheet(':root{color-scheme:light dark} p{color:red}'), /color-scheme/);
 });
 
 // ── performance ─────────────────────────────────────────────────────────────

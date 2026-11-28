@@ -5,7 +5,7 @@
  * when (absolute times in the viewer's zone, with the organizer's when it differs; all-day and
  * floating times as written, in no zone — whenText handles both), where / join link, organizer,
  * guests, recurrence, and Updated / Canceled states. Display only — answering an invitation is an
- * action and lives elsewhere.
+ * action and lives elsewhere. CalendarSummary is its compact form for the voice card and reading view.
  */
 import type { CalendarEvent } from '@/lib/mail/calendar';
 import { whenText } from '@/lib/mail/calendar';
@@ -22,13 +22,69 @@ function zoneName(tz: string): string {
   return tz.split('/').pop()?.replace(/_/g, ' ') || tz;
 }
 
-export function CalendarCard({ event }: { event: CalendarEvent }) {
+/** What both cards show: the kind line, the time in the viewer's zone and (when it differs) the organizer's. */
+function cardText(event: CalendarEvent): { label: string; canceled: boolean; when: string; theirs: string } {
   const viewerTz = typeof Intl !== 'undefined' ? Intl.DateTimeFormat().resolvedOptions().timeZone : undefined;
   const when = whenText(event, viewerTz);
-  const theirs = event.tzid && viewerTz && event.tzid !== viewerTz ? whenText(event, event.tzid) : '';
+  const other = event.tzid && viewerTz && event.tzid !== viewerTz ? whenText(event, event.tzid) : '';
   const canceled = event.method === 'CANCEL' || event.status === 'CANCELLED';
-  const guests = event.attendees.length;
   const label = canceled ? 'Canceled event' : event.method === 'REPLY' ? 'Invitation reply' : event.sequence > 0 ? 'Updated invitation' : 'Invitation';
+  return { label, canceled, when, theirs: other && other !== when ? other : '' };
+}
+
+/**
+ * The compact card of the voice card and the reading view, shown in place of the spoken "Invitation: …"
+ * note (ReaderBlocks; the note stays in the plan and is still what the voice says). Phrasing content only
+ * — it sits inside the note's <p> — styled by globals.css (.fm-rcal). Its text is aria-hidden: the note's
+ * sentences, kept next to it for screen readers and the highlight, say the same. Join stops the tap from
+ * reaching the card behind it.
+ */
+export function CalendarSummary({ event }: { event: CalendarEvent }) {
+  const { label, canceled, when, theirs } = cardText(event);
+  const where = event.location && !/^https?:\/\//i.test(event.location) ? event.location : '';
+  const who = event.organizer ? `Organizer: ${event.organizer.name || event.organizer.email}` : '';
+  return (
+    <span className="fm-rcal" data-testid="fm-calendar-compact">
+      <span aria-hidden="true">
+        <span className="fm-rcal-k" data-canceled={canceled ? '1' : undefined}>
+          {label}
+        </span>
+        <span className="fm-rcal-t" style={canceled ? { textDecoration: 'line-through' } : undefined}>
+          {event.summary}
+        </span>
+        {when && (
+          <span className="fm-rcal-w">
+            {when}
+            {theirs && <span className="fm-rcal-dim"> · your time</span>}
+          </span>
+        )}
+        {theirs && (
+          <span className="fm-rcal-m">
+            {theirs} · {zoneName(event.tzid!)} (organizer)
+          </span>
+        )}
+        {event.recurrence && <span className="fm-rcal-m">{event.recurrence}</span>}
+        {(where || who) && <span className="fm-rcal-m">{[where, who].filter(Boolean).join(' · ')}</span>}
+      </span>
+      {event.joinUrl && !canceled && (
+        <button
+          type="button"
+          className="fm-rcal-join"
+          onClick={(e) => {
+            e.stopPropagation(); // the card's body tap opens the reading view
+            void openExternal(event.joinUrl!);
+          }}
+        >
+          Join
+        </button>
+      )}
+    </span>
+  );
+}
+
+export function CalendarCard({ event }: { event: CalendarEvent }) {
+  const { label, canceled, when, theirs } = cardText(event);
+  const guests = event.attendees.length;
   return (
     <div className="mb-3 rounded-xl p-3" style={{ background: 'rgba(255,255,255,.05)', border: '1px solid rgba(255,255,255,.1)' }} data-testid="fm-calendar">
       <div style={{ fontSize: 12, color: canceled ? '#f87171' : 'rgba(255,255,255,.55)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: 0.4 }}>{label}</div>
@@ -36,10 +92,10 @@ export function CalendarCard({ event }: { event: CalendarEvent }) {
       {when && (
         <div style={{ fontSize: 14, color: 'rgba(255,255,255,.85)' }}>
           {when}
-          {theirs && theirs !== when && <span style={{ color: 'rgba(255,255,255,.5)' }}> · your time</span>}
+          {theirs && <span style={{ color: 'rgba(255,255,255,.5)' }}> · your time</span>}
         </div>
       )}
-      {theirs && theirs !== when && (
+      {theirs && (
         <div style={{ fontSize: 12, color: 'rgba(255,255,255,.5)' }}>
           {theirs} · {zoneName(event.tzid!)} (organizer)
         </div>

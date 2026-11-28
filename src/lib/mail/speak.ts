@@ -16,6 +16,7 @@
 import type { CalendarEvent } from './calendar';
 import { durationMinutes, isWallClock } from './calendar';
 import { isMeaninglessAlt } from './lexicon';
+import { linkInfo, registrableDomain } from './links';
 import type { MailBlock, MailDoc } from './types';
 
 export type SpokenKind = 'paragraph' | 'heading' | 'list_item' | 'table' | 'image' | 'note' | 'attachment';
@@ -60,7 +61,7 @@ function tableSentences(b: MailBlock): string {
   if (!rows.length) return '';
   const header = b.header ? rows[0] : null;
   const body = header ? rows.slice(1) : rows;
-  const cols = Math.max(...rows.map((r) => r.length));
+  const cols = rows.reduce((n, r) => Math.max(n, r.length), 0);
   // Two-column label/value tables (receipts, itineraries) read as "Label: value."
   const keyValue = !header && cols === 2 && body.every((r) => r.length === 2 && r[0].length <= 40);
   if (keyValue && body.length <= 12) return body.map((r) => `${r[0].replace(/:$/, '')}: ${r[1]}.`).join(' ');
@@ -71,6 +72,11 @@ function tableSentences(b: MailBlock): string {
 }
 
 /** "dana@example.org", "Dana Ruiz <dana@example.org>", "dana@example.org 617.555.0123", "Email: dana@…". */
+/** Contact lines are short: the regex only ever sees ≤ 160 characters. */
+function contactOnly(t: string): boolean {
+  const s = t.trim();
+  return s.length <= 160 && CONTACT_ONLY.test(s);
+}
 const CONTACT_ONLY = /^(?:(?:e-?mail|email address|contact|phone|tel|mobile|cell)\s*:\s*)?(?:[\p{L}.'’ -]{0,60}<)?[\w.+-]+@[\w-]+(?:\.[\w-]+)+>?(?:\s*[|,·•]?\s*\+?[\d(][\d\s().-]{6,})?$/iu;
 
 /**
@@ -105,7 +111,7 @@ function shortZone(tz: string): string {
 
 const BOILERPLATE_LINE = /^(join|meeting id|passcode|password|dial|tap to join|one tap mobile|find your local number|-+|_+|=+|.*:~:~.*|invitation from|view your event|reply for|learn more|more options|you are receiving|to stop receiving|forwarding this invitation|.*google calendar.*|microsoft teams meeting|join on your computer|meeting options|need help\?)/i;
 
-export function spokenBlocks(doc: MailDoc, opts: { attachments?: { filename: string; mimeType: string }[]; calendar?: CalendarEvent | null; tz?: string; fromName?: string; subject?: string } = {}): { blocks: SpokenBlock[]; images: number } {
+export function spokenBlocks(doc: MailDoc, opts: { attachments?: { filename: string; mimeType: string }[]; calendar?: CalendarEvent | null; tz?: string; fromName?: string; fromEmail?: string; toName?: string; subject?: string } = {}): { blocks: SpokenBlock[]; images: number } {
   const norm = (t: string): string => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
   const subject = norm((opts.subject || '').replace(/^\s*((re|fwd?|fw|aw|tr|wg)\s*:\s*)+/i, ''));
   let subjectSkipped = false;
@@ -121,12 +127,13 @@ export function spokenBlocks(doc: MailDoc, opts: { attachments?: { filename: str
   if (ev && ev.method !== 'REPLY') {
     const who = ev.organizer?.name || ev.organizer?.email?.split('@')[0];
     const verb = ev.method === 'CANCEL' ? 'Canceled' : ev.sequence > 0 ? 'Updated invitation' : 'Invitation';
-    const parts = [`${verb}: ${ev.summary}`, eventWhen(ev, opts.tz), ev.location && !/^https?:/i.test(ev.location) ? ev.location : ev.joinUrl ? 'online' : ''].filter(Boolean);
+    // U+202F / U+00A0 before AM/PM (some ICU builds): one plain space, so every runtime hashes the same text
+    const parts = [`${verb}: ${ev.summary}`, eventWhen(ev, opts.tz).replace(/[\u202f\u00a0]/g, ' '), ev.location && !/^https?:/i.test(ev.location) ? ev.location : ev.joinUrl ? 'online' : ''].filter(Boolean);
     out.push({ kind: 'note', text: `${parts.join(', ')}.${who ? ` From ${who}.` : ''}${ev.recurrence ? ` ${ev.recurrence}.` : ''}` });
     const desc = (ev.description || '')
       .split(/\n+/)
       .map((l) => l.trim())
-      .filter((l) => l && !BOILERPLATE_LINE.test(l) && !/https?:\/\//.test(l) && !/^\+?\d[\d\s,#*-]{6,}$/.test(l) && !CONTACT_ONLY.test(l));
+      .filter((l) => l && !BOILERPLATE_LINE.test(l) && !/https?:\/\//.test(l) && !(l.length <= 60 && /^\+?\d[\d\s,#*-]{6,}$/.test(l)) && !contactOnly(l));
     for (const p of desc.slice(0, 6)) out.push({ kind: 'paragraph', text: p });
     // The invitation's HTML body repeats the event; only attachments are added below.
   } else {
@@ -139,8 +146,11 @@ export function spokenBlocks(doc: MailDoc, opts: { attachments?: { filename: str
           // punctuation-only lines ("·", "|") are layout; a line that is only contact details (an
           // address, "Name <address>", a phone number) is something to look at, not to hear
           const t = b.text.replace(/\bmailto:/gi, '');
-          if (!/[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(t) || CONTACT_ONLY.test(t.trim())) break;
-          out.push({ kind: 'paragraph', text: t, source: b });
+          if (!/[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(t) || contactOnly(t)) break;
+          // the reader's own name and postal address (a receipt's "Ship to"), and fields with no value
+          if (isOwnDetails(t, opts.toName) || NO_VALUE.test(t.trim())) break;
+          out.push({ kind: 'paragraph', text: teaser(t), source: b });
+          warnLinks(b, out, opts.fromEmail);
           break;
         }
         case 'heading':
@@ -154,6 +164,7 @@ export function spokenBlocks(doc: MailDoc, opts: { attachments?: { filename: str
           break;
         case 'list_item':
           if (b.text.trim()) out.push({ kind: 'list_item', text: b.text, source: b });
+          warnLinks(b, out, opts.fromEmail);
           break;
         case 'table': {
           const t = tableSentences(b);
@@ -191,6 +202,50 @@ export function spokenBlocks(doc: MailDoc, opts: { attachments?: { filename: str
   return { blocks: tidied, images };
 }
 
+/**
+ * A link whose visible text names a different site than where it goes (the classic phish): a listener
+ * never sees the amber underline, so the warning is said, right after the sentence that holds the link.
+ */
+function warnLinks(b: MailBlock, out: SpokenBlock[], fromEmail?: string): void {
+  const sender = registrableDomain((fromEmail || '').split('@')[1] || '');
+  for (const l of (b.links || []).slice(0, 12)) {
+    const info = linkInfo(l.text, l.href);
+    if (!info.suspicious) continue;
+    // the sender's own click tracker (treasury.gov mail through fsclick.fiscal.treasury.gov) is not a phish
+    if (sender && registrableDomain(info.realHost) === sender) continue;
+    const shown = (/^(?:https?:\/\/)?(?:www\.)?([^/\s?#]+)/i.exec(l.text.trim())?.[1] || l.text.trim()).slice(0, 60);
+    out.push({ kind: 'note', text: `Careful: the link that says ${shown} actually goes to ${info.realHost}.`, source: b });
+    return;
+  }
+}
+
+/** "Total Refund: N/A" — a field whose value says there is none. (A label alone is joined to its value by tidy().) */
+const NO_VALUE = /^[\p{L}][\p{L}\p{N} #./&'()-]{0,40}:\s*(n\/a|none|—|–|-|null|undefined|tbd)\.?$/iu;
+const STREET = /^\d{1,6}\s+[\p{L}\p{N}.'-]+(?:\s[\p{L}\p{N}.'-]+){0,4}\s(st|street|ave|avenue|rd|road|blvd|boulevard|ln|lane|dr|drive|way|ct|court|pl|place|sq|square|pkwy|parkway|hwy|highway|ter|terrace|cir|circle)\.?(\s+(apt|unit|suite|ste|#)\s*[\w-]+)?$/iu;
+const UNIT = /^(apt|apartment|unit|suite|ste|#)\.?\s*[\w-]{1,8}$/i;
+const CITY_ZIP = /^[\p{L} .'-]{2,40},?\s+[A-Z]{2}\s+\d{5}(-\d{4})?$/iu;
+
+/** A line of the reader's own name or postal address: shown in the original, never read out. */
+function isOwnDetails(t0: string, toName?: string): boolean {
+  const t = t0.trim();
+  if (t.length > 80) return false;
+  if (STREET.test(t) || UNIT.test(t) || CITY_ZIP.test(t) || /^(united states( of america)?|usa)$/i.test(t)) return true;
+  const name = (toName || '').toLowerCase().replace(/[^\p{L} ]/gu, '').trim();
+  if (!name || name.split(/\s+/).length < 2) return false;
+  const low = t.toLowerCase().replace(/[^\p{L} ]/gu, ' ').replace(/\s+/g, ' ').trim();
+  return low === name || (low.startsWith(`${name} `) && low.length <= name.length + 30);
+}
+
+/** A digest's teaser cut mid-word ("…He's a big vo..."): end it at its last full sentence, or drop the fragment. */
+function teaser(t: string): string {
+  const m = /\s(\S{1,15})(\.{3}|…)\s*$/.exec(t.slice(-40));
+  if (!m) return t;
+  const body = t.slice(0, t.length - (t.slice(-40).length - m.index));
+  const lastStop = Math.max(body.lastIndexOf('. '), body.lastIndexOf('! '), body.lastIndexOf('? '));
+  if (lastStop > body.length * 0.4) return body.slice(0, lastStop + 1);
+  return `${body.trimEnd()}…`;
+}
+
 /** Near-equal titles ("Your Peacock sign-in" vs "A new device signed in to Peacock"): most words shared. */
 function sameTitle(a: string, b: string): boolean {
   if (a === b) return true;
@@ -226,8 +281,9 @@ function tidy(blocks: SpokenBlock[]): SpokenBlock[] {
     const b = blocks[i];
     const k = key(b.text);
     const prev = out[out.length - 1];
-    if (prev && key(prev.text) === k) continue; // the same line twice in a row
-    if ((seen.get(k) ?? 0) >= 3 && b.text.length <= 60) {
+    // the same line twice in a row (responsive duplicates) — never list items ("1. Yes / 2. Yes"), never empty keys
+    if (prev && k && key(prev.text) === k && b.kind !== 'list_item' && prev.kind !== 'list_item') continue;
+    if (k && b.kind !== 'list_item' && (seen.get(k) ?? 0) >= 3 && b.text.length <= 60) {
       if (said.has(k)) continue;
       said.add(k);
     }
@@ -237,12 +293,12 @@ function tidy(blocks: SpokenBlock[]): SpokenBlock[] {
     // "When" / "Order ID:" + value → one line; a label with nothing after it is not said
     const label = (b.kind === 'heading' || b.kind === 'paragraph') && b.text.length <= 30 && (LABEL_WORDS.test(b.text.trim()) || /^[\p{L}][\p{L}\p{N} #./&'-]{0,24}:$/u.test(b.text.trim()));
     if (label) {
-      if (next && (next.kind === 'paragraph' || next.kind === 'list_item') && next.text.length <= 200 && !LABEL_WORDS.test(next.text.trim())) {
+      if (next && next.kind === 'paragraph' && next.text.length <= 200 && !LABEL_WORDS.test(next.text.trim())) {
         out.push({ ...next, kind: 'paragraph', text: `${b.text.trim().replace(/:$/, '')}: ${next.text.trim()}` });
         i++;
         continue;
       }
-      if (!next || next.kind === 'heading' || next.kind === 'note' || LABEL_WORDS.test(next.text.trim())) continue;
+      if (!next || next.kind === 'heading' || next.kind === 'note' || (next.kind !== 'list_item' && LABEL_WORDS.test(next.text.trim()))) continue;
     }
     out.push(b);
   }

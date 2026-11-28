@@ -11,7 +11,8 @@
  *  4. text zoning on the blocks — sign-off + signature, disclaimers, marketing footers, view-online
  *               and social rows (the same lexicon as plain text).
  */
-import { anyMatch, displayRules, hasDarkSupport, type DisplayRules } from './css';
+import { computedHiding, hasDarkSupport, hideSheet, hidesElement, type HideSheet } from './css';
+import { parseColor } from './color';
 import {
   attr,
   body as bodyOf,
@@ -35,7 +36,6 @@ import {
   styleOf,
   textContent,
   toPx,
-  unwrap,
   walkElements,
   type PDocument,
   type PElement,
@@ -76,32 +76,65 @@ function badUrl(v: string): boolean {
   return t.startsWith('javascript:') || t.startsWith('vbscript:') || t.startsWith('data:text/html') || t.startsWith('data:image/svg') || t.startsWith('livescript:') || t.startsWith('mocha:');
 }
 
-/** Inline-style hiding (preheaders, tracking images, responsive duplicates). */
-function inlineHidden(el: PElement): boolean {
+/**
+ * Hidden from the eye — by the `hidden` attribute, or by its own styles (the email's sheet at phone
+ * width + the style attribute, cascaded: docs/RENDERING.md §5.1): display/visibility/opacity, clipped
+ * zero boxes, off-screen positions, clip/clip-path/scale(0), transparent text. Tiny type hides only a
+ * leaf: font-size:0 on a wrapper is a whitespace trick whose children set their own size.
+ */
+function hiddenEl(el: PElement, sheet?: HideSheet): boolean {
   if (el.attrs.some((a) => a.name === 'hidden')) return true;
-  const st = styleOf(el);
-  const display = (st.get('display') || '').toLowerCase();
-  if (display.startsWith('none')) return true;
-  if ((st.get('visibility') || '').toLowerCase().startsWith('hidden')) return true;
-  if ((st.get('mso-hide') || '').toLowerCase().startsWith('all')) return true;
-  const opacity = parseFloat(st.get('opacity') || '1');
-  if (opacity === 0) return true;
-  const maxH = toPx(st.get('max-height'));
-  if (maxH === 0 && /hidden/i.test(st.get('overflow') || '')) return true;
-  const h = toPx(st.get('height'));
-  const w = toPx(st.get('width'));
-  if (h === 0 && w === 0 && /hidden/i.test(st.get('overflow') || '')) return true;
-  // font-size:0 on a wrapper is a whitespace trick (children set their own size); it hides only a leaf.
+  const st = computedHiding(el, sheet);
+  if (hidesElement(st)) return true;
+  // text the colour of what's behind it (white on white) — compared with the nearest painted background
+  const color = parseColor(st.get('color'));
+  if (color && hasOwnText(el)) {
+    let bg: ReturnType<typeof parseColor> = null;
+    let picture = false;
+    let a: PElement | null = el;
+    for (let k = 0; a && k < 12 && !bg && !picture; k++) {
+      const s2 = k === 0 ? st : computedHiding(a, sheet);
+      // text over a picture: we can't know what's behind it — never call it hidden
+      if (attr(a, 'background') || /url\(|gradient/i.test(`${s2.get('background') || ''} ${s2.get('background-image') || ''}`)) picture = true;
+      bg = parseColor(attr(a, 'bgcolor')) || parseColor(s2.get('background-color')) || parseColor((s2.get('background') || '').split(/\s+/)[0]);
+      a = isElement(a.parentNode) ? (a.parentNode as PElement) : null;
+    }
+    const behind = bg || { r: 255, g: 255, b: 255, a: 1 };
+    if (!picture && Math.abs(color.r - behind.r) + Math.abs(color.g - behind.g) + Math.abs(color.b - behind.b) < 24 && (color.a ?? 1) > 0.5) return true;
+  }
   const fs = toPx(st.get('font-size'));
-  if (fs <= 1 && el.tagName !== 'img' && !el.attrs.some((a) => a.name === 'width') && !find(el, (e) => toPx(styleOf(e).get('font-size')) > 1 || !!attr(e, 'size'))) return true;
+  if (fs < 4 && el.tagName !== 'img' && !el.attrs.some((a) => a.name === 'width') && !find(el, (e) => e !== el && (toPx(styleOf(e).get('font-size')) >= 4 || !!attr(e, 'size') || e.tagName === 'img'))) return true;
   return false;
 }
 
-function isHiddenEl(el: PElement, rules: DisplayRules): boolean {
-  if (anyMatch(el, rules.mobileShow)) return false;
-  if (inlineHidden(el)) return true;
-  if (anyMatch(el, rules.mobileHide)) return true;
-  return anyMatch(el, rules.hide);
+function hasOwnText(el: PElement): boolean {
+  for (const c of el.childNodes) if (isText(c) && c.value.trim()) return true;
+  return false;
+}
+
+/** Inline-style hiding only (preheaders, tracking images): no sheet. */
+function inlineHidden(el: PElement): boolean {
+  return hiddenEl(el);
+}
+
+/** The sheet of the analysis in progress (analysis is synchronous) and its per-element verdicts. */
+let activeSheet: HideSheet | undefined;
+let hiddenMemo = new WeakMap<PElement, boolean>();
+
+function isHiddenEl(el: PElement, sheet: HideSheet | undefined = activeSheet): boolean {
+  const hit = hiddenMemo.get(el);
+  if (hit !== undefined) return hit;
+  const h = hiddenEl(el, sheet);
+  hiddenMemo.set(el, h);
+  return h;
+}
+
+/** Text that is not there for the reader: hidden, or struck through (the old price), or <noscript>. */
+function unseen(el: PElement): boolean {
+  const t = el.tagName;
+  if (t === 's' || t === 'strike' || t === 'del' || t === 'noscript') return true;
+  if (/line-through/i.test(styleOf(el).get('text-decoration') || styleOf(el).get('text-decoration-line') || '')) return true;
+  return isHiddenEl(el);
 }
 
 function imageSize(el: PElement): { w: number; h: number } {
@@ -126,17 +159,21 @@ function clean(doc: PDocument): { css: string[]; colorScheme?: string; trackers:
   const css: string[] = [];
   let colorScheme: string | undefined;
   let trackers = 0;
+  // Removals and unwraps are collected per parent and applied in one pass: doing them one by one
+  // (indexOf + splice) is quadratic in the number of siblings — 100k <o:p> siblings would take minutes.
   const visit = (parent: PParent): void => {
-    for (const node of [...parent.childNodes]) {
+    const drop = new Set<PNode>();
+    const flat = new Set<PNode>();
+    for (const node of parent.childNodes) {
       if (node.nodeName === '#comment' || node.nodeName === '#documentType') {
-        remove(node);
+        drop.add(node);
         continue;
       }
       if (!isElement(node)) continue;
       const tag = node.tagName;
       if (tag === 'style') {
         css.push(textContent(node));
-        remove(node);
+        drop.add(node);
         continue;
       }
       if (tag === 'meta') {
@@ -144,12 +181,12 @@ function clean(doc: PDocument): { css: string[]; colorScheme?: string; trackers:
         if (name === 'color-scheme' || name === 'supported-color-schemes') colorScheme = attr(node, 'content') || colorScheme;
       }
       if (DROP_TAGS.has(tag) || tag.startsWith('v:') || tag === 'o:shapedefaults' || tag === 'o:shapelayout') {
-        remove(node);
+        drop.add(node);
         continue;
       }
       if (tag === 'img' && isTrackingImage(node)) {
         trackers++;
-        remove(node);
+        drop.add(node);
         continue;
       }
       // attributes: no handlers, no script URLs, no srcdoc / form targets
@@ -163,8 +200,25 @@ function clean(doc: PDocument): { css: string[]; colorScheme?: string; trackers:
         return true;
       });
       visit(node);
-      if (UNWRAP_TAGS.has(tag) || tag.includes(':')) unwrap(node); // o:p, w:*, st1:* — keep the text
+      if (UNWRAP_TAGS.has(tag) || tag.includes(':')) flat.add(node); // o:p, w:*, st1:* — keep the text
     }
+    if (!drop.size && !flat.size) return;
+    const next: PNode[] = [];
+    for (const c of parent.childNodes) {
+      if (drop.has(c)) {
+        (c as { parentNode: PParent | null }).parentNode = null;
+        continue;
+      }
+      if (flat.has(c)) {
+        for (const g of (c as PElement).childNodes) {
+          (g as { parentNode: PParent | null }).parentNode = parent;
+          next.push(g);
+        }
+        continue;
+      }
+      next.push(c);
+    }
+    parent.childNodes = next as PParent['childNodes'];
   };
   visit(doc);
   return { css, colorScheme, trackers };
@@ -235,6 +289,8 @@ function linesOfUncached(el: PNode): string[] {
       cur = '';
       return;
     }
+    // the same filters as the block walk: what the reader can't see is not in any line we build from
+    if (unseen(n)) return;
     const block = /^(p|div|li|tr|h[1-6]|blockquote|table|td|th|center|section|article|header|footer|hr|pre|ul|ol|dl|dt|dd)$/.test(n.tagName);
     if (block && cur.trim()) {
       out.push(cur);
@@ -270,7 +326,7 @@ export function parseHeaderLines(lines: string[]): { from?: string; fromName?: s
     else if (/^(to|an|à|para|aan|till|do)$/.test(key) && !meta.to) meta.to = value;
   }
   if (meta.from) {
-    const name = meta.from.replace(/<[^>]*>|\[mailto:[^\]]*\]|"/g, '').replace(/\s+/g, ' ').trim();
+    const name = meta.from.replace(/<[^<>]*>|\[mailto:[^\]]*\]|"/g, '').replace(/\s+/g, ' ').trim();
     meta.fromName = name && !/^[\w.+-]+@[\w.-]+$/.test(name) ? name : meta.from.replace(/[<>]/g, '').trim();
   }
   return meta;
@@ -399,7 +455,7 @@ function hasHeaderAfter(el: PElement): boolean {
     const parent = node.parentNode as PParent | null;
     if (!parent) break;
     const sibs = parent.childNodes;
-    for (let k = sibs.indexOf(node) + (first ? 0 : 1); k < sibs.length && lines.length < 10; k++) lines.push(...linesOf(sibs[k]));
+    for (let k = sibs.indexOf(node) + (first ? 0 : 1); k < sibs.length && lines.length < 10; k++) for (const l of linesOf(sibs[k]).slice(0, 10)) lines.push(l);
     first = false;
     node = isElement(parent) && parent.tagName !== 'body' ? (parent as unknown as PNode) : null;
   }
@@ -528,7 +584,7 @@ function isDataTableUncached(t: PElement): boolean {
   const rows = findAll(t, (e) => e.tagName === 'tr' && closest(e.parentNode as PNode, (x) => x.tagName === 'table') === t);
   if (rows.length < 2) return false;
   const cellsPer = rows.map((r) => elementChildren(r).filter((c) => c.tagName === 'td' || c.tagName === 'th').reduce((n, c) => n + (parseInt(attr(c, 'colspan') || '1', 10) || 1), 0));
-  const maxCols = Math.max(...cellsPer);
+  const maxCols = cellsPer.reduce((n, c) => Math.max(n, c), 0);
   if (maxCols < 2) return false;
   let score = 0;
   if (find(t, (e) => e.tagName === 'th' || e.tagName === 'thead' || e.tagName === 'caption' || e.tagName === 'tfoot' || e.tagName === 'col')) score += 2;
@@ -595,7 +651,7 @@ class BlockBuilder {
   fontPx = 16;
   private para: Para | null = null;
   private pendingBreak = false;
-  constructor(private rules: DisplayRules) {}
+  constructor(private rules: HideSheet) {}
 
   private ensure(zone: Zone, rtl: boolean): Para {
     if (!this.para) this.para = { maxFont: 0, text: '', links: [], zone, strong: false, rtl, allStrong: true, hasText: false };
@@ -660,7 +716,7 @@ class BlockBuilder {
   }
 }
 
-function walkBlocks(root: PElement, rules: DisplayRules): MailBlock[] {
+function walkBlocks(root: PElement, rules: HideSheet): MailBlock[] {
   const bb = new BlockBuilder(rules);
   const listStack: { ordered: boolean; n: number }[] = [];
 
@@ -697,6 +753,12 @@ function walkBlocks(root: PElement, rules: DisplayRules): MailBlock[] {
     if (tag === 's' || tag === 'strike' || tag === 'del' || /line-through/i.test(styleOf(el).get('text-decoration') || styleOf(el).get('text-decoration-line') || '')) return;
     const isStrong = strong || tag === 'b' || tag === 'strong' || /bold|[6-9]00/.test(styleOf(el).get('font-weight') || '');
     const rtl = isRtl(el);
+    // a closed <details> shows only its <summary>
+    if (tag === 'details' && !el.attrs.some((a) => a.name === 'open')) {
+      for (const c of children(el)) if (isElement(c) && c.tagName === 'summary') visit(c, z, isStrong, pre);
+      bb.flush();
+      return;
+    }
 
     if (tag === 'br') {
       bb.br();
@@ -810,7 +872,7 @@ function walkBlocks(root: PElement, rules: DisplayRules): MailBlock[] {
     }
     if (tag === 'pre') {
       bb.flush();
-      const text = textContent(el).replace(/\r/g, '').replace(/^\n/, '').replace(/\s+$/, '');
+      const text = textContent(el).replace(/\r/g, '').replace(/^\n/, '').trimEnd();
       if (text.trim()) bb.push({ kind: 'code', zone: z, text });
       return;
     }
@@ -921,7 +983,7 @@ function linkify(root: PElement): void {
       }
       if (last < v.length) parts.push({ nodeName: '#text', value: v.slice(last), parentNode: n } as PNode);
       const i = n.childNodes.indexOf(c);
-      n.childNodes.splice(i, 1, ...parts);
+      n.childNodes = n.childNodes.slice(0, i).concat(parts, n.childNodes.slice(i + 1));
     }
   };
   visit(root);
@@ -967,7 +1029,9 @@ export function analyzeHtml(html: string, ctx: HtmlContext & { hasUnsubscribe?: 
     // Nothing in <head> is content once styles and metas are read.
     for (const c of [...headEl.childNodes]) remove(c);
   }
-  const rules = displayRules(css);
+  const rules = hideSheet(css);
+  activeSheet = rules;
+  hiddenMemo = new WeakMap();
   const quoteMessages = zone(doc, root, ctx);
 
   // Preheader: hidden text before the first visible text.
@@ -999,6 +1063,7 @@ export function analyzeHtml(html: string, ctx: HtmlContext & { hasUnsubscribe?: 
   const remoteImages = findAll(root, (e) => e.tagName === 'img' && /^https?:/i.test(attr(e, 'src') || '')).length;
   linkify(root);
   wrapBody(root);
+  activeSheet = undefined;
   return {
     annotatedHtml: serialize(doc),
     blocks,

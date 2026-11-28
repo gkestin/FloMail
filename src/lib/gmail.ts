@@ -486,8 +486,8 @@ async function loadCalendarParts(accessToken: string, messages: EmailMessage[]):
   const want = messages.filter((m) => m.calendarAttachmentId && !m.calendar).slice(-3);
   await Promise.allSettled(
     want.map(async (m) => {
-      const res = await fetch(`${GMAIL_API_BASE}/messages/${m.id}/attachments/${m.calendarAttachmentId}`, { headers: { Authorization: `Bearer ${accessToken}` } });
-      if (!res.ok) return;
+      const res = await fetch(`${GMAIL_API_BASE}/messages/${m.id}/attachments/${m.calendarAttachmentId}`, { headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(3000) });
+      if (!res.ok || Number(res.headers.get('content-length') || 0) > 400_000) return;
       const body = (await res.json()) as { data?: string; size?: number };
       if (!body.data || (body.size ?? 0) > 256_000) return;
       const text = decodeBytes(base64UrlToBytes(body.data), 'utf-8');

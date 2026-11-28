@@ -5,7 +5,8 @@
  * sandboxing CSP and is only ever used as an <img>.
  *
  * Bounded: 5 s for the sender to answer, 15 s for the whole body, at most MAX_INFLIGHT upstream fetches
- * per user at once (the rest wait their turn). Node's fetch decodes gzip / br / deflate transparently,
+ * per user at once and MAX_QUEUED more waiting their turn; beyond that 503 with Retry-After (nothing is
+ * held: no slot was granted). Node's fetch decodes gzip / br / deflate transparently,
  * so the upstream Content-Length (the COMPRESSED size) and Content-Encoding are never passed on — the
  * length only when the sender sent the bytes as they are.
  */
@@ -22,8 +23,11 @@ const BODY_TIMEOUT_MS = 15_000;
 /** Content codings Node's fetch (undici) decodes; anything else would reach the browser still encoded. */
 const DECODED = new Set(['gzip', 'x-gzip', 'deflate', 'br']);
 
-function fail(status: number, why: string): Response {
-  return new Response(why, { status, headers: { 'content-type': 'text/plain', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
+/** Seconds a refused (busy) request is told to wait. */
+const BUSY_RETRY_AFTER_S = 2;
+
+function fail(status: number, why: string, extra?: Record<string, string>): Response {
+  return new Response(why, { status, headers: { 'content-type': 'text/plain', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...extra } });
 }
 
 export async function GET(req: NextRequest): Promise<Response> {
@@ -33,7 +37,8 @@ export async function GET(req: NextRequest): Promise<Response> {
   if (!/^https?:\/\//i.test(url) || url.length > 4096) return fail(400, 'bad url');
   if (!allowRequest(uid)) return fail(429, 'slow down');
   const release = await acquireImageSlot(uid, req.signal);
-  if (!release) return fail(503, 'busy');
+  // the user's queue is full, the wait ran out, or the browser went away: no slot is held
+  if (!release) return fail(503, 'busy', { 'retry-after': String(BUSY_RETRY_AFTER_S) });
   const upstream = new AbortController();
   let bodyTimer: ReturnType<typeof setTimeout> | undefined;
   // Released exactly once: on every early return, or when the streamed body ends, fails, is cancelled or times out.

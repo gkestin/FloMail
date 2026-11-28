@@ -77,11 +77,13 @@ export function allowRequest(uid: string, now = Date.now()): boolean {
 
 /**
  * Per-user upstream concurrency (per instance): at most MAX_INFLIGHT images fetched at once for one user;
- * the rest of a long newsletter waits its turn (FIFO) instead of tying up the instance's request slots
- * on slow senders. A wait past MAX_WAIT_MS, or a queue past MAX_QUEUED, is refused.
+ * a few more wait their turn (FIFO). A waiting image is an open request holding one of the instance's
+ * request slots (Cloud Run concurrency, shared with the same user's voice-turn SSE), so the queue is short:
+ * past MAX_QUEUED, or after MAX_WAIT_MS, the request is refused (the route answers 503 + Retry-After and
+ * the frame asks again later).
  */
 export const MAX_INFLIGHT = 6;
-const MAX_QUEUED = 300;
+const MAX_QUEUED = 12;
 const MAX_WAIT_MS = 15_000;
 const slots = new Map<string, { active: number; queue: Array<() => void> }>();
 

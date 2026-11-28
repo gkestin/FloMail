@@ -60,7 +60,18 @@ function parseLine(line: string): Prop | null {
   if (i >= line.length) return null;
   const head = line.slice(0, i);
   const value = line.slice(i + 1);
-  const parts = head.split(/;(?=(?:[^"]*"[^"]*")*[^"]*$)/);
+  // ";" outside quotes — a scan, not a look-ahead regex (that one was quadratic on long parameter lists)
+  const parts: string[] = [];
+  let cur = '';
+  let inQuote = false;
+  for (const ch of head.slice(0, 10_000)) {
+    if (ch === '"') inQuote = !inQuote;
+    if (ch === ';' && !inQuote) {
+      parts.push(cur);
+      cur = '';
+    } else cur += ch;
+  }
+  parts.push(cur);
   const params: Record<string, string> = {};
   for (const p of parts.slice(1)) {
     const eq = p.indexOf('=');

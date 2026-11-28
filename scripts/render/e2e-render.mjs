@@ -8,12 +8,14 @@
  * without allow-scripts and carries a deny-by-default CSP; nothing executable survives in the frame
  * DOM; no fixed/sticky positioning; quotes are collapsed behind "•••" and expand on click; designed
  * mail fits a 390 px phone without horizontal overflow (zoom); link mismatch is flagged; the tracking
- * pixel never reaches the DOM; cid images resolve.
+ * pixel never reaches the DOM; cid images resolve; the paper behind a designed email's first text is light
+ * (the page colour never comes from a dark box halfway down — fx:07).
  */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { startNextDev } from '../voice/e2e-server.mjs';
@@ -37,6 +39,48 @@ const check = (name, ok, detail = '') => {
     console.log(`  FAIL  ${name} ${detail}`);
   }
 };
+
+/** Mean WCAG luminance of a small 8-bit PNG screenshot (RGB or RGBA; any filter, no interlace). */
+function meanLuminance(png) {
+  let at = 8;
+  let width = 0;
+  let height = 0;
+  let bpp = 4;
+  let depth = 8;
+  const idat = [];
+  while (at < png.length) {
+    const len = png.readUInt32BE(at);
+    const type = png.toString('latin1', at + 4, at + 8);
+    const data = png.subarray(at + 8, at + 8 + len);
+    if (type === 'IHDR') {
+      width = data.readUInt32BE(0);
+      height = data.readUInt32BE(4);
+      depth = data[8];
+      bpp = data[9] === 6 ? 4 : data[9] === 2 ? 3 : 0;
+    } else if (type === 'IDAT') idat.push(data);
+    at += 12 + len;
+  }
+  if (!bpp || depth !== 8 || png[28] !== 0) throw new Error('unexpected PNG format');
+  const raw = zlib.inflateSync(Buffer.concat(idat));
+  const stride = width * bpp;
+  const px = Buffer.alloc(stride * height);
+  for (let y = 0; y < height; y++) {
+    const f = raw[y * (stride + 1)];
+    for (let x = 0; x < stride; x++) {
+      const v = raw[y * (stride + 1) + 1 + x];
+      const a = x >= bpp ? px[y * stride + x - bpp] : 0;
+      const b = y > 0 ? px[(y - 1) * stride + x] : 0;
+      const c = x >= bpp && y > 0 ? px[(y - 1) * stride + x - bpp] : 0;
+      const p = a + b - c;
+      const pr = Math.abs(p - a) <= Math.abs(p - b) && Math.abs(p - a) <= Math.abs(p - c) ? a : Math.abs(p - b) <= Math.abs(p - c) ? b : c;
+      px[y * stride + x] = (v + [0, a, b, (a + b) >> 1, pr][f]) & 255;
+    }
+  }
+  const ch = (v) => ((v /= 255) <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4));
+  let sum = 0;
+  for (let i = 0; i < width * height; i++) sum += 0.2126 * ch(px[i * bpp]) + 0.7152 * ch(px[i * bpp + 1]) + 0.0722 * ch(px[i * bpp + 2]);
+  return sum / (width * height);
+}
 
 async function open(id, w = 390, colorScheme = 'light') {
   const ctx = await browser.newContext({ viewport: { width: w, height: 844 }, colorScheme });
@@ -69,7 +113,10 @@ console.log('▶ hostile HTML (fx:11)');
     return { html, fixed, scripts: document.scripts.length };
   });
   check('no script elements', inner.scripts === 0);
-  check('no handlers / script URLs / frames / forms / svg / base / refresh in the frame', !/\son[a-z]+=|javascript:|<iframe|<object|<embed|<form|<svg|<math|<base\s|http-equiv="refresh"/i.test(inner.html.replace(/<meta http-equiv="Content-Security-Policy"[^>]*>/, '')));
+  // our own head: the CSP meta and <base target="_blank"> (no href; CSP base-uri 'none')
+  const scanned = inner.html.replace(/<meta http-equiv="Content-Security-Policy"[^>]*>/, '').replace('<base target="_blank">', '');
+  const bad = /\son[a-z]+=|javascript:|<iframe|<object|<embed|<form|<svg|<math|<base\s|http-equiv="refresh"/i.exec(scanned);
+  check('no handlers / script URLs / frames / forms / svg / base / refresh in the frame', !bad, bad ? JSON.stringify(scanned.slice(Math.max(0, bad.index - 80), bad.index + 80)) : '');
   check('nothing is fixed or sticky (cannot overlay the app)', inner.fixed === 0, String(inner.fixed));
   check('no @import or remote stylesheet', !/@import|<link/i.test(inner.html));
   await ctx.close();
@@ -165,12 +212,53 @@ console.log('▶ cid image (fx:04) and conversational dark theme (fx:07 forced n
   await ctx.close();
 }
 
+console.log('▶ the page colour never comes from a dark box halfway down (fx:07, paper)');
+for (const scheme of ['light', 'dark']) {
+  const { ctx, page } = await open('fx:07-dark-text-no-bg', 390, scheme);
+  const frame = await page.$('iframe[data-testid="fm-email-frame"]');
+  const f = await frame.contentFrame();
+  // the first visible text, its box, and the first opaque background behind it (up to the root)
+  const first = await f.evaluate(() => {
+    const lum = (c) => {
+      const m = /rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)/.exec(c);
+      const ch = (v) => ((v /= 255) <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4));
+      return 0.2126 * ch(+m[1]) + 0.7152 * ch(+m[2]) + 0.0722 * ch(+m[3]);
+    };
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    let n = walker.nextNode();
+    while (n && !(n.nodeValue.trim() && n.parentElement.getClientRects().length)) n = walker.nextNode();
+    if (!n) return null;
+    const range = document.createRange();
+    range.selectNodeContents(n);
+    const r = range.getBoundingClientRect();
+    let bg = 'rgb(255, 255, 255)';
+    for (let e = n.parentElement; e; e = e.parentElement) {
+      const b = getComputedStyle(e).backgroundColor;
+      if (b && !/rgba\(0, 0, 0, 0\)|transparent/.test(b)) {
+        bg = b;
+        break;
+      }
+    }
+    return { text: n.nodeValue.trim().slice(0, 12), bg, lum: lum(bg), right: r.right, mid: r.top + r.height / 2 };
+  });
+  check(`fx_07 (${scheme} OS): the style backdrop under the first text is light`, !!first && first.lum >= 0.4, JSON.stringify(first));
+  if (first) {
+    // the pixels: just after the first line's text, and in the inset beside it
+    const box = await frame.boundingBox();
+    const at = [box.x + Math.min(first.right + 8, box.width - 4), box.x + 3];
+    const lums = [];
+    for (const x of at) lums.push(meanLuminance(await page.screenshot({ clip: { x, y: box.y + first.mid - 1, width: 2, height: 2 } })));
+    check(`fx_07 (${scheme} OS): the paper behind the first line is light in pixels`, lums.every((l) => l >= 0.4), JSON.stringify(lums.map((l) => +l.toFixed(3))));
+  }
+  await ctx.close();
+}
+
 console.log('▶ partial dark styles under a dark OS (fx:22)');
 {
   const { ctx, page } = await open('fx:22-partial-dark-styles', 390, 'dark');
   const frame = await page.$('iframe[data-testid="fm-email-frame"]');
   const f = await frame.contentFrame();
-  const paper = await f.evaluate(() => ({ theme: document.body.className, panel: getComputedStyle(document.querySelector('[data-test="panel"]') || document.body).backgroundColor }));
+  const paper = await f.evaluate(() => ({ theme: document.body.className, panel: getComputedStyle(document.querySelector('.panel') || document.body).backgroundColor }));
   check('designed mail is on paper by default', /fm-paper/.test(paper.theme), paper.theme);
   check("the sender's dark media query does not fire on paper, even with a dark OS", paper.panel === 'rgb(191, 227, 255)', paper.panel);
   const dark = await page.$('button:has-text("Dark")');
@@ -178,7 +266,7 @@ console.log('▶ partial dark styles under a dark OS (fx:22)');
     await dark.click();
     await page.waitForTimeout(700);
     const f2 = await (await page.$('iframe[data-testid="fm-email-frame"]')).contentFrame();
-    const sender = await f2.evaluate(() => ({ theme: document.body.className, panel: getComputedStyle(document.querySelector('[data-test="panel"]') || document.body).backgroundColor }));
+    const sender = await f2.evaluate(() => ({ theme: document.body.className, panel: getComputedStyle(document.querySelector('.panel') || document.body).backgroundColor }));
     check('"Dark" uses the sender\'s own dark styles', /fm-sender/.test(sender.theme) && sender.panel === 'rgb(11, 31, 58)', JSON.stringify(sender));
   } else check('"Dark" button present', false);
   await ctx.close();

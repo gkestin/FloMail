@@ -18,7 +18,7 @@ import { analyzeMessage } from '@/lib/mail/analyze';
 import { buildReadPlan } from '@/lib/agent/read-plan';
 import { toSpeech } from '@/lib/voice/text';
 import type { FrameTheme } from '@/lib/mail/visual';
-import { EmailBody } from './EmailBody';
+import { ProfessionalEmailRenderer } from '@/components/ProfessionalEmailRenderer';
 import { setLabDirectImages, setLabImageMapper } from './image-ticket';
 import { CardPreview, ReadingPreview } from '@/components/voice/focus/LabPreview';
 
@@ -254,17 +254,20 @@ export function RenderLab({ query = {} }: { query?: Record<string, string> }) {
   const frameTheme = theme === 'auto' ? undefined : theme;
   const shown = items.filter((i) => !filter || `${i.label} ${i.sub}`.toLowerCase().includes(filter.toLowerCase()));
 
+  const phone = width < 640;
   const threadPane = loaded && (
-    // Production's geometry: the thread's px-4 and pl-11 around the message card, and this pane as the
-    // viewport (data-fm-viewport) so designed mail goes full-bleed on a phone width exactly as in the app.
+    // Production's geometry: the thread's px-4 around the message, the header indented (pl-11) and, on a
+    // phone, the body at the 16 px margin (ThreadPreview); the real message card with its Copy / Listen bar
+    // (ProfessionalEmailRenderer); this pane as the viewport (data-fm-viewport) so designed mail goes
+    // full-bleed on a phone width exactly as in the app.
     <div style={{ width, background: '#0a0a0b', padding: '12px 16px', boxSizing: 'border-box' }} data-testid="lab-thread" data-fm-viewport="">
       {loaded.thread.messages.map((m) => (
         <div key={m.id} style={{ marginBottom: 12 }}>
           <div style={{ fontSize: 13, color: 'rgba(255,255,255,.7)', margin: '0 4px 6px' }}>
             <b style={{ color: 'rgba(255,255,255,.92)' }}>{m.from?.name || m.from?.email}</b> · {m.date}
           </div>
-          <div style={{ marginLeft: 44, background: '#131316', borderRadius: 8, padding: 16, border: '1px solid rgba(255,255,255,.04)' }}>
-            <EmailBody message={m} loadAttachment={loadAttachment} theme={frameTheme} directImages />
+          <div style={{ marginLeft: phone ? 0 : 44 }}>
+            <ProfessionalEmailRenderer message={m} bodyProps={{ loadAttachment, theme: frameTheme, directImages: true }} />
           </div>
           {m.attachments?.length ? <div style={{ fontSize: 12, color: 'rgba(255,255,255,.5)', margin: '6px 4px' }}>📎 {m.attachments.map((a) => a.filename).join(', ')}</div> : null}
         </div>

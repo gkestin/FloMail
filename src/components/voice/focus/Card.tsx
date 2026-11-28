@@ -13,14 +13,14 @@ import type { BatchPreviewItem, InboxBrief } from '@/lib/agent/types';
 import { FLASH_MS, visibleNotes, type VoiceCard, type VoiceNote } from '@/lib/agent/view-model';
 import type { RevealStore } from '@/lib/voice/store';
 import { useReveal } from '@/lib/voice/session';
-import { messageBodyText, stripQuotedAndSignature } from '@/lib/agent/text';
 import { messageView, type MessageView } from '@/lib/agent/read-plan';
 import { ReaderBlocks, useAttachmentLoader } from '@/components/mail/ReaderBlocks';
 import { EmailBody } from '@/components/mail/EmailBody';
+import { useModalSheet } from '@/components/mail/EmailFrame';
 import { MailErrorBoundary } from '@/components/mail/MailErrorBoundary';
 import { Icon } from './icons';
 import { NoteExtras } from './Tools';
-import { avatarColor, initialOf, readDuration, timeLabel, type CardModel } from './model';
+import { avatarColor, displayText, initialOf, READ_WPM, readDuration, timeLabel, type CardModel } from './model';
 import s from './focus.module.css';
 
 /** True while the caption `key` is being spoken (T1). */
@@ -171,7 +171,7 @@ function Earlier({ messages, onClose }: { messages: EmailMessage[]; onClose: () 
             <span>{m.from?.name || m.from?.email}</span>
             <span>{timeLabel(Date.parse(m.date))}</span>
           </button>
-          {open === m.id && <div className={s.earlierBody}>{stripQuotedAndSignature(messageBodyText(m)).trim() || m.snippet}</div>}
+          {open === m.id && <div className={s.earlierBody}>{displayText(m) || m.snippet}</div>}
         </div>
       ))}
       <button className={s.moreNotes} onClick={onClose}>
@@ -185,14 +185,18 @@ function Earlier({ messages, onClose }: { messages: EmailMessage[]; onClose: () 
  * "Original": a message as designed, full screen (the card's read row, the reading view's header, the
  * "›" chips). Portalled to <body> — inside the card, the stage's `will-change: transform` would make it
  * the containing block of a fixed sheet. Carries the focus tokens (.root) with it; cid: images Gmail did
- * not inline load with the user's Gmail token.
+ * not inline load with the user's Gmail token. Modal: focus starts on Close and stays in the sheet, Escape
+ * closes it, the page behind neither scrolls nor takes keys; focus goes back to what opened it.
  */
 export function OriginalSheet({ message, subject, onClose }: { message: EmailMessage; subject: string; onClose: () => void }) {
   const loadAttachment = useAttachmentLoader();
+  const sheetRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  useModalSheet(sheetRef, onClose, { initial: closeRef });
   return createPortal(
-    <div role="dialog" aria-label="Original email" data-testid="vf-original-sheet" className={s.root} style={{ position: 'fixed', inset: 0, zIndex: 1000, background: 'var(--bg-base, #0d0d0d)', display: 'flex', flexDirection: 'column' }}>
+    <div ref={sheetRef} role="dialog" aria-modal="true" aria-label="Original email" tabIndex={-1} data-testid="vf-original-sheet" className={s.root} style={{ position: 'fixed', inset: 0, zIndex: 1000, background: 'var(--bg-base, #0d0d0d)', display: 'flex', flexDirection: 'column', outline: 'none' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 12px', borderBottom: '1px solid var(--border, #242424)' }}>
-        <button className={s.tbtn} onClick={onClose} aria-label="Close the original" data-testid="vf-original-close">
+        <button ref={closeRef} className={s.tbtn} onClick={onClose} aria-label="Close the original" data-testid="vf-original-close">
           <Icon name="x" small />
         </button>
         <div style={{ minWidth: 0, flex: 1, fontSize: 14, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{subject}</div>
@@ -260,6 +264,13 @@ export interface EmailCardProps {
   nameFor: (address: string) => string;
 }
 
+/**
+ * A read longer than this (minutes at the listener's speed) is announced as long in the read row ("Long
+ * email · 9 min"; the tap still reads all). Offering "Read the first part" needs the reader to stop at a block boundary
+ * (src/lib/voice/reader.ts has no end place yet), so for now the row only says so.
+ */
+const LONG_READ_MIN = 3;
+
 /** The focus card's scroll content (header → gist → body → read row → notes → draft). */
 export const EmailCardContent = memo(function EmailCardContent({ model, card, draft, sending, reveals, speed, onRead, onBodyTap, continueLabel, onMoveToInbox, bodyRef, nameFor }: EmailCardProps) {
   const [earlierOpen, setEarlierOpen] = useState(false);
@@ -288,6 +299,7 @@ export const EmailCardContent = memo(function EmailCardContent({ model, card, dr
   // Images only (§4.4): no words of the sender — only attachment lines and the "N images." line (whose
   // own words plan.words counts) — so "N images · Original" instead of Read.
   const imagesOnly = model.images > 0 && (planBlocks ? planBlocks.every((b) => b.kind === 'attachment') : model.wordCount === 0);
+  const longRead = !continueLabel && model.wordCount / READ_WPM / Math.max(0.5, speed) > LONG_READ_MIN;
   // What the intro reads verbatim (paragraphText): paragraphs, headings and list items, in order — their
   // sentences are numbered b.0, b.1 … for the tint; other blocks (tables, images, notes) are shown, not lit.
   const SPOKEN_BY_INTRO = new Set(['paragraph', 'heading', 'list_item']);
@@ -379,9 +391,9 @@ export const EmailCardContent = memo(function EmailCardContent({ model, card, dr
         {imagesOnly ? (
           <OriginalButton label={`${model.images} ${model.images === 1 ? 'image' : 'images'} · Original`} onClick={() => setOriginalOpen(true)} disabled={!model.latest} />
         ) : (
-          <button className={s.tbtn} onClick={onRead} data-testid="vf-read">
+          <button className={s.tbtn} onClick={onRead} data-testid="vf-read" data-long={longRead ? '1' : undefined} title={longRead ? 'Reads all of it' : undefined}>
             <Icon name="play" small />
-            {continueLabel ?? `Read · ${readDuration(model.wordCount, speed)}`}
+            {continueLabel ?? `${longRead ? 'Long email' : 'Read'} · ${readDuration(model.wordCount, speed)}`}
           </button>
         )}
         {model.earlier.length > 0 && (

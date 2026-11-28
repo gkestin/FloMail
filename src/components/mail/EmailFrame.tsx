@@ -7,8 +7,10 @@
  * email only (each message its own document — no cross-message "Kobold letter" CSS).
  *
  * Fit: responsive mail fits by itself (its @media rules see the frame width); fixed-width mail wider
- * than the frame is zoomed down to fit (re-checked after zooming; floor MIN_ZOOM, then it scrolls
- * sideways — never clipped) — Gmail app style. On a phone, designed mail goes full-bleed (bleedBox).
+ * than the frame is zoomed down to fit (re-fitted until the zoom converges; floor MIN_ZOOM, then it
+ * scrolls sideways; only a residue under MAX_CLIPPED_OVERFLOW px is clipped) — Gmail app style. On a
+ * phone, designed mail goes full-bleed (bleedBox) — with its message card when it sits in one
+ * (`data-fm-bleed-host`: the card's chrome goes, its calendar card and action bar share the edge).
  *
  * Height: the frame is as tall as its CONTENT, never its own viewport. html and body are pinned to
  * height:auto (the root box then holds the in-flow content, floats and collapsed margins), viewport
@@ -21,7 +23,7 @@
  * link's own text and href (linkInfo) — never from attributes in the document, which a sender can write.
  * Broken images become neutral alt boxes.
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import type { EmailMessage, InlineImage } from '@/types';
 import type { HtmlAnalysis } from '@/lib/mail/html';
@@ -47,12 +49,27 @@ export interface EmailFrameProps {
 }
 
 const MIN_ZOOM = 0.45;
+/** Re-fits after the first zoom (zooming reflows percentage layouts). */
+const FIT_PASSES = 4;
+/** Sideways overflow below this (px) is clipped instead of scrolled. */
+const MAX_CLIPPED_OVERFLOW = 8;
+/** Broken images narrower than this become an empty square (their alt in aria-label): no clipped glyphs. */
+const SMALL_ALT_BOX = 40;
 /** The tallest the frame gets; beyond it the email scrolls inside the frame. */
 const MAX_FRAME_HEIGHT = 40_000;
 /** Height changes per second; more wait for one trailing re-measure (a layout oscillating with the frame). */
 const RESIZES_PER_SEC = 30;
 /** Growth from content positioned past the end of the flow (which can follow the frame's own height), per in-flow change. */
 const OVERFLOW_STEPS = 8;
+/**
+ * A height that flips between grow and shrink this many times within OSCILLATION_MS (a `max-height` /
+ * `orientation` media query matching and unmatching with the frame's own height) is settled: the frame
+ * keeps the larger height and from then on only grows (until the width changes or a quote is toggled).
+ */
+const OSCILLATION_FLIPS = 6;
+const OSCILLATION_MS = 3000;
+/** A proxied image that failed is tried again this often (the proxy answers 503 when a user's queue is full). */
+const PROXY_RETRIES = 2;
 
 /**
  * Whether the visual render would proxy anything — <img src>, the background attribute, CSS url() —
@@ -81,7 +98,8 @@ const UI_FONT = `-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helveti
  */
 function frameExtrasCss(dark: boolean): string {
   return `a[data-fm-suspicious]{text-decoration:underline dotted #f59e0b!important;text-decoration-thickness:2px!important;text-underline-offset:2px}
-.fm-alt{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;max-width:100%;min-width:24px;min-height:24px;padding:4px 8px;border-radius:6px;vertical-align:middle;overflow:hidden;text-align:center;word-break:break-word;font:12px/1.35 ${UI_FONT}!important;text-decoration:none!important;${dark ? 'background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.08);color:rgba(230,230,232,.62)!important' : 'background:rgba(0,0,0,.045);border:1px solid rgba(0,0,0,.07);color:rgba(60,60,67,.72)!important'}}`;
+.fm-alt{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;max-width:100%;min-width:24px;min-height:24px;padding:4px 8px;border-radius:6px;vertical-align:middle;overflow:hidden;text-align:center;word-break:break-word;font:12px/1.35 ${UI_FONT}!important;text-decoration:none!important;${dark ? 'background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.08);color:rgba(230,230,232,.62)!important' : 'background:rgba(0,0,0,.045);border:1px solid rgba(0,0,0,.07);color:rgba(60,60,67,.72)!important'}}
+.fm-alt.fm-alt-sq{min-width:0;min-height:0;padding:0;border-radius:4px}`;
 }
 
 /** An image's intended size in CSS px from its width / height attribute or inline px style (0 when unknown). */
@@ -119,41 +137,130 @@ function bleedBox(el: HTMLElement): { left: number; width: number } | null {
   return { left: Math.round(lo - natLeft), width: Math.floor(hi - lo) };
 }
 
-interface LinkCheckState {
+export interface LinkCheckState {
   href: string;
   host: string;
   shown: string;
   display: string;
 }
 
+const FOCUSABLE = 'a[href],area[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),iframe,[tabindex]:not([tabindex="-1"])';
+/** Open modal sheets, innermost last: only the top one handles keys and focus. */
+const openSheets: object[] = [];
+/** The page's own overflow / padding while a sheet holds its scroll (put back when the last one closes). */
+let scrollLock: { html: string; body: string; pad: string } | null = null;
+
+/**
+ * A modal sheet (the link check, the voice card's Original sheet): focus moves in (`initial`, else the
+ * sheet's first control), Tab and Shift+Tab cycle inside it, Escape closes it, keys never reach the page's
+ * shortcuts behind it (the voice screen's single-key ones), and the page does not scroll. On close focus
+ * goes back — `returnFocus`, else whatever had it before. Nested sheets: the innermost one is in charge.
+ */
+export function useModalSheet(sheet: RefObject<HTMLElement | null>, onClose: () => void, opts: { initial?: RefObject<HTMLElement | null>; returnFocus?: () => void } = {}): void {
+  const latest = useRef({ onClose, ...opts });
+  useEffect(() => {
+    latest.current = { onClose, ...opts };
+  });
+  useEffect(() => {
+    const el = sheet.current;
+    if (!el) return;
+    const token = {};
+    openSheets.push(token);
+    const before = document.activeElement as HTMLElement | null;
+    const top = (): boolean => openSheets[openSheets.length - 1] === token;
+    const controls = (): HTMLElement[] => Array.from(el.querySelectorAll<HTMLElement>(FOCUSABLE)).filter((c) => c.getClientRects().length > 0);
+    const focusIn = (to: HTMLElement | null | undefined): void => (to ?? el).focus({ preventScroll: true });
+    const enter = (): void => focusIn(latest.current.initial?.current ?? controls()[0]);
+    enter();
+    if (!scrollLock) {
+      const html = document.documentElement;
+      const body = document.body;
+      const gutter = window.innerWidth - html.clientWidth;
+      scrollLock = { html: html.style.overflow, body: body.style.overflow, pad: body.style.paddingRight };
+      html.style.overflow = 'hidden';
+      body.style.overflow = 'hidden';
+      if (gutter > 0) body.style.paddingRight = `${gutter}px`;
+    }
+    const onKey = (e: KeyboardEvent): void => {
+      if (!top()) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        latest.current.onClose();
+        return;
+      }
+      const inside = e.target instanceof Node && el.contains(e.target);
+      if (e.key === 'Tab') {
+        const list = controls();
+        const active = document.activeElement;
+        const first = list[0];
+        const last = list[list.length - 1];
+        // wrap at the ends (and from anywhere outside the sheet's controls)
+        if (!list.length || !inside || !el.contains(active) || active === (e.shiftKey ? first : last) || active === el) {
+          e.preventDefault();
+          focusIn(e.shiftKey ? last : first);
+        }
+        return;
+      }
+      if (!inside) e.stopPropagation();
+    };
+    // Keys typed inside the sheet stop at the sheet (window listeners behind it never see them).
+    const contain = (e: KeyboardEvent): void => {
+      if (top()) e.stopPropagation();
+    };
+    // Focus that leaves the sheet (tabbing out of an iframe in it, a programmatic focus) comes back.
+    const onFocusIn = (e: FocusEvent): void => {
+      if (top() && e.target instanceof Node && !el.contains(e.target)) enter();
+    };
+    window.addEventListener('keydown', onKey, true);
+    el.addEventListener('keydown', contain);
+    document.addEventListener('focusin', onFocusIn);
+    return () => {
+      window.removeEventListener('keydown', onKey, true);
+      el.removeEventListener('keydown', contain);
+      document.removeEventListener('focusin', onFocusIn);
+      const i = openSheets.indexOf(token);
+      if (i >= 0) openSheets.splice(i, 1);
+      if (!openSheets.length && scrollLock) {
+        document.documentElement.style.overflow = scrollLock.html;
+        document.body.style.overflow = scrollLock.body;
+        document.body.style.paddingRight = scrollLock.pad;
+        scrollLock = null;
+      }
+      const back = latest.current.returnFocus;
+      if (back) back();
+      else if (before && before !== document.body && before.isConnected) before.focus({ preventScroll: true });
+    };
+  }, [sheet]);
+}
+
 /**
  * The link check, anchored to the viewport (a bottom sheet over everything, portalled to <body>) — never
  * below a tall email where nobody sees it. Shows what the link says and where it really goes (on touch
- * there is no hover title). Escape, the backdrop or Cancel close it; focus starts on Cancel.
+ * there is no hover title). Escape, the backdrop or Cancel close it; focus starts on Cancel, stays in the
+ * sheet, and goes back to `returnFocus` (the link's frame) or what had it before. Used by the reader's
+ * link chips too.
  */
-function LinkCheck({ check, onCancel, onOpen }: { check: LinkCheckState; onCancel: () => void; onOpen: () => void }) {
+export function LinkCheck({ check, onCancel, onOpen, returnFocus }: { check: LinkCheckState; onCancel: () => void; onOpen: () => void; returnFocus?: () => void }) {
   const cancelRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    const before = document.activeElement as HTMLElement | null;
-    cancelRef.current?.focus();
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onCancel();
-      }
-    };
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('keydown', onKey);
-      if (before && before !== document.body && before.isConnected) before.focus?.();
-    };
-  }, [onCancel]);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useModalSheet(dialogRef, onCancel, { initial: cancelRef, returnFocus });
   return createPortal(
-    <div onClick={onCancel} data-testid="fm-link-check" style={{ position: 'fixed', inset: 0, zIndex: 1100, background: 'rgba(0,0,0,.55)', display: 'flex', alignItems: 'flex-end', justifyContent: 'center' }}>
+    // Clicks stop here: React bubbles portal events through the tree (the card's body tap, a message header).
+    <div
+      onClick={(e) => {
+        e.stopPropagation();
+        onCancel();
+      }}
+      data-testid="fm-link-check"
+      style={{ position: 'fixed', inset: 0, zIndex: 1100, background: 'rgba(0,0,0,.55)', display: 'flex', alignItems: 'flex-end', justifyContent: 'center', overscrollBehavior: 'contain' }}
+    >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label="Check this link"
+        tabIndex={-1}
         onClick={(e) => e.stopPropagation()}
         style={{ width: 'min(520px, calc(100% - 16px))', margin: '0 8px max(8px, env(safe-area-inset-bottom))', padding: 18, borderRadius: 16, background: '#1c1c21', border: '1px solid rgba(255,255,255,.1)', boxShadow: '0 12px 40px rgba(0,0,0,.5)', color: 'rgba(255,255,255,.92)', fontFamily: UI_FONT, fontSize: 14, lineHeight: 1.45 }}
       >
@@ -339,6 +446,16 @@ export function EmailFrame({ message, analysis, loadAttachment, directImages: di
   /** Remote images that failed to load (shown as alt boxes). */
   const [unavailable, setUnavailable] = useState(0);
   const closeConfirm = useCallback(() => setConfirm(null), []);
+  /** The link a check is about: focus goes back to it (in the frame) when the check closes. */
+  const checkedLink = useRef<HTMLElement | null>(null);
+  const refocusLink = useCallback(() => {
+    const frame = ref.current;
+    const a = checkedLink.current;
+    checkedLink.current = null;
+    if (!frame?.isConnected) return;
+    frame.focus({ preventScroll: true });
+    if (a?.isConnected && a.ownerDocument === frame.contentDocument) a.focus({ preventScroll: true });
+  }, []);
   const auto = themeFor(analysis);
   const theme = forced ?? userTheme ?? auto;
   const needsProxy = useMemo(() => !directImages && (REMOTE_IMAGE.test(analysis.annotatedHtml) || analysis.css.some((c) => /url\(/i.test(c))), [directImages, analysis.annotatedHtml, analysis.css]);
@@ -428,19 +545,24 @@ export function EmailFrame({ message, analysis, loadAttachment, directImages: di
       const avail = root.clientWidth;
       if (avail <= 0) return;
       const need = Math.max(root.scrollWidth, fixedWidth());
-      let over = need > avail + 1;
-      if (over) {
+      if (need > avail + 1) {
         let z = Math.max(MIN_ZOOM, avail / need);
         setZoom(z);
-        for (let pass = 0; pass < 2 && z > MIN_ZOOM && root.scrollWidth > avail + 1; pass++) {
-          z = Math.max(MIN_ZOOM, (z * avail) / root.scrollWidth);
+        // until the zoom converges (each pass a little smaller at least), at most FIT_PASSES more layouts
+        for (let pass = 0; pass < FIT_PASSES && z > MIN_ZOOM && root.scrollWidth > avail + 1; pass++) {
+          z = Math.max(MIN_ZOOM, Math.min(z - 0.002, (z * avail) / root.scrollWidth));
           setZoom(z);
         }
-        over = root.scrollWidth > avail + 1;
       }
-      root.style.overflowX = over ? 'auto' : 'hidden';
+      // A few pixels left over (a spacer, a rounding) are clipped: the frame never pans for them under a finger.
+      root.style.overflowX = root.scrollWidth - avail >= MAX_CLIPPED_OVERFLOW ? 'auto' : 'hidden';
     };
-    const sizing = { inFlow: -1, overflow: 0, overflowSteps: 0, t0: 0, changes: 0, held: false };
+    const sizing = { inFlow: -1, overflow: 0, overflowSteps: 0, t0: 0, changes: 0, held: false, dir: 0, flips: 0, flipT0: 0, peak: 0, settled: false, settledWidth: 0 };
+    const unsettle = (): void => {
+      sizing.settled = false;
+      sizing.dir = 0;
+      sizing.flips = 0;
+    };
     const measure = (): void => {
       if (disposed || frame.contentDocument !== doc || !doc.body) return;
       if (theme !== 'native') fitWidth();
@@ -463,8 +585,11 @@ export function EmailFrame({ message, analysis, loadAttachment, directImages: di
       const capped = wanted > MAX_FRAME_HEIGHT;
       const overflowY = capped ? 'auto' : '';
       if (root.style.overflowY !== overflowY) root.style.overflowY = overflowY;
-      const h = Math.min(MAX_FRAME_HEIGHT, wanted);
+      let h = Math.min(MAX_FRAME_HEIGHT, wanted);
       if (h <= 0 || h === holder.height) return;
+      // Settled after an oscillation: grow only (a new width is a new layout: measured afresh).
+      if (sizing.settled && frame.clientWidth !== sizing.settledWidth) unsettle();
+      if (sizing.settled && h < holder.height) return;
       const now = performance.now();
       if (now - sizing.t0 > 1000) {
         sizing.t0 = now;
@@ -479,6 +604,22 @@ export function EmailFrame({ message, analysis, loadAttachment, directImages: di
         return;
       }
       sizing.changes++;
+      if (!sizing.settled) {
+        if (now - sizing.flipT0 > OSCILLATION_MS) {
+          sizing.flipT0 = now;
+          sizing.flips = 0;
+          sizing.peak = 0;
+        }
+        const dir = h > holder.height ? 1 : -1;
+        if (sizing.dir && dir !== sizing.dir) sizing.flips++;
+        sizing.dir = dir;
+        sizing.peak = Math.max(sizing.peak, h, holder.height);
+        if (sizing.flips >= OSCILLATION_FLIPS) {
+          sizing.settled = true;
+          sizing.settledWidth = frame.clientWidth; // the frame's own (an inner scrollbar comes and goes with the height)
+          h = sizing.peak;
+        }
+      }
       holder.height = h;
       setHeight(h);
     };
@@ -503,10 +644,14 @@ export function EmailFrame({ message, analysis, loadAttachment, directImages: di
       e.preventDefault();
       const href = (a.getAttribute('href') || '').trim();
       if (!/^(https?:|mailto:|tel:|sms:)/i.test(href)) return;
-      const shown = (a.localName === 'area' ? a.getAttribute('alt') || '' : (a.textContent || '').trim() || a.querySelector('img[alt]')?.getAttribute('alt') || '').trim();
+      // innerText: what the reader sees (textContent includes display:none children, a way to hide a "!" from the check)
+      const seen = (a as HTMLElement).innerText ?? a.textContent ?? '';
+      const shown = (a.localName === 'area' ? a.getAttribute('alt') || '' : seen.trim() || a.querySelector('img[alt]')?.getAttribute('alt') || '').trim();
       const info = linkInfo(shown, href);
-      if (info.suspicious) setConfirm({ href, host: info.realHost, shown: shown.slice(0, 80), display: info.display.slice(0, 300) });
-      else void openExternal(href);
+      if (info.suspicious) {
+        checkedLink.current = a as HTMLElement;
+        setConfirm({ href, host: info.realHost, shown: shown.slice(0, 80), display: info.display.slice(0, 300) });
+      } else void openExternal(href);
     };
     doc.addEventListener('click', (e) => {
       const target = e.target as Element | null;
@@ -515,6 +660,7 @@ export function EmailFrame({ message, analysis, loadAttachment, directImages: di
         e.preventDefault();
         const open = doc.body.classList.toggle('fm-show-quote');
         chip.setAttribute('aria-expanded', open ? 'true' : 'false');
+        unsettle(); // the reader changed the content: it may shrink again
         schedule();
         return;
       }
@@ -571,6 +717,23 @@ export function EmailFrame({ message, analysis, loadAttachment, directImages: di
         img.removeAttribute('data-fm-cid');
       });
     }
+    // The email's body background runs under the inset too (no frame of another colour around it): visual.ts
+    // moved data-fm-body's inline background onto the frame's body; one the email's own CSS gives it (a class
+    // that was on <body>) is moved here — what the inline style set first wins, as it did on the wrapper.
+    if (theme !== 'native') {
+      const wrap = Array.from(body.children).find((c) => c.hasAttribute('data-fm-body')) as HTMLElement | undefined;
+      const cs = wrap ? win.getComputedStyle(wrap) : null;
+      const image = !!cs && !!cs.backgroundImage && cs.backgroundImage !== 'none';
+      const color = cs ? rgbOf(cs.backgroundColor) : null;
+      if (wrap && cs && (image || (color && color[3] > 0))) {
+        if (image && !body.style.getPropertyValue('background-image')) {
+          for (const p of ['background-image', 'background-size', 'background-position', 'background-repeat', 'background-origin', 'background-clip']) body.style.setProperty(p, cs.getPropertyValue(p));
+          body.classList.add('fm-painted');
+        }
+        if (color && color[3] > 0 && !body.style.getPropertyValue('background-color')) body.style.setProperty('background-color', cs.backgroundColor);
+        wrap.style.setProperty('background', 'none', 'important');
+      }
+    }
     if (theme !== 'paper') fixContrast(doc, theme === 'sender' ? [18, 18, 18, 1] : [19, 19, 22, 1]);
     const extras = doc.createElement('style');
     extras.textContent = frameExtrasCss(theme !== 'paper');
@@ -578,8 +741,24 @@ export function EmailFrame({ message, analysis, loadAttachment, directImages: di
     // Broken images: a neutral box with the alt text, at the image's intended size (a pixel just goes).
     let unavailableCount = 0;
     setUnavailable(0);
+    // A proxied image that failed is asked for again, later (the proxy turns a user's 19th waiting image away
+    // with 503 / Retry-After, which an <img> never honours by itself); after PROXY_RETRIES it is broken.
+    const proxyPrefix = `${window.location.origin}/api/mail/image?`;
+    const retries = new WeakMap<HTMLImageElement, number>();
     const broken = (img: HTMLImageElement): void => {
       if (disposed || !img.isConnected || !img.getAttribute('src') || img.hasAttribute('data-fm-blocked') || img.hasAttribute('data-fm-cid')) return;
+      const src = img.getAttribute('src') || '';
+      const tries = retries.get(img) ?? 0;
+      if (tries < PROXY_RETRIES && src.startsWith(proxyPrefix)) {
+        retries.set(img, tries + 1);
+        img.addEventListener('load', schedule, { once: true });
+        timers.push(
+          setTimeout(() => {
+            if (!disposed && img.isConnected) img.src = `${src.replace(/&r=\d$/, '')}&r=${tries + 1}`;
+          }, (tries + 1) * 2000 + Math.round(Math.random() * 1500)),
+        );
+        return;
+      }
       const w = intendedSize(img, 'width');
       const h = intendedSize(img, 'height');
       const alt = (img.getAttribute('alt') || '').trim();
@@ -590,10 +769,18 @@ export function EmailFrame({ message, analysis, loadAttachment, directImages: di
         box.setAttribute('role', 'img');
         box.setAttribute('aria-label', alt || 'Image unavailable');
         box.setAttribute('data-fm-broken', '');
-        box.textContent = alt;
-        if (w) box.style.width = `${w}px`;
-        if (w && h) box.style.aspectRatio = `${w} / ${h}`;
-        else if (h) box.style.height = `${h}px`;
+        // A small one (a social icon): an empty neutral square, the alt only in aria-label — no clipped glyphs.
+        const side = w && w < SMALL_ALT_BOX ? w : !w && h && h < SMALL_ALT_BOX ? h : 0;
+        if (side) {
+          box.classList.add('fm-alt-sq');
+          box.style.width = `${side}px`;
+          box.style.height = `${h && w ? Math.min(h, SMALL_ALT_BOX) : side}px`;
+        } else {
+          box.textContent = alt;
+          if (w) box.style.width = `${w}px`;
+          if (w && h) box.style.aspectRatio = `${w} / ${h}`;
+          else if (h) box.style.height = `${h}px`;
+        }
         img.replaceWith(box);
         unavailableCount++;
         setUnavailable(unavailableCount);
@@ -607,6 +794,25 @@ export function EmailFrame({ message, analysis, loadAttachment, directImages: di
       else if (img.getAttribute('src') && img.naturalWidth === 0) {
         if (typeof img.decode === 'function') img.decode().catch(() => broken(img));
         else broken(img);
+      }
+    }
+    // The email's own background picture (a gradient, an image) runs under the inset (visual.ts, `fm-painted`).
+    // When its first box is an image at the very top (a logo that hangs from the top edge — Mix), it stays
+    // flush, as Gmail shows it: no strip of the background above it.
+    if (body.classList.contains('fm-painted')) {
+      const inset = parseFloat(win.getComputedStyle(body).paddingTop) || 0;
+      const walker = doc.createTreeWalker(body, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+      for (let n = walker.nextNode(), budget = 400; n && budget-- > 0; n = walker.nextNode()) {
+        if (n.nodeType === Node.TEXT_NODE) {
+          // visible text first: the inset stays
+          if (n.nodeValue?.trim() && n.parentElement?.getClientRects().length) break;
+          continue;
+        }
+        if ((n as Element).localName !== 'img') continue;
+        const r = (n as Element).getBoundingClientRect();
+        if (r.width < 1 || r.height < 1) continue;
+        if (r.top <= inset + 1) body.style.setProperty('padding-top', '0', 'important');
+        break;
       }
     }
     const RO = (win as unknown as { ResizeObserver?: typeof ResizeObserver }).ResizeObserver ?? ResizeObserver;
@@ -645,17 +851,22 @@ export function EmailFrame({ message, analysis, loadAttachment, directImages: di
   }, []);
 
   // Designed mail on a phone: full-bleed, out of the thread's indentation and the card padding (the sender
-  // row stays above). Applied to the DOM before paint; conversational mail keeps the card layout.
+  // row stays above). Applied to the DOM before paint; conversational mail keeps the card layout. Inside a
+  // message card that declares itself the bleed host (`data-fm-bleed-host`), the whole card bleeds and is
+  // marked `data-bleed` — its chrome (background, padding, border) goes (globals.css), so its calendar card,
+  // the frame and its Copy / Listen bar share one left edge instead of the card's box showing behind the paper.
   const bleed = theme !== 'native';
   useLayoutEffect(() => {
-    const el = outerRef.current;
-    if (!el) return;
+    const own = outerRef.current;
+    if (!own) return;
+    const el = own.closest<HTMLElement>('[data-fm-bleed-host]') ?? own;
     const apply = (): void => {
       const box = bleed ? bleedBox(el) : null;
       const left = box ? `${box.left}px` : '';
       const width = box ? `${box.width}px` : '';
       if (el.style.marginLeft !== left) el.style.marginLeft = left;
       if (el.style.width !== width) el.style.width = width;
+      if (el.hasAttribute('data-bleed') !== !!box) el.toggleAttribute('data-bleed', !!box);
     };
     apply();
     if (!bleed) return;
@@ -667,6 +878,7 @@ export function EmailFrame({ message, analysis, loadAttachment, directImages: di
       window.removeEventListener('resize', apply);
       el.style.marginLeft = '';
       el.style.width = '';
+      el.removeAttribute('data-bleed');
     };
   }, [bleed]);
 
@@ -712,6 +924,7 @@ export function EmailFrame({ message, analysis, loadAttachment, directImages: di
         <LinkCheck
           check={confirm}
           onCancel={closeConfirm}
+          returnFocus={refocusLink}
           onOpen={() => {
             const href = confirm.href;
             setConfirm(null);

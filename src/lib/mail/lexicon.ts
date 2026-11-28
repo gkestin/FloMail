@@ -139,7 +139,7 @@ export function isBanner(text: string): boolean {
 /** Marketing / transactional footers. Each hit is evidence; a footer block usually has 1–3. */
 const FOOTER_RES: RegExp[] = [
   /\bunsubscribe\b|\bopt[- ]?out\b|\bmanage (your )?(email )?(preferences|subscriptions?|notifications?|settings)\b|\bupdate (your )?(email )?preferences\b|\bemail preferences\b|\bsubscription (preferences|settings)\b|\bnotification settings\b/i,
-  /\byou('re| are) receiving this( e-?mail| message)?\b|\byou('re| are) receiving [\w\s-]{0,40}(e-?mails?|notifications?|messages?|updates)\b|\bthis (e-?mail|message) was (intended|meant) for\b|\byou('ve| have)? ?(received|got) this( [\w-]+){0,3} (e-?mail|message|announcement|notice|notification)\b|\bmandatory service announcement\b|\bthis is a (service|transactional|account)(-related)? (e-?mail|message|announcement)\b|\bwill (occasionally |periodically )?send you (service|account)[- ]related\b|\bthis (e-?mail|message) was sent (to|by)\b|\bsent to [\w.+-]+@[\w.-]+\b|\bbecause you (signed up|subscribed|are (a |an )?(member|subscriber|customer|user)|opted in|registered)\b/i,
+  /\byou('re| are) receiving this( e-?mail| message)?\b|\byou('re| are) receiving [\w\s-]{0,40}(e-?mails?|notifications?|messages?|updates)\b|\bthis (e-?mail|message) was (intended|meant) for\b|\byou('ve| have)? ?(received|got) this( [\w-]+){0,3} (e-?mail|message|announcement|notice|notification)\b|\bmandatory service announcement\b|\bthis is a (service|transactional|account|system|an automated|automated|automatic|auto-generated|system-generated)(-related)? (e-?mail|message|announcement|notification)\b|\b(change|update|manage) how you receive (these|our|this|marketing) (e-?mails?|messages?|newsletters?)\b|\bwill (occasionally |periodically )?send you (service|account)[- ]related\b|\bthis (e-?mail|message) was sent (to|by)\b|\bsent to [\w.+-]+@[\w.-]+\b|\bbecause you (signed up|subscribed|are (a |an )?(member|subscriber|customer|user)|opted in|registered)\b/i,
   /©|\(c\)\s*\d{4}|\bcopyright\b|\ball rights reserved\b/i,
   /\bprivacy (policy|notice|statement)\b|\bterms (of (service|use)|and conditions)\b|\bcookie policy\b/i,
   /\bview (this|it|the)? ?(e-?mail|message|newsletter)? ?(in|on) (your|a|the)? ?(web )?browser\b|\bview (it )?online\b|\bview as (a )?web ?page\b|\bhaving trouble (viewing|reading)\b|\bcan'?t see (this|the images)\b/i,
@@ -190,6 +190,8 @@ export function isMeaninglessAlt(alt: string): boolean {
   if (t.length <= 200 && /^[a-z0-9]+(?:-[a-z0-9]+){2,}$/.test(t)) return true;
   if (/[-_ ](image|img|banner|hero|graphic|header|footer|icon|logo)\d*$/i.test(t) && !/\s/.test(t.replace(/[-_ ](image|img|banner|hero|graphic|header|footer|icon|logo)\d*$/i, ''))) return true;
   if (/^(img|dsc|pxl|photo|screenshot)[-_ ]?\d+/i.test(t)) return true;
+  // avatars and badges ("Dana Ruiz's Profile Picture", "profile photo", "badge", "sale")
+  if (t.length <= 80 && /(['’]s )?(profile (picture|photo|image)|avatar|headshot)$|^(header )?profile (photo|picture)$|^(badge|sale|new|hot|star|stars|rating)$/i.test(t)) return true;
   // layout descriptions ("Header for shipment tracker", "Footer background", "Spacer image")
   if (t.length <= 50 && /^(header|footer|banner|spacer|divider|separator|background|bg|border|shadow|corner)\b( (image|img|graphic|for|of|line|top|bottom|left|right)\b.*)?$/i.test(t)) return true;
   if (/^\d+\s*x\s*\d+$/i.test(t)) return true;
@@ -203,12 +205,14 @@ const TRACKER_HOST_RE =
 const TRACKER_PATH_RE = /\/(open|opens|o|track|tracking|pixel|beacon|wf\/open|e\/o|ss\/o|imp|impression|trk|tr)(\.gif|\.png|\.jpg|\.php|\.aspx)?(\/|\?|$)|[?&](open|track|pixel|beacon)=|\/open\.aspx|\/t\.gif|\/p\.gif|\/1x1\.(gif|png)|\/spacer\.gif/i;
 
 export function isTrackerUrl(url: string): boolean {
+  if (url.length > 4000) return false;
   let u: URL;
   try {
     u = new URL(url);
   } catch {
     return false;
   }
+  if (u.hostname.length > 253) return false; // not a real host name
   if (TRACKER_HOST_RE.test(u.hostname) && TRACKER_PATH_RE.test(u.pathname + u.search)) return true;
   if (/^(open|opens|pixel|track|tracking|trk|beacon)\./i.test(u.hostname)) return true;
   return /\/(wf\/open|e\/o\/|ss\/o\/|open\.aspx|track\/open|o\/[A-Za-z0-9_-]{6,}\.gif)/i.test(u.pathname);

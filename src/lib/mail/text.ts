@@ -34,7 +34,13 @@ function blockText(b: MailBlock, forAgent: boolean): string {
       if (forAgent && b.links?.length) {
         for (const l of b.links.slice(0, 12)) {
           const info = linkInfo(l.text, l.href);
-          if (!info.realHost || l.text.includes(info.realHost) || /^https?:/i.test(l.text)) continue;
+          if (!info.realHost) continue;
+          // a link whose text names another site: say so plainly, so "is this legit?" can be answered
+          if (info.suspicious) {
+            t = t.replace(l.text, `${l.text} (→ ${info.realHost} — NOT the site its text names)`);
+            continue;
+          }
+          if (l.text.includes(info.realHost) || /^https?:/i.test(l.text)) continue;
           t = t.replace(l.text, `${l.text} (${info.realHost})`);
         }
       }

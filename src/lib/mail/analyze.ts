@@ -119,9 +119,10 @@ function reflowPre(blocks: MailBlock[], fromName?: string): MailBlock[] {
   for (const b of blocks) {
     if (b.kind === 'code' && (b.zone === 'body' || b.zone === 'forward')) {
       const lines = b.text.split('\n');
-      const aligned = lines.filter((l) => / {3,}\S/.test(l.trimStart()) || /[│┌└├═║|]/.test(l)).length;
+      // "   x" (3 spaces then a non-space) is the same test as / {3,}\S/, without its quadratic backtracking
+      const aligned = lines.filter((l) => / {3}\S/.test(l.trimStart()) || /[│┌└├═║|]/.test(l)).length;
       if (aligned < Math.max(2, lines.length * 0.4)) {
-        out.push(...analyzePlain(b.text, { fromName }).map((x) => ({ ...x, zone: x.zone === 'body' ? b.zone : x.zone })));
+        for (const x of analyzePlain(b.text, { fromName })) out.push({ ...x, zone: x.zone === 'body' ? b.zone : x.zone });
         continue;
       }
     }
@@ -172,7 +173,7 @@ export function analyzeMessage(message: AnalyzableMessage): MailDoc & { html?: H
     // Never let one hostile or broken email take the screen (or the server's read plan) down: read it
     // as plain text. The visual falls back to the plain body too (no `html`).
     console.warn('[mail] analysis failed; plain-text fallback', e instanceof Error ? e.message : e);
-    const plain = fullText || fullHtml.replace(/<style[\s\S]*?<\/style>|<script[\s\S]*?<\/script>/gi, ' ').replace(/<[^>]*>/g, ' ');
+    const plain = fullText || stripTags(fullHtml.slice(0, MAX_HTML_CHARS));
     const blocks = plain
       .slice(0, 50_000)
       .split(/\n\s*\n/)
@@ -185,6 +186,27 @@ export function analyzeMessage(message: AnalyzableMessage): MailDoc & { html?: H
   return doc;
 }
 
+/** Tags out, <style>/<script> bodies out — linear (indexOf, and a tag pattern that can't backtrack across "<"). */
+function stripTags(html: string): string {
+  let out = '';
+  let i = 0;
+  const lower = html.toLowerCase();
+  while (i < html.length) {
+    const s = lower.indexOf('<style', i);
+    const k = lower.indexOf('<script', i);
+    const next = s < 0 ? k : k < 0 ? s : Math.min(s, k);
+    if (next < 0) {
+      out += html.slice(i);
+      break;
+    }
+    out += html.slice(i, next);
+    const close = lower.indexOf(next === s ? '</style' : '</script', next);
+    if (close < 0) break;
+    i = close + 8;
+  }
+  return out.replace(/<[^<>]*>/g, ' ');
+}
+
 function analyze(message: AnalyzableMessage, html: string, text: string): MailDoc & { html?: HtmlAnalysis } {
   const fromName = message.from?.name || message.from?.email?.split('@')[0];
   const ctx = { subject: message.subject, fromName, fromEmail: message.from?.email, hasUnsubscribe: !!message.listUnsubscribe };
@@ -193,7 +215,8 @@ function analyze(message: AnalyzableMessage, html: string, text: string): MailDo
     const a = analyzeHtml(html, ctx);
     let blocks = structure(dedupeRuns(reflowPre(a.blocks, fromName)));
     // An HTML part with (almost) no text next to a real plain-text part: read the plain text, show the HTML.
-    const junkText = /[{;]\s*\n?\s*[a-z-]+\s*:\s*[^;{}]+;|@media|@font-face/i.test(text);
+    // CSS leaked into the text part. Linear: no overlapping whitespace quantifiers, first 20 KB only.
+    const junkText = /[{;]\s*[a-z-]+\s*:\s*[^;{}\s][^;{}]*;|@media|@font-face/i.test(text.slice(0, 20_000));
     if (authorChars(blocks) < 20 && text.trim().length >= 50 && !/<[a-z][\s\S]*>/i.test(text) && !junkText) {
       const plainBlocks = structure(analyzePlain(text, ctx));
       // ESPs generate a text part for image-only mail that is just its links: not worth reading.

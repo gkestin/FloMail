@@ -9,6 +9,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -70,10 +71,53 @@ function message(headers, part) {
   return `${serializeHeaders(h)}\r\n\r\n${part.body}\r\n`;
 }
 const rfc2047 = (s) => `=?UTF-8?B?${Buffer.from(s, 'utf8').toString('base64')}?=`;
-// 1×1 transparent GIF and a small "photo" (a 2×2 PNG) — real bytes so cid images decode.
+// 1×1 transparent GIF and a "photo" big enough to judge a thumbnail by — real bytes so cid images decode.
 const GIF_1x1 = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
-const PNG_2x2 = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP4z8DwnwEIGP4zMDAAAA0VA/1Yk6PyAAAAAElFTkSuQmCC', 'base64');
 const PDF_TINY = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n');
+
+/** A truecolour PNG from a pixel function (deterministic: same bytes on every build). */
+const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  return c >>> 0;
+});
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (const b of buf) c = CRC_TABLE[(c ^ b) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+function pngChunk(type, data) {
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length);
+  const body = Buffer.concat([Buffer.from(type, 'latin1'), data]);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(body));
+  return Buffer.concat([len, body, crc]);
+}
+function png(width, height, pixel) {
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr.set([8, 2, 0, 0, 0], 8); // 8-bit RGB, no interlace
+  const raw = Buffer.alloc((width * 3 + 1) * height);
+  for (let y = 0; y < height; y++) {
+    const row = y * (width * 3 + 1); // filter byte 0 (none) at the start of each row
+    for (let x = 0; x < width; x++) raw.set(pixel(x, y), row + 1 + x * 3);
+  }
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), pngChunk('IHDR', ihdr), pngChunk('IDAT', zlib.deflateSync(raw, { level: 9 })), pngChunk('IEND', Buffer.alloc(0))]);
+}
+// "Main hall with round tables": a warm wall over a wooden floor, three round tables — 360×240.
+const HALL_PNG = png(360, 240, (x, y) => {
+  const tables = [90, 180, 270].some((cx) => ((x - cx) / 34) ** 2 + ((y - 178) / 12) ** 2 <= 1);
+  if (tables) return [250, 250, 246];
+  if (y < 150) {
+    const t = y / 150;
+    const window = y > 30 && y < 110 && (x % 90) > 30 && (x % 90) < 60;
+    return window ? [196, 222, 240] : [Math.round(214 - 30 * t), Math.round(190 - 34 * t), Math.round(160 - 40 * t)];
+  }
+  const t = (y - 150) / 90;
+  return [Math.round(150 - 40 * t + ((x >> 4) % 2) * 8), Math.round(102 - 30 * t), Math.round(62 - 20 * t)];
+});
 
 const fixtures = {};
 const add = (name, text) => {
@@ -167,7 +211,7 @@ add(
           'text/html',
           `<html><head><meta http-equiv="content-type" content="text/html; charset=utf-8"></head><body style="overflow-wrap: break-word; -webkit-nbsp-mode: space; line-break: after-white-space;">See below — what do you think of the main hall?<br id="lineBreakAtBeginningOfMessage"><div><br><blockquote type="cite"><div>Begin forwarded message:</div><br class="Apple-interchange-newline"><div style="margin-top: 0px; margin-right: 0px; margin-bottom: 0px; margin-left: 0px;"><span style="font-family: -webkit-system-font, Helvetica Neue, Helvetica, sans-serif; color:rgba(0, 0, 0, 1.0);"><b>From: </b></span><span style="font-family: -webkit-system-font, Helvetica Neue, Helvetica, sans-serif;">Lena Fischer &lt;lena@venue.example&gt;<br></span></div><div style="margin-top: 0px; margin-right: 0px; margin-bottom: 0px; margin-left: 0px;"><span style="font-family: -webkit-system-font, Helvetica Neue, Helvetica, sans-serif; color:rgba(0, 0, 0, 1.0);"><b>Subject: </b></span><span style="font-family: -webkit-system-font, Helvetica Neue, Helvetica, sans-serif;"><b>Venue photos</b><br></span></div><div style="margin-top: 0px; margin-right: 0px; margin-bottom: 0px; margin-left: 0px;"><span style="font-family: -webkit-system-font, Helvetica Neue, Helvetica, sans-serif; color:rgba(0, 0, 0, 1.0);"><b>Date: </b></span><span style="font-family: -webkit-system-font, Helvetica Neue, Helvetica, sans-serif;">November 3, 2026 at 4:12:09 PM CST<br></span></div><div style="margin-top: 0px; margin-right: 0px; margin-bottom: 0px; margin-left: 0px;"><span style="font-family: -webkit-system-font, Helvetica Neue, Helvetica, sans-serif; color:rgba(0, 0, 0, 1.0);"><b>To: </b></span><span style="font-family: -webkit-system-font, Helvetica Neue, Helvetica, sans-serif;">Sam Rivera &lt;sam@example.org&gt;, Events &lt;events@example.org&gt;<br></span></div><br><div><div>Hi Sam,</div><div><br></div><div>Here is the main hall set up for 120 guests.</div><div><img src="cid:hall-photo@venue.example" alt="Main hall with round tables" width="480"></div><div>The rate is €2.400 per day, including AV.</div><div><br></div><div>Best,<br>Lena</div></div></div></blockquote></div><br><div>Sent from my iPhone</div></body></html>`,
         ),
-        leaf('image/png', PNG_2x2, { enc: 'b64', filename: 'hall.png', inline: true, cid: 'hall-photo@venue.example' }),
+        leaf('image/png', HALL_PNG, { enc: 'b64', filename: 'hall.png', inline: true, cid: 'hall-photo@venue.example' }),
       ]),
       leaf('application/pdf', PDF_TINY, { enc: 'b64', filename: 'Venue rates 2027.pdf' }),
     ]),
