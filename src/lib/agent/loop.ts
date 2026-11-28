@@ -217,6 +217,10 @@ export function mergeFocus(current: SessionFocus, patch: Partial<SessionFocus>, 
   void _subject;
   void _resultsId;
   patch = clientPatch;
+  // `open` (M7): the client's list becomes the queue — a results set or a page card from before is gone, with its levels.
+  if (options.acceptQueue && (current.queueSource === 'results' || current.subject === 'results' || current.subject === 'page' || current.stack?.length)) {
+    current = { folder: current.folder, queue: [], index: -1, queueSource: 'folder' };
+  }
   if (current.queueSource === 'results' || current.subject === 'results' || current.subject === 'page') {
     // Opening an email by hand that is not in the results leaves them for the queue under them.
     const leaving = !!patch.threadId && patch.threadId !== current.threadId && !current.queue.includes(patch.threadId);
@@ -311,7 +315,7 @@ function buildContext(params: ContextParams, session: AgentSession, accessToken:
 }
 
 /** Fields another request may have changed meanwhile: the document wins unless this request set them. */
-const DOC_WINS_UNLESS_DIRTY = ['draft', 'focus', 'segment', 'receipts', 'lastOffer', 'readCursor', 'pendingBatch', 'results', 'lastList', 'previousVoiceSessionAt', 'web', 'page'] as const;
+const DOC_WINS_UNLESS_DIRTY = ['draft', 'focus', 'segment', 'receipts', 'lastOffer', 'readCursor', 'pendingBatch', 'results', 'lastList', 'previousVoiceSessionAt', 'voiceStartedAt', 'web', 'page'] as const;
 
 /**
  * What to store, given this request's session (`mine`) and the document as it
@@ -759,6 +763,13 @@ export function standingOffer(session: Pick<AgentSession, 'lastOffer' | 'focus' 
   return offer;
 }
 
+/** The offer a tap on its button accepts: the app's action offer with that id, within the time limit (M8). */
+export function tappedOffer(offer: LastOffer | undefined, ref: string | undefined, now: number): LastOffer | undefined {
+  if (!offer || offer.kind !== 'action') return undefined;
+  if (ref && ref !== offer.id) return undefined;
+  return now - offer.at > OFFER_TTL_MS ? undefined : offer;
+}
+
 /** The state block's line about a read of the page on screen (the email's own reading line does not cover it). */
 function pageReadingLines(session: AgentSession): string[] {
   const id = openPageId(session);
@@ -814,7 +825,10 @@ function beginTurn(state: TurnState): void {
   live.dirty.add('segment');
   live.dirty.add('receipts');
   if (session.lastOffer) {
-    state.offer = standingOffer(session, !!params.voice?.interrupted, now);
+    // The offer's own button (M8) is the user's explicit choice: only its id and the time limit count —
+    // a tap while the offer is still being spoken (the reply then counts as interrupted) still runs it.
+    const tap = params.event === 'card_action' && params.voice?.cardAction?.kind === 'accept_offer' ? params.voice.cardAction : undefined;
+    state.offer = tap ? tappedOffer(session.lastOffer, tap.ref, now) : standingOffer(session, !!params.voice?.interrupted, now);
     // The offer's button goes away now: accepted or not, an offer only stands for this one turn.
     if (session.lastOffer.kind === 'action' && ctx.mode === 'voice') ctx.emit({ type: 'offer', offer: null });
     ctx.patchSession({ lastOffer: undefined }); // an offer only stands for the very next turn
@@ -1332,6 +1346,10 @@ function noteVoiceSessionStart(ctx: AgentContext): Promise<void> {
   const now = ctx.now.getTime();
   const user = adminDb().doc(`users/${ctx.uid}`);
   void topUpPeople(ctx.uid, mailOf(ctx), ctx.userEmail, now);
+  // Only a NEW session moves "the last voice session" (M7): re-opening this one (a reload, the app
+  // coming back) keeps where "what's new" starts.
+  if (ctx.session.voiceStartedAt) return Promise.resolve();
+  ctx.patchSession({ voiceStartedAt: now });
   return user
     .get()
     .then((snap) => {

@@ -381,4 +381,52 @@ export async function run(h) {
     assert.deepEqual([undo.of('send_cancelled').length, undo.of('undone').length], [1, 0], 'the pending item first');
     assert.equal(doc(sid2).pendingSend, undefined);
   });
+
+  // ── M7: `open` clears results / page levels and only a new session moves lastVoiceSessionAt; M8: a tap on the offer while it is said ──
+  test('S9 · M7: mergeFocus on `open` — a results / page focus and its stack give way to the client\'s list', () => {
+    const results = { folder: 'inbox', subject: 'results', resultsId: 'res-a', queue: ['x', 'y'], index: -1, queueSource: 'results', handled: [], stack: [{ folder: 'inbox', threadId: 'p', queue: ['p'], index: 0, queueSource: 'voice', handled: [] }] };
+    const patch = { folder: 'inbox', threadId: 'n1', queue: ['n1', 'n2'], index: 0, queueSource: 'voice' };
+    const opened = loop.mergeFocus(results, patch, { acceptQueue: true });
+    assert.deepEqual(opened, { folder: 'inbox', threadId: 'n1', queue: ['n1', 'n2'], index: 0, queueSource: 'voice', handled: [] });
+    const page = { folder: 'inbox', subject: 'page', threadId: 'p', queue: ['p'], index: 0, queueSource: 'voice', stack: [{ folder: 'inbox', threadId: 'p', queue: ['p'], index: 0, queueSource: 'voice' }] };
+    assert.equal(loop.mergeFocus(page, patch, { acceptQueue: true }).subject, undefined);
+    assert.equal(loop.mergeFocus(results, { threadId: 'x' }).subject, 'email', 'without `open` a results walk keeps its levels');
+  });
+
+  await testAsync('S9 · M7: re-opening the same voice session neither keeps the old results card nor moves "the last voice session"', async () => {
+    const uid = 'u9v';
+    addThread('m7a', 'Dana Wu <dana@corp.com>', 'Numbers', 'The numbers are in.');
+    const sid = 'voice:s9-m7';
+    const before = Date.now() - 3 * 86_400_000;
+    store.set(`users/${uid}`, { lastVoiceSessionAt: before });
+    await turn({ uid, sessionId: sid, toolset: 'v2', event: 'open', focusPatch: focusOn('m7a'), voice: { attention: 'screen' } });
+    await new Promise((r) => setTimeout(r, 20));
+    const key = `users/${uid}/agentSessions/${sid}`;
+    const firstStart = store.get(`users/${uid}`).lastVoiceSessionAt;
+    assert.ok(firstStart > before && store.get(key).previousVoiceSessionAt === before && store.get(key).voiceStartedAt === firstStart);
+    // Leave a results card on screen, then re-open the session (a reload).
+    store.get(key).focus = { folder: 'inbox', subject: 'results', resultsId: 'res-old', queue: ['m7a'], index: -1, queueSource: 'results', handled: [], stack: [{ folder: 'inbox', threadId: 'm7a', queue: ['m7a'], index: 0, queueSource: 'voice', handled: [] }] };
+    const again = await turn({ uid, sessionId: sid, toolset: 'v2', event: 'open', focusPatch: focusOn('m7a'), voice: { attention: 'screen' } });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(again.of('results_closed').map((e) => e.id), ['res-old']);
+    assert.deepEqual([again.of('focus')[0].focus.subject, again.of('focus')[0].focus.stack, again.of('focus')[0].focus.queueSource], [undefined, undefined, 'voice']);
+    assert.equal(store.get(`users/${uid}`).lastVoiceSessionAt, firstStart, 'not rewritten by a re-open');
+    assert.equal(store.get(key).previousVoiceSessionAt, before, '"what\'s new" still starts at the previous session');
+  });
+
+  await testAsync('S9 · M8: tapping "Also archive 6" while the offer is still being said runs it (only the id and the time limit count); a stale or unknown id has expired', async () => {
+    for (const id of ['m8a', 'm8b']) addThread(id, 'Klarna <news@klarna.com>', `Deal ${id}`, 'Shop now.');
+    const sid = 'voice:s9-m8';
+    await turn({ sessionId: sid, toolset: 'v2', event: 'open', focusPatch: focusOn('m8a', ['m8a', 'm8b']), voice: { attention: 'eyes-free' } });
+    const plant = (extra = {}) => Object.assign(doc(sid), { lastOffer: { kind: 'action', id: 'off-m8', label: 'Also archive 1 from Klarna', action: { kind: 'accept_offer', ref: 'off-m8' }, run: { tool: 'archive_threads', args: { thread_ids: ['m8b'], who: 'Klarna' } }, at: Date.now(), threadId: 'm8a', ...extra } });
+    plant();
+    const tap = await turn({ sessionId: sid, toolset: 'v2', event: 'card_action', voice: { attention: 'eyes-free', interrupted: { spokenText: 'Unsubscribing from Klarna. Want me to' }, cardAction: { kind: 'accept_offer', ref: 'off-m8' } } });
+    assert.deepEqual(tap.of('action').map((e) => [e.action, e.threadIds]), [['batch', ['m8b']]], 'the tap runs it even though the offer was cut off');
+    assert.equal(loop.tappedOffer({ kind: 'action', id: 'off-1', at: 0 }, 'off-1', 61_000), undefined, 'past the time limit');
+    assert.equal(loop.tappedOffer({ kind: 'action', id: 'off-1', at: 0 }, 'off-2', 1000), undefined, 'another id');
+    assert.equal(loop.tappedOffer({ kind: 'read', at: 0 }, undefined, 1000), undefined, 'not an action offer');
+    plant({ at: Date.now() - 5 * 60_000 });
+    const stale = await turn({ sessionId: sid, toolset: 'v2', event: 'card_action', voice: { attention: 'eyes-free', cardAction: { kind: 'accept_offer', ref: 'off-m8' } } });
+    assert.deepEqual(stale.of('speak').map((e) => e.text), ['That offer has expired.']);
+  });
 }
