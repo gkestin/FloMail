@@ -111,6 +111,29 @@ svg{display:block}
 .desk .doc .in{padding:24px 32px 12px}.desk .body{font-size:16px;line-height:26px;max-width:66ch}
 
 
+
+/* §12 flow model: identity card + one stage */
+.idc{flex:none;margin:0 12px;background:var(--doc);border:1px solid var(--border);border-radius:18px;padding:14px 16px 14px}
+.idc .subj{margin-top:10px}
+.cat{display:inline-block;font-size:11px;font-weight:600;color:var(--t2);border:1px solid var(--border-2);border-radius:6px;padding:0 6px;line-height:18px;margin-top:8px}
+.stage{flex:1;min-height:0;margin:8px 12px 0;display:flex;flex-direction:column;overflow:hidden}
+.stage.conv{flex:0 1 auto;background:var(--lane);border:1px solid var(--border);border-radius:18px;padding:14px 16px}
+.stage.conv + .fixedacts{margin-top:auto}
+.sumlab{display:flex;align-items:center;gap:7px;font-size:12px;font-weight:600;color:var(--t3);letter-spacing:.02em}
+.sumtx{margin-top:8px;font-size:19px;line-height:29px;color:var(--t1)}
+.sumtx.muted{color:var(--t2)}
+.aff{display:flex;gap:8px;margin-top:16px}
+.aff button{height:38px;padding:0 14px;border-radius:999px;border:1px solid var(--border-2);font-size:13px;font-weight:500;color:var(--t1);display:flex;align-items:center;gap:7px}
+.chip1{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--t2);padding:9px 12px;border-radius:12px;background:var(--lane);border:1px solid var(--border);white-space:nowrap;overflow:hidden}
+.chip1 .tx{overflow:hidden;text-overflow:ellipsis}
+.qa{margin-top:14px;display:flex;flex-direction:column;gap:12px}
+.yl .lab,.al .lab{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--t3);font-weight:600;margin-bottom:3px}
+.yl{padding-left:10px;border-left:2px solid var(--border-2)}.yl.live{border-left-color:var(--accent)}
+.yl .tx{font-size:15px;line-height:22px;color:var(--t1)}
+.al .tx{font-size:16px;line-height:25px;color:var(--t1)}
+.bodydoc{flex:1;min-height:0;background:var(--doc);border:1px solid var(--border);border-radius:18px;padding:12px 16px;overflow:hidden;display:flex;flex-direction:column;gap:10px}
+.fixedacts{flex:none;margin:8px 12px 0;height:52px;display:flex;align-items:center;gap:4px;padding:0 4px;border-top:1px solid var(--border)}
+
 /* drafts: a document of their own, under a compact header of the email being answered */
 .replying{flex:none;margin:0 12px 8px;background:var(--doc);border:1px solid var(--border);border-radius:14px;display:flex;align-items:center;gap:10px;padding:9px 12px;font-size:13px;color:var(--t2)}
 .replying .av{width:24px;height:24px;font-size:11px}
@@ -199,6 +222,28 @@ P.sending={cap:'D5 · “Send it.” The undo lives on the draft that is being s
 P.sent={cap:'D6 · Sent: the draft folds away, the email comes back with a “Replied” mark, the lane keeps a one-line record.',
  html:()=>topBar()+doc({fade:true}).replace('9:14 AM · 2 msgs','9:14 AM · 3 msgs · Replied')+lane({one:'✓ Sent your reply to Maya · 9:42'})+dock({ind:'dot',st:'Listening'})};
 
+
+/* ---- §12 flow model ---- */
+const idc=(o={})=>`<div class="idc"><div class="who"><div class="av" style="background:${o.c||'#86efac'}">${o.i||'M'}</div><div><div class="wr"><div class="snd">${o.from||'Maya Chen'}</div><div class="meta">${o.meta||'9:14 AM · 2 msgs'}</div></div><div class="to">${o.to||'to you + 23 others'}</div></div></div><div class="subj">${o.subj||'December lab schedule + room change'}</div>${o.cat?`<span class="cat">${o.cat}</span>`:''}</div>`;
+const AILAB=(t)=>`<div class="sumlab">${MARK}${t}</div>`;
+const sumBlock=(on,muted)=>`${AILAB('AI summary')}<div class="sumtx ${muted?'muted':''}">${SUMMARY.map((x,i)=>`<span class="s ${i===on?'on':''}">${x}</span>`).join(' ')}</div>`;
+const affs=()=>`<div class="aff"><button>Show email · 2 min</button><button>▶ Read it</button></div>`;
+const fixedActs=(p='Archive')=>`<div class="fixedacts"><button class="btn p">${p}</button>${['Archive','Reply','Snooze'].filter(x=>x!==p).slice(0,2).map(x=>`<button class="btn">${x}</button>`).join('')}<button class="btn more">${ic('more')}</button></div>`;
+const chip1=(t)=>`<div class="chip1">${MARK}<b style="font-weight:600;color:var(--t3)">AI summary</b><span class="tx">· ${t}</span><span style="margin-left:auto;color:var(--t3)">›</span></div>`;
+const bodyParas=(on,mk)=>MAYA.paras.map((p,pi)=>{const a=on&&on[0]===pi?on[1]:-1;const m=mk&&mk[0]===pi?mk[1]:-1;return `<p class="${a>=0?'active':''} ${m>=0?'marked':''}">${sp(p,a,m)}</p>`}).join('');
+P.fa={cap:'A · Arrival: who + subject, and the AI summary as the only text — tinted as it is spoken. The email body is one tap away (“Show email”), not competing.',
+ html:()=>topBar()+idc({cat:'Needs you'})+`<div class="stage conv">${sumBlock(1)}${affs()}</div>`+fixedActs()+dock({ind:'spk',st:'Speaking',stop:true})};
+P.fa2={cap:'A, after: the summary stays (untinted) as your memory of what you just heard; decide from here — act, ask, show or read.',
+ html:()=>topBar()+idc({cat:'Needs you'})+`<div class="stage conv">${sumBlock(-1,true)}${affs()}</div>`+fixedActs()+dock({ind:'dot',st:'Listening'})};
+P.fe={cap:'E · Ask from here: the summary contracts to one line; your words, then the answer, take its place (tinted as spoken).',
+ html:()=>topBar()+idc({cat:'Needs you'})+`<div class="stage conv">${chip1('Maya’s update for the lab sections…')}<div class="qa"><div class="yl"><div class="lab">You</div><div class="tx">who’s Dana again?</div></div><div class="al"><div class="lab">${MARK}AI</div><div class="tx"><span class="s">Dana Ortiz, the course head.</span> <span class="s on">She approved the new writeup deadline.</span></div></div></div></div>`+fixedActs()+dock({ind:'spk',st:'Speaking',stop:true})};
+P.fc={cap:'C · “Show email”: the sender’s text takes the stage at full contrast; the summary is a one-line chip above it.',
+ html:()=>topBar()+idc({cat:'Needs you'})+`<div class="stage"><div class="bodydoc">${chip1('Maya’s update for the lab sections…')}<div class="body fade" style="margin-top:0">${bodyParas()}</div></div></div>`+fixedActs()+dock({ind:'dot',st:'Listening'})};
+P.fb={cap:'B · A short email is its own summary: shown and read in place, tinted; no AI summary.',
+ html:()=>topBar()+idc({i:'P',c:'#93c5fd',from:'Parth Nikumbh',meta:'2h · 3 msgs',to:'to you',subj:'Happy Thanksgiving!!!'})+`<div class="stage"><div class="bodydoc"><div class="body" style="margin-top:0"><p>Hi Greg,</p><p class="active"><span class="s">Happy Thanksgiving!</span> <span class="s on">Are you holding office hours next week, or are they moved because of the break?</span></p><p>Thanks,<br>Parth</p></div></div></div>`+fixedActs('Reply')+dock({ind:'spk',st:'Reading',stop:true})};
+P.fg={cap:'G · Revisit (previous / undo / reopen): as you left it, quietly — summary as one line, earlier exchange folded; nothing re-spoken in Brief.',
+ html:()=>topBar()+idc({cat:'Needs you'})+`<div class="stage conv">${chip1('Maya’s update for the lab sections…')}<div class="qa"><div class="ev">${MARK}<b>Earlier</b> · 1 question about Dana ›</div></div>${affs()}</div>`+fixedActs()+dock({ind:'dot',st:'Listening'})};
+
 const QUEUE=[['Maya Chen','December lab schedule + room change'],['Registrar','Final exam room assignments'],['Jordan Pike','Re: demo day equipment list'],['GitHub','[flomail] Dependabot alerts'],['Ana Ruiz','Coffee next week?']];
 const rail=()=>`<aside class="rail"><div class="b">FloMail · Voice</div><div class="lb">✓ 5 done</div><div class="lb">Queue</div>${QUEUE.map((q,i)=>`<div class="it ${i===0?'cur':''}"><div class="n">${q[0]}</div><div class="s">${q[1]}</div></div>`).join('')}</aside>`;
 const D={};
@@ -206,6 +251,8 @@ D.answer={html:()=>`<div class="desk">${rail()}<div class="dcol">${topBar()}${do
 D.reading={html:()=>`<div class="desk">${rail()}<div class="dcol">${topBar()}${doc({reading:true,on:[1,0]})}</div><div class="lcol">${lane({turns:[ai('Assistant · summary',SUMMARY,-1,true)]})}${dock({transport:true,st:'Reading · 1:10 left'})}</div></div>`};
 
 D.draft={html:()=>`<div class="desk">${rail()}<div class="dcol" style="display:flex;flex-direction:column">${topBar()}${draftDoc({body:DRAFT1.replace('Tuesday','<span class="chg">Wednesday</span>')}).replaceAll('margin:0 12px','margin:0')}</div><div class="lcol">${lane({live:true,turns:[ai('Assistant · summary',SUMMARY,-1,true),you('reply saying I’ll take a setup slot, Tuesday at 3'),ev('<b>Drafted a reply</b> · in the middle'),you('change Tuesday to Wednesday'),ev('<b>Updated the draft</b> · Tuesday → Wednesday'),ai('Assistant',['Now Wednesday at 3. Send it?'],0)]})}${dock({ind:'spk',st:'Speaking',stop:true})}</div></div>`};
+D.fa={html:()=>`<div class="desk" style="grid-template-columns:240px 1fr">${rail()}<div class="dcol" style="align-items:center"><div style="width:100%;max-width:760px;display:flex;flex-direction:column;flex:1;min-height:0">${topBar()}${idc({cat:'Needs you'}).replace('margin:0 12px','margin:0')}<div class="stage conv" style="margin:10px 0 0">${sumBlock(1)}${affs()}</div>${fixedActs()}${dock({ind:'spk',st:'Speaking',stop:true})}</div></div></div>`};
+D.fc={html:()=>`<div class="desk">${rail()}<div class="dcol">${topBar()}${idc({cat:'Needs you'}).replace('margin:0 12px','margin:0')}<div class="stage" style="margin:10px 0 0"><div class="bodydoc">${chip1('Maya’s update for the lab sections…')}<div class="body" style="margin-top:0">${bodyParas([1,0])}</div></div></div>${fixedActs()}</div><div class="lcol">${lane({turns:[ai('AI summary',SUMMARY,-1,true),you('who’s Dana again?'),ai('AI',['Dana Ortiz, the course head.','She approved the new writeup deadline.'],-1)]})}${dock({transport:true,st:'Reading · 1:10 left'})}</div></div>`};
 const q=new URLSearchParams(location.search), root=document.getElementById('root');
 const frame=(h)=>`<div class="phone"><div class="status"><span>9:41</span><span style="font-size:12px">▮▮▮ 100%</span></div>${h}<div class="home"><i></i></div></div>`;
 if(q.get('sheet')==='phone'){const keys=(q.get('only')||Object.keys(P).join(',')).split(',');root.innerHTML=`<div class="sheetview">${keys.map(k=>`<figure>${frame(P[k].html())}<figcaption>${P[k].cap}</figcaption></figure>`).join('')}</div>`;}

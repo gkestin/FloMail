@@ -176,3 +176,9 @@ Same model: the main column holds the identity card and the stage. In A/B/E/G/H 
 - The lane is the stage in A/E/H/G, so on phone it is not an overlay there — it sits directly under the identity card (the eye path is identity → summary). It becomes the overlay only when a document holds the stage.
 - Dimming applies only when a document holds the stage and the conversation is live (E′, D-interrupt).
 - "Show email" is the label of the expand affordance (not a chevron) — it says what you get.
+
+### 12.6 Details from the prototype pass
+- The conversation stage is **content-sized** (no large empty bordered box); the space under it stays plain background; the action bar stays fixed.
+- **Shown once applies to the summary too:** on desktop, when the conversation is in the side column, the summary lives there and the document shows **no** summary chip; the chip appears only where the conversation is not visible (phone with the lane collapsed).
+- The desktop lane follows §10.3 (labelled lines, no bubbles); the dock's reading status never wraps.
+- Prototype states for this section: `?sheet=phone&only=fa,fa2,fe,fc,fb,fg`, `?d=desktop&s=fa|fc`.
