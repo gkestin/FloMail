@@ -61,16 +61,19 @@ import { asData, plainLabel } from './text';
 import { findRun, joinRun, replayRun, runInterrupted, runKey, runSink, startRun, supersedeOrphans, type TurnRun } from './turn-runs';
 import { takeWarmThread } from './thread-cache';
 import { getTool, statusLabelFor, toolsForMode } from './tools';
+import { arriveAt, introLineFor } from './tools/focus';
 import type {
   AgentContext,
   AgentMode,
   AgentSession,
+  Earcon,
   HistoryToolCall,
   LastOffer,
   LedgerEntry,
   RecentTurn,
   SegmentBlock,
   SessionFocus,
+  SpeakKind,
   SpeakRef,
   ToolResult,
   UIEvent,
@@ -463,12 +466,21 @@ export function sealToolResult(name: string, content: string): string {
   return UNTRUSTED_RESULT_TOOLS.has(name) ? `<untrusted_data tool="${name}">\n${safe}\n</untrusted_data>` : safe;
 }
 
+/**
+ * Which email a tool call is ABOUT (docs/VOICE-V3.md §9.1): an explicit target
+ * (a card action's thread), else the focus thread when the call started; null = inbox level.
+ */
+function aboutThread(ctx: AgentContext, args: Record<string, unknown>): string | null {
+  return (typeof args.thread_id === 'string' && args.thread_id) || ctx.session.focus.threadId || null;
+}
+
 async function executeToolCall(ctx: AgentContext, call: HistoryToolCall): Promise<ToolResult> {
   const tool = getTool(call.name);
   if (!tool) return { content: `ERROR: Unknown tool "${plainLabel(call.name).slice(0, 60)}".` };
   if (tool.modes && !tool.modes.includes(ctx.mode)) return { content: `ERROR: "${call.name}" is not available in ${ctx.mode} mode.` };
   const label = statusLabelFor(tool, call.args);
-  ctx.emit({ type: 'tool_started', name: call.name, label });
+  const threadId = aboutThread(ctx, call.args);
+  ctx.emit({ type: 'tool_started', name: call.name, label, threadId });
   let result: ToolResult;
   try {
     result = await tool.execute(ctx, call.args);
@@ -478,7 +490,7 @@ async function executeToolCall(ctx: AgentContext, call: HistoryToolCall): Promis
   const summary = asData(result.content).slice(0, TOOL_SUMMARY_CHARS); // for the receipt chip: neutralised, without the data fence
   result = { ...result, content: sealToolResult(call.name, result.content) };
   const ok = !isFailure(result);
-  ctx.emit({ type: 'tool_finished', name: call.name, label, ok, summary });
+  ctx.emit({ type: 'tool_finished', name: call.name, label, ok, summary, threadId });
   if (!ok) console.warn('[agent/loop] tool failed', call.name, result.content);
   return result;
 }
@@ -492,13 +504,28 @@ function maybeEmitModelNotice(ctx: AgentContext, notice: string | undefined): vo
   ctx.emit({ type: 'notice', text: notice });
 }
 
-/** A line the model did not write. Voice: a `speak` event (also the caption). Text: plain assistant text. */
-function say(state: TurnState, text: string, kind: 'canned' | 'intro' = 'canned', ref?: SpeakRef): void {
+/**
+ * A line the model did not write. Voice: a `speak` event (also the caption);
+ * an `ack` may be sound only ('' + earcon). Text: plain assistant text (acks are
+ * voice only). Every word said is recorded as what the agent said this turn.
+ */
+function say(state: TurnState, text: string, kind: SpeakKind = 'canned', ref?: SpeakRef, earcon?: Earcon): void {
   const line = text.trim();
-  if (!line) return;
-  if (state.ctx.mode === 'voice') state.ctx.emit(ref ? { type: 'speak', text: line, kind, ref } : { type: 'speak', text: line, kind });
-  else state.ctx.emit({ type: 'assistant_text', text: line, final: true });
-  state.spoken.push(line);
+  if (!line && !(earcon && state.ctx.mode === 'voice')) return;
+  if (state.ctx.mode === 'voice') {
+    state.ctx.emit({ type: 'speak', text: line, kind, ...(ref ? { ref } : {}), ...(earcon ? { earcon } : {}) });
+  } else if (kind !== 'ack') {
+    state.ctx.emit({ type: 'assistant_text', text: line, final: true });
+  } else {
+    return;
+  }
+  if (line) state.spoken.push(line);
+}
+
+/** Speaks what a tool left for after tool_finished: its canned line(s), then the intro of the email now in focus. */
+function sayToolEnding(state: TurnState, spoken: string[], intro: ToolResult['intro']): void {
+  if (spoken.length) say(state, spoken.join(' '));
+  if (intro) say(state, intro.text, 'intro', { threadId: intro.threadId });
 }
 
 // ---------------------------------------------------------------------------
@@ -644,8 +671,10 @@ async function runToolCalls(state: TurnState, calls: HistoryToolCall[]): Promise
   const focusBefore = ctx.session.focus.threadId;
   const outcomes: ToolOutcome[] = [];
   const canned: string[] = [];
+  let intro: ToolResult['intro'];
   let endTurn = false;
   let interrupted = false;
+  const said = state.spoken.length;
   for (const call of calls) {
     const skip = await whyNotRun(state, call, ctx.session.focus.threadId !== focusBefore, endTurn);
     if (skip) {
@@ -660,15 +689,18 @@ async function runToolCalls(state: TurnState, calls: HistoryToolCall[]): Promise
     if (result.endTurn) {
       endTurn = true;
       if (result.spoken) canned.push(result.spoken);
+      if (result.intro) intro = result.intro;
     }
     if (TOOLS_THAT_SHOW_THE_DRAFT.has(call.name) && !isFailure(result) && ctx.session.draft) {
       ctx.session.segment.draftSig = draftSignature(ctx.session.draft);
     }
   }
-  // Speak first: the canned line must not wait for bookkeeping.
-  if (endTurn) say(state, canned.join(' '));
+  // Speak first: the canned line and the intro must not wait for bookkeeping.
+  if (endTurn) sayToolEnding(state, canned, intro);
   await handover(state, focusBefore, outcomes, endTurn || interrupted);
-  if (endTurn && canned.length) appendAssistant(ctx.session.segment, canned.join(' '));
+  // What the app said for the tools (acks, canned lines, the intro) is the assistant's words of this turn.
+  const appSaid = state.spoken.slice(said).join(' ');
+  if (endTurn && appSaid) appendAssistant(ctx.session.segment, appSaid);
   return endTurn || interrupted;
 }
 
@@ -684,6 +716,8 @@ async function runModelSteps(state: TurnState, system: string): Promise<void> {
     if (params.signal?.aborted) break;
     let partial = '';
     const callStartedAt = Date.now();
+    // Attribution: the model's words of this step are about the email in focus when the step started.
+    const about = ctx.session.focus.threadId ?? null;
     let step: ModelStep;
     try {
       step = await provider.step({
@@ -697,7 +731,7 @@ async function runModelSteps(state: TurnState, system: string): Promise<void> {
         maxTokens: MAX_TOKENS,
         signal: params.signal,
         onText: (delta) => {
-          ctx.emit({ type: 'assistant_text', text: delta, final: false });
+          ctx.emit({ type: 'assistant_text', text: delta, final: false, threadId: about });
           params.onSpokenDelta?.(!partial && state.spoken.length ? ` ${delta}` : delta);
           partial += delta;
         },
@@ -710,7 +744,7 @@ async function runModelSteps(state: TurnState, system: string): Promise<void> {
     }
     timer.modelCall(resolved.modelId, step, callStartedAt);
     if (step.text) {
-      ctx.emit({ type: 'assistant_text', text: step.text, final: true });
+      ctx.emit({ type: 'assistant_text', text: step.text, final: true, threadId: about });
       state.spoken.push(step.text);
     }
     const index = appendAssistant(seg, step.text, step.toolCalls);
@@ -775,9 +809,11 @@ async function runReflexTool(state: TurnState, call: HistoryToolCall): Promise<T
   const startedAt = Date.now();
   const result = await executeToolCall(ctx, call);
   timer.tool(Date.now() - startedAt);
-  say(state, result.spoken ?? (isFailure(result) ? speakableFailure(result.content) : ''));
+  const canned = result.spoken ?? (isFailure(result) ? speakableFailure(result.content) : '');
+  sayToolEnding(state, canned ? [canned] : [], result.intro);
   const focusNow = ctx.session.focus.threadId;
-  if (!result.endTurn && focusNow && focusNow !== focusBefore) {
+  if (!result.intro && !result.endTurn && focusNow && focusNow !== focusBefore) {
+    // No model here to introduce the email that came on screen: its intro is written now (fast model, or code).
     const intro = await introNow(ctx, focusNow);
     if (intro) say(state, intro, 'intro', { threadId: focusNow });
   }
@@ -853,10 +889,13 @@ async function runEventTurn(state: TurnState, event: VoiceTurnEvent): Promise<vo
   const seg = ctx.session.segment;
   const threadId = ctx.session.focus.threadId;
   const alreadyCovered = seg.messages.length > 0;
-  if (event === 'focus_changed' && (!threadId || alreadyCovered)) return;
+  if (event === 'focus_changed' && !threadId) return;
+  // The card of the email on screen comes first (its intro, if any, follows).
+  const arrival = threadId ? await arriveAt(ctx, threadId) : undefined;
+  if (event === 'focus_changed' && alreadyCovered) return;
   if (!threadId) say(state, await briefLine(ctx.uid, ctx.now.getTime()));
   else if (alreadyCovered) say(state, READY_LINE);
-  else say(state, (await introNow(ctx, threadId)) ?? READY_LINE, 'intro', { threadId });
+  else say(state, introLineFor(arrival) ?? (await introNow(ctx, threadId)) ?? READY_LINE, 'intro', { threadId });
   const lead = await ensureOpened(state);
   appendUserBlocks(seg, [...lead, textBlock(EVENT_NOTES[event])]);
   appendAssistant(seg, state.spoken.join(' '));
@@ -994,6 +1033,7 @@ async function executeTurn(params: RunTurnParams, turnId: string | undefined, ru
       }
       live.turnId = turnId;
       const state: TurnState = { ctx, live, params, timer, spoken: out.spoken, background: [], run };
+      ctx.say = (line) => say(state, line.text, line.kind, line.ref, line.earcon);
       out.session = ctx.session;
       await runInContext(state);
     });

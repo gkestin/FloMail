@@ -864,7 +864,8 @@ let first;
 await testAsync('loop · model reply: events, request layout, one THREAD OPENED block, state leads the utterance', async () => {
   const t = await turn({ userText: 'What is this about?', focusPatch: { folder: 'inbox', threadId: 't1', queue: ['t1', 't2', 't3'], index: 0, queueSource: 'folder' } }, [{ text: 'Sarah wants to meet about the budget.' }]);
   assert.deepEqual(t.types, ['assistant_text', 'assistant_text', 'turn_metrics', 'turn_done']);
-  assert.deepEqual(t.events[1], { type: 'assistant_text', text: 'Sarah wants to meet about the budget.', final: true });
+  assert.deepEqual(t.events[1], { type: 'assistant_text', text: 'Sarah wants to meet about the budget.', final: true, threadId: 't1' });
+  assert.equal(t.events[0].threadId, 't1', 'streamed deltas are attributed to the email they are about');
   const metrics = t.of('turn_metrics')[0].metrics;
   assert.equal(metrics.path, 'model');
   assert.equal(metrics.modelCalls, 1);
@@ -924,10 +925,15 @@ await testAsync('loop · mid-turn focus change: the next thread is appended afte
   assert.match(answer.content[1].text, /Are you free for lunch on Friday\?/);
   assert.deepEqual(answer.content[1].cache_control, { type: 'ephemeral' });
   assert.equal(request.countBreakpoints(two), 3);
-  const order = ['tool_started', 'action', 'focus', 'navigate', 'tool_finished', 'turn_metrics', 'turn_done'].map((type) => t.types.indexOf(type));
-  assert.deepEqual(order, [...order].sort((a, b) => a - b));
-  assert.ok(order.every((i) => i >= 0));
-  assert.ok(t.types.lastIndexOf('assistant_text') > t.types.indexOf('tool_finished'));
+  // VOICE-UX §16.1: tool_started → action → speak{ack, earcon} → focus → navigate → item → tool_finished → the model's intro
+  assert.deepEqual(t.types, ['tool_started', 'action', 'speak', 'focus', 'navigate', 'item', 'tool_finished', 'assistant_text', 'assistant_text', 'turn_metrics', 'turn_done']);
+  assert.deepEqual(t.of('speak')[0], { type: 'speak', text: 'Archived.', kind: 'ack', ref: { threadId: 't1' }, earcon: 'done' });
+  assert.deepEqual([t.of('tool_started')[0].threadId, t.of('tool_finished')[0].threadId], ['t1', 't1'], 'tool events are about the email in focus when the call started');
+  assert.deepEqual(t.of('assistant_text').map((e) => e.threadId), ['t2', 't2'], 'the intro the model writes is about the NEW email');
+  const card = t.of('item')[0].header;
+  assert.deepEqual([card.threadId, card.from, card.subject, card.latestMessageId, card.inInbox, card.messageCount, card.position], ['t2', { name: 'Bob Stone', email: 'bob@corp.com' }, 'Lunch on Friday', 't2-m1', true, 1, { index: 1, total: 2 }]);
+  assert.equal(card.gist, undefined, 'no cached intro: the card arrives with its header only');
+  assert.match(answer.content[0].content, /The app has already confirmed the action to the user — do not confirm it\./);
   assert.deepEqual(t.of('navigate')[0].target, { kind: 'thread', threadId: 't2' });
   assert.equal(t.of('turn_metrics')[0].metrics.modelCalls, 2);
   assert.equal(modifyCalls(), 1);
@@ -972,9 +978,12 @@ await testAsync('loop · model + tool with a canned continuation: ONE model call
   const t = await turn({ userText: 'This one can go to the archive too' }, [{ toolCalls: [{ id: 'toolu_a2', name: 'archive_email', args: {} }] }]);
   assert.equal(t.calls.length, 1);
   assert.equal(plain(t.calls[0].messages.slice(0, first.messages.length)), plain(first.messages));
-  assert.deepEqual(t.types, ['tool_started', 'action', 'focus', 'navigate', 'tool_finished', 'speak', 'turn_metrics', 'turn_done']);
-  const canned = "Archived — 'Lunch on Friday' from Bob Stone. From Carol: the contract is ready to sign.";
-  assert.deepEqual(t.of('speak')[0], { type: 'speak', text: canned, kind: 'canned' });
+  assert.deepEqual(t.types, ['tool_started', 'action', 'speak', 'focus', 'navigate', 'item', 'tool_finished', 'speak', 'turn_metrics', 'turn_done']);
+  assert.deepEqual(t.of('speak'), [
+    { type: 'speak', text: 'Archived.', kind: 'ack', ref: { threadId: 't2' }, earcon: 'done' },
+    { type: 'speak', text: 'From Carol: the contract is ready to sign.', kind: 'intro', ref: { threadId: 't3' } },
+  ], 'the ack and the intro are two segments, never one string; no title is said');
+  const canned = 'Archived. From Carol: the contract is ready to sign.';
   assert.equal(t.result.spokenText, canned);
   assert.equal(t.of('turn_metrics')[0].metrics.modelCalls, 1);
   const session = await getSession('u1', 'voice:test');
@@ -988,10 +997,10 @@ await testAsync('loop · model + tool with a canned continuation: ONE model call
 await testAsync('loop · reflex: no model call, same tool + events + history; end of the queue is said', async () => {
   const t = await turn({ userText: 'Archive it.', voice: { turnId: 'turn-6' } });
   assert.equal(t.calls.length, 0);
-  assert.deepEqual(t.types, ['tool_started', 'action', 'focus', 'navigate', 'tool_finished', 'speak', 'turn_metrics', 'turn_done']);
-  assert.deepEqual(t.of('tool_started')[0], { type: 'tool_started', name: 'archive_email', label: 'Archiving…' });
+  assert.deepEqual(t.types, ['tool_started', 'action', 'speak', 'focus', 'navigate', 'tool_finished', 'speak', 'turn_metrics', 'turn_done']);
+  assert.deepEqual(t.of('tool_started')[0], { type: 'tool_started', name: 'archive_email', label: 'Archiving…', threadId: 't3' });
   assert.deepEqual(t.of('navigate')[0].target, { kind: 'inbox', folder: 'inbox' });
-  assert.equal(t.of('speak')[0].text, "Archived — 'Contract' from Carol Diaz. That was the last one.");
+  assert.deepEqual(t.of('speak').map((e) => [e.kind, e.text]), [['ack', 'Archived.'], ['canned', 'That was the last one.']]);
   assert.deepEqual(t.of('turn_metrics')[0].metrics.path, 'reflex');
   assert.equal(t.of('turn_metrics')[0].metrics.turnId, 'turn-6');
   assert.equal(t.of('turn_metrics')[0].metrics.modelCalls, undefined);
@@ -1001,14 +1010,14 @@ await testAsync('loop · reflex: no model call, same tool + events + history; en
   const m = session.segment.messages;
   assert.deepEqual(m.map((x) => x.role), ['user', 'assistant', 'user', 'assistant', 'user', 'assistant']);
   assert.match(m[0].content[0].text, /^THREAD OPENED[\s\S]*The contract is ready to sign/);
-  assert.match(m[1].content[0].text, /^Archived — 'Lunch on Friday'/, 'the intro spoken last turn opens the new segment');
+  assert.match(m[1].content[0].text, /^Archived\. From Carol/, 'the intro spoken last turn opens the new segment');
   assert.match(m[2].content[0].text, /^<state>/);
   assert.equal(m[2].content[1].text, 'Archive it.');
   assert.equal(m[3].content[0].type, 'tool_use');
   assert.match(m[3].content[0].id, /^toolu_reflex_[a-z0-9]+$/);
   assert.equal(m[3].content[0].name, 'archive_email');
   assert.equal(m[4].content[0].tool_use_id, m[3].content[0].id);
-  assert.deepEqual(m[5].content, [{ type: 'text', text: "Archived — 'Contract' from Carol Diaz. That was the last one." }]);
+  assert.deepEqual(m[5].content, [{ type: 'text', text: 'Archived. That was the last one.' }]);
   assert.equal(session.ledger.filter((e) => e.kind === 'archive').length, 3);
   assert.equal(session.lastAction.kind, 'archive');
 });
@@ -1068,7 +1077,8 @@ await testAsync('loop · open / focus_changed: canned greeting or intro, no mode
   assert.equal(open.of('turn_metrics')[0].metrics.path, 'canned');
   addThread('t5', 'Eve Park <eve@corp.com>', 'Re: Offsite agenda', 'Draft agenda attached, comments welcome.');
   const moved = await turn({ ...ev, event: 'focus_changed', focusPatch: { folder: 'inbox', threadId: 't5', queue: ['t5', 't2'], index: 0, queueSource: 'folder' } });
-  assert.deepEqual(moved.types, ['speak', 'turn_metrics', 'turn_done']);
+  assert.deepEqual(moved.types, ['item', 'speak', 'turn_metrics', 'turn_done']);
+  assert.equal(moved.of('item')[0].header.threadId, 't5', 'the card comes before its intro');
   assert.deepEqual(moved.of('speak')[0], { type: 'speak', text: 'From Eve Park: Offsite agenda.', kind: 'intro', ref: { threadId: 't5' } });
   assert.equal(moved.calls.length, 0);
   const session = await getSession('u1', 'voice:events');
@@ -1080,7 +1090,7 @@ await testAsync('loop · open / focus_changed: canned greeting or intro, no mode
   const greetingLog = [...store.entries()].filter(([k]) => k.startsWith('users/u1/agentSessions/voice:events/log/')).map(([, v]) => v.text);
   assert.deepEqual(greetingLog, ['User: [The user opened the voice session.]\nAssistant: Ready when you are.'], '… but its transcript is in the log');
   const again = await turn({ ...ev, event: 'focus_changed' });
-  assert.deepEqual(again.types, ['turn_metrics', 'turn_done'], 'already introduced: silence');
+  assert.deepEqual(again.types, ['item', 'turn_metrics', 'turn_done'], 'already introduced: the card, and silence');
   const reopened = await turn({ ...ev, event: 'open' });
   assert.equal(reopened.of('speak')[0].text, 'Ready when you are.');
   // with a fresh inbox brief the greeting on the list view is the brief in one line
@@ -1145,6 +1155,80 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const doc = (sessionId) => store.get(`users/u1/agentSessions/${sessionId}`);
 const focusOn = (id, queue = [id]) => ({ folder: 'inbox', threadId: id, queue, index: queue.indexOf(id), queueSource: 'folder' });
 const replyDraft = (threadId, body = 'Thanks, that works for me.') => ({ type: 'reply', threadId, to: ['sarah@corp.com'], subject: 'Re: Plans', body });
+
+// ---------------------------------------------------------------------------
+// S1 · item-centric segmentation and attribution (docs/VOICE-UX.md §16.1)
+// ---------------------------------------------------------------------------
+const itemMod = await jiti.import(path.join(root, 'src/lib/agent/item.ts'));
+const policy = await jiti.import(path.join(root, 'src/lib/agent/speech-policy.ts'));
+
+test('S1 · item header: built from the fetched thread; gist only for long mail; position, unsubscribe, draft, images', () => {
+  const long = Array.from({ length: 70 }, (_, i) => `w${i}`).join(' ');
+  const t = {
+    id: 'h1', subject: 'Re: Plans', snippet: 'snip', isRead: false, labels: ['INBOX', 'STARRED', 'UNREAD'], participants: [],
+    messages: [
+      { id: 'h1-m1', from: { name: 'Ana <x>', email: 'ana@x.org' }, labels: ['INBOX'], date: new Date(T0).toUTCString(), snippet: 'snip', body: long, listUnsubscribe: '<mailto:u@x.org>', attachments: [{ id: 'a', filename: 'p.png', mimeType: 'image/png', size: 1 }] },
+      { id: 'h1-d', from: { email: me }, labels: ['DRAFT'], date: '', snippet: '', body: 'unsent' },
+    ],
+  };
+  const h = itemMod.itemHeader(t, { focus: { queue: ['x', 'h1'] }, gist: 'wants to talk.', brief: { category: 'needs_you' } });
+  assert.deepEqual(h, {
+    threadId: 'h1', from: { name: 'Ana x', email: 'ana@x.org' }, subject: 'Re: Plans', date: T0, snippet: 'snip', messageCount: 1, unread: true, starred: true,
+    hasAttachments: true, latestMessageId: 'h1-m1', inInbox: true, wordCount: 70, hasUnsubscribe: true, hasDraft: true, imageCount: 1,
+    position: { index: 2, total: 2 }, gist: 'wants to talk.', category: 'needs_you',
+  });
+  const short = itemMod.itemHeader({ ...t, labels: [], messages: [{ ...t.messages[0], body: 'One line.', attachments: undefined, listUnsubscribe: undefined }] }, { gist: 'ignored' });
+  assert.deepEqual([short.wordCount, short.gist, short.inInbox, short.position, short.hasDraft, short.imageCount], [2, undefined, false, undefined, false, 0], '≤ 60 words: no gist line');
+  assert.equal(itemMod.itemHeader({ ...t, messages: [t.messages[1]] }), null, 'a thread of drafts only has no card');
+  assert.equal(itemMod.gistOf('From Sarah: wants to meet.'), 'wants to meet.');
+  assert.equal(itemMod.gistOf('Your message to Bob: asks about lunch.'), 'asks about lunch.');
+  assert.equal(itemMod.gistOf('From Mary-Jane O\'Neil — needs the form.'), 'needs the form.');
+  assert.equal(itemMod.gistOf(null), null);
+});
+
+test('S1 · the ack of an action: Brief = sound only, Full = one word, snooze says the time, another email is named', () => {
+  const a = (input, attention, style) => policy.actionAck({ who: 'Parth', inFocus: true, ...input }, attention, style);
+  assert.deepEqual(a({ kind: 'archive' }, 'screen'), { text: '', earcon: 'done' });
+  assert.deepEqual(a({ kind: 'archive' }, 'eyes-free'), { text: 'Archived.', earcon: 'done' });
+  assert.deepEqual(a({ kind: 'archive' }, undefined), { text: 'Archived.', earcon: 'done' }, 'Full when unsure');
+  assert.deepEqual(a({ kind: 'star' }, 'screen'), { text: '', earcon: 'done' });
+  assert.deepEqual(a({ kind: 'snooze', when: 'Monday, 8 AM' }, 'screen'), { text: 'Till Monday, 8 AM.', earcon: 'snooze' });
+  assert.deepEqual(a({ kind: 'archive', inFocus: false, who: 'Klarna' }, 'screen'), { text: "Archived Klarna's email.", earcon: 'done' });
+  assert.deepEqual(a({ kind: 'move_to_inbox', inFocus: false }, 'eyes-free'), { text: "Moved Parth's email to the inbox.", earcon: 'done' });
+  assert.deepEqual(a({ kind: 'archive' }, 'eyes-free', { confirmations: 'silent' }), { text: '', earcon: 'done' });
+  assert.deepEqual(a({ kind: 'archive' }, 'screen', { confirmations: 'short' }), { text: 'Archived.', earcon: 'done' });
+  assert.deepEqual(a({ kind: 'snooze', when: 'tomorrow, 8 AM' }, 'screen', { confirmations: 'named' }), { text: "Snoozed Parth's email till tomorrow, 8 AM.", earcon: 'snooze' });
+  const now = new Date(T0); // Fri Nov 27 2026, 10:38 AM New York
+  const ny = 'America/New_York';
+  assert.equal(policy.spokenWhen(new Date(Date.UTC(2026, 10, 27, 23, 0)), now, ny), '6 PM');
+  assert.equal(policy.spokenWhen(new Date(Date.UTC(2026, 10, 28, 13, 0)), now, ny), 'tomorrow, 8 AM');
+  assert.equal(policy.spokenWhen(new Date(Date.UTC(2026, 10, 30, 13, 0)), now, ny), 'Monday, 8 AM');
+  assert.equal(policy.spokenWhen(new Date(Date.UTC(2026, 10, 27, 16, 8)), now, ny), '11:08 AM');
+  assert.equal(policy.spokenWhen(new Date(Date.UTC(2026, 11, 12, 13, 0)), now, ny), 'December 12, 8 AM');
+  assert.deepEqual([policy.spokenDuration(5000), policy.spokenDuration(600_000), policy.spokenDuration(1000), policy.spokenDuration(3_600_000)], ['five seconds', 'ten minutes', 'one second', 'one hour']);
+});
+
+await testAsync('S1 · skip with a cached intro: focus → navigate → item → tool_finished → intro; a star is acked and ends the turn', async () => {
+  addThread('n1', 'Sarah Chen <sarah@corp.com>', 'First', 'One.');
+  addThread('n2', 'Bob Stone <bob@corp.com>', 'Second', 'Two.');
+  store.set('users/u1/threadIntros/n2', { lastMessageId: 'n2-m1', intro: 'From Bob: two.', at: Date.now() });
+  const sid = 'voice:s1-skip';
+  const t = await turn({ sessionId: sid, userText: 'Skip.', focusPatch: focusOn('n1', ['n1', 'n2']) });
+  assert.deepEqual(t.types, ['tool_started', 'focus', 'navigate', 'item', 'tool_finished', 'speak', 'turn_metrics', 'turn_done'], 'skip: no ack, no earcon');
+  assert.deepEqual(t.of('speak')[0], { type: 'speak', text: 'From Bob: two.', kind: 'intro', ref: { threadId: 'n2' } });
+  assert.equal(t.of('item')[0].header.position.index, 2);
+  // a star through the model: the app acks it; the turn ends — the model does not confirm it again
+  const star = await turn({ sessionId: sid, userText: 'This one deserves a star' }, [{ toolCalls: [{ id: 'toolu_st', name: 'star_email', args: {} }] }]);
+  assert.equal(star.calls.length, 1);
+  assert.deepEqual(star.types, ['tool_started', 'action', 'speak', 'tool_finished', 'turn_metrics', 'turn_done']);
+  assert.deepEqual(star.of('speak')[0], { type: 'speak', text: 'Starred.', kind: 'ack', ref: { threadId: 'n2' }, earcon: 'done' });
+  // an uncached next email on the reflex path: the intro is written now and is still its own segment
+  addThread('n3', 'Carol Diaz <carol@legal.com>', 'Third', 'Three.');
+  const back = await turn({ sessionId: sid, userText: 'Archive it.', focusPatch: focusOn('n2', ['n2', 'n3']) });
+  assert.deepEqual(back.types, ['tool_started', 'action', 'speak', 'focus', 'navigate', 'item', 'tool_finished', 'speak', 'turn_metrics', 'turn_done']);
+  assert.deepEqual(back.of('speak').map((e) => [e.kind, e.ref?.threadId]), [['ack', 'n2'], ['intro', 'n3']]);
+});
+
 
 await testAsync('review 1+3+12+A · undo windows start when the action happens; "undo" after commitAt still cancels; the draft comes back', async () => {
   addThread('s1', 'Sarah Chen <sarah@corp.com>', 'Plans', 'Does Thursday work?');
@@ -1277,7 +1361,7 @@ await testAsync('review 4 · "Archive it. Archive it." in one step archives ONE 
   const ended = await turn({ sessionId: 'voice:double', userText: 'Archive it. Star it.', focusPatch: focusOn('d2', ['d2', 'd3']), voice: { reflex: false } }, [
     { toolCalls: [{ id: 'toolu_d4', name: 'archive_email', args: {} }, { id: 'toolu_d5', name: 'star_email', args: {} }] },
   ]);
-  assert.equal(ended.of('speak')[0].text, "Archived — 'Second' from Bob Stone. From Carol: three.");
+  assert.deepEqual(ended.of('speak').map((e) => [e.kind, e.text]), [['ack', 'Archived.'], ['intro', 'From Carol: three.']]);
   assert.ok(!gmail.threads.get('d3').messages[0].labelIds.includes('STARRED'));
 });
 
@@ -1598,7 +1682,7 @@ await testAsync('retry · a re-sent turn id is never executed twice: replay when
   assert.deepEqual(resync.of('navigate')[0].target, { kind: 'thread', threadId: 'r2' });
   assert.equal(resync.of('action')[0].label, "Archived 'Retry one' from Sarah Chen");
   assert.equal(resync.of('speak')[0].text, first.of('speak').map((e) => e.text).join(' '));
-  assert.match(resync.of('speak')[0].text, /^Archived — 'Retry one' from Sarah Chen\. From Bob Stone: /);
+  assert.match(resync.of('speak')[0].text, /^Archived\. From Bob Stone: /);
   assert.equal(resync.of('turn_metrics')[0].metrics.path, 'guard');
   assert.equal(doc(sid).focus.threadId, 'r2', 'the duplicate carries the screen as it was BEFORE the turn: its focus patch is not applied');
   // a pending send is resynced with its real commitAt

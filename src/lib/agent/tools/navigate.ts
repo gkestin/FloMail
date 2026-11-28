@@ -9,20 +9,14 @@
  * (one model call); otherwise the loop appends the thread's content after the
  * tool result and the model introduces it in one line.
  */
-import { cachedIntroFor } from '../intros';
 import type { AgentContext, AgentTool, JSONSchema, SessionFocus, ToolResult } from '../types';
-import { LAST_ONE, continueHint } from './focus';
+import { LAST_ONE, arriveAt, continueHint, introLineFor } from './focus';
 import { MORE_PROPERTY, boolArg, describeThread, fail, ok, stringArg, voiceResult } from './helpers';
 
 function setFocus(ctx: AgentContext, focus: SessionFocus): void {
   ctx.session.focus = focus;
   ctx.patchSession({ focus });
   ctx.emit({ type: 'focus', focus });
-}
-
-async function describeTarget(ctx: AgentContext, threadId: string): Promise<string> {
-  const thread = await ctx.getThread(threadId).catch(() => null);
-  return thread ? describeThread(thread) : 'the next email';
 }
 
 /** The end of the list is an answer, not an error. */
@@ -45,13 +39,14 @@ async function step(ctx: AgentContext, direction: 1 | -1, args: Record<string, u
   const nextId = queue[target];
   setFocus(ctx, { ...ctx.session.focus, threadId: nextId, index: target });
   ctx.emit({ type: 'navigate', target: { kind: 'thread', threadId: nextId } });
-  const label = await describeTarget(ctx, nextId);
+  const arrival = await arriveAt(ctx, nextId);
+  const label = arrival.thread ? describeThread(arrival.thread) : 'the next email';
   ctx.log({ kind: 'navigate', label: `Opened ${label}`, threadId: nextId });
   const content = `Now viewing ${label} (${target + 1} of ${queue.length}).`;
   if (ctx.mode !== 'voice') return ok(content, true);
-  const intro = await cachedIntroFor(ctx, nextId);
-  if (!intro) return ok(`${content}${continueHint(ctx)}`);
-  return { content, spoken: intro, endTurn: !boolArg(args, 'more') };
+  const intro = introLineFor(arrival);
+  if (!intro || boolArg(args, 'more')) return ok(`${content}${continueHint(ctx)}`);
+  return { content, intro: { threadId: nextId, text: intro }, endTurn: true };
 }
 
 async function goToInbox(ctx: AgentContext): Promise<ToolResult> {
@@ -72,6 +67,7 @@ async function openThread(ctx: AgentContext, args: Record<string, unknown>): Pro
   const index = ctx.session.focus.queue.indexOf(threadId);
   setFocus(ctx, { ...ctx.session.focus, threadId, index });
   ctx.emit({ type: 'navigate', target: { kind: 'thread', threadId } });
+  await arriveAt(ctx, threadId);
   ctx.log({ kind: 'navigate', label: `Opened ${describeThread(thread)}`, threadId });
   return ok(`Opened ${describeThread(thread)}.${continueHint(ctx)}`, ctx.mode === 'text');
 }

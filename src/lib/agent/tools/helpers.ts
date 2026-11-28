@@ -2,8 +2,9 @@
  * Small shared helpers for tool implementations.
  */
 import type { EmailThread } from '@/types';
+import { displayName, firstName } from '@/lib/intelligence/heuristics';
 import { formatClock } from '../memory';
-import { plainLabel } from '../text';
+import { plainLabel, sentMessages } from '../text';
 import type { AgentContext, ToolResult } from '../types';
 
 export function ok(content: string, endTurn?: boolean): ToolResult {
@@ -32,6 +33,24 @@ export function shortSubject(thread: EmailThread | null | undefined, max = 60): 
 /** "'Re: budget' from Sarah" — used in labels and ledger lines. */
 export function describeThread(thread: EmailThread | null | undefined): string {
   return `'${shortSubject(thread)}' from ${senderName(thread)}`;
+}
+
+function latestSender(thread: EmailThread | null | undefined): { name?: string; email: string } | undefined {
+  if (!thread) return undefined;
+  const sent = sentMessages(thread);
+  return (sent[sent.length - 1] || thread.messages[thread.messages.length - 1])?.from;
+}
+
+/** How a spoken line names the sender of an email: a first name or a brand ("Parth", "Klarna"). */
+export function spokenFirstName(thread: EmailThread | null | undefined): string {
+  const from = latestSender(thread);
+  return (from && plainLabel(firstName(from))) || 'someone';
+}
+
+/** How an intro names the sender: the full display name ("Maya Chen"). */
+export function spokenFullName(thread: EmailThread | null | undefined): string {
+  const from = latestSender(thread);
+  return (from && plainLabel(displayName(from))) || 'someone';
 }
 
 export async function requireFocusThread(ctx: AgentContext): Promise<EmailThread | ToolResult> {

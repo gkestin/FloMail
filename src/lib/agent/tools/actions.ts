@@ -7,9 +7,10 @@ import { archiveThread, moveToInbox, starThread, unstarThread } from '@/lib/gmai
 import { undoBatch } from '@/lib/intelligence/batch';
 import type { EmailThread } from '@/types';
 import { sendIsPending, type AgentContext, type AgentTool, type JSONSchema, type LastAction, type ToolResult, type UndoableActionKind } from '../types';
-import { MORE_PROPERTY, alreadyDone, boolArg, clockOf, describeThread, errorText, fail, isToolResult, lowerFirst, ok, requireFocusThread, voiceResult } from './helpers';
+import { actionAck } from '../speech-policy';
+import { MORE_PROPERTY, alreadyDone, boolArg, clockOf, describeThread, errorText, fail, isToolResult, lowerFirst, ok, requireFocusThread, spokenFirstName, voiceResult } from './helpers';
 import { NO_ADVANCE, advanceAfterRemoval, continueInVoice } from './focus';
-import { persistLastAction, recordAction } from './record';
+import { persistLastAction, recordAction, speakAck } from './record';
 import { getSession } from '../session';
 import { undoSnooze, undoUnsnooze } from './snooze';
 
@@ -58,11 +59,12 @@ async function runSimple(ctx: AgentContext, key: keyof typeof SIMPLE_ACTIONS, ar
   }
   applyLabelChange(action, thread);
   await recordAction(ctx, { kind: action.kind, threadIds: [thread.id], label: `${action.verb} ${describeThread(thread)}` });
+  const inFocus = thread.id === ctx.session.focus.threadId;
+  speakAck(ctx, thread.id, actionAck({ kind: action.kind as Exclude<UndoableActionKind, 'batch'>, inFocus, who: spokenFirstName(thread) }, ctx.attention, ctx.voiceStyle));
   const advance = leavesCurrentList(ctx, key) ? await advanceAfterRemoval(ctx, [thread.id]) : NO_ADVANCE;
   const content = `${action.verb} ${describeThread(thread)}. Undoable for five seconds.${advance.hint}`;
   if (ctx.mode !== 'voice') return ok(content, advance.moved);
-  const voice = await continueInVoice(ctx, `${action.verb} — ${describeThread(thread)}.`, advance, boolArg(args, 'more'));
-  return { content, spoken: voice.spoken, endTurn: voice.endTurn && key === 'archive' };
+  return { content, ...continueInVoice(advance, boolArg(args, 'more')) };
 }
 
 /** Archive/snooze take the thread out of the inbox list; move_to_inbox takes it out of an archive/all list. */

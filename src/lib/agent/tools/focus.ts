@@ -4,9 +4,16 @@
  * `focus.queue`; if the open thread was among them the focus advances to the
  * thread that followed it (or back to the inbox) and `focus` + `navigate`
  * events tell the screen. The client never guesses (UX-INTENT: keep the flow going).
+ *
+ * Voice (docs/VOICE-UX.md §16.1): every arrival on an email also emits `item`
+ * (its card header, from the thread fetched here anyway) before tool_finished,
+ * and the intro of the new email is its own segment after it.
  */
+import { getCachedBrief } from '@/lib/intelligence/brief';
+import type { EmailThread } from '@/types';
 import { cachedIntroFor } from '../intros';
-import type { AgentContext, SessionFocus } from '../types';
+import { gistOf, itemHeader } from '../item';
+import type { AgentContext, InboxBrief, SessionFocus } from '../types';
 import { describeThread } from './helpers';
 
 export interface QueueRemoval {
@@ -30,11 +37,50 @@ export function removeFromQueue(focus: SessionFocus, removed: readonly string[])
   return { focus: { ...focus, queue, threadId: queue[nextIndex], index: nextIndex }, moved: true };
 }
 
-async function describeTarget(ctx: AgentContext, threadId: string): Promise<string> {
-  const thread = await ctx.getThread(threadId).catch(() => null);
+function snippetLabel(thread: EmailThread | null): string {
   if (!thread) return 'the next email';
   const snippet = (thread.snippet || '').replace(/\s+/g, ' ').trim().slice(0, 120);
   return `${describeThread(thread)}${snippet ? ` — "${snippet}"` : ''}`;
+}
+
+/** The inbox brief, read at most once per turn (for the card's category). */
+const briefs = new WeakMap<AgentContext, Promise<InboxBrief | null>>();
+function briefOnce(ctx: AgentContext): Promise<InboxBrief | null> {
+  let p = briefs.get(ctx);
+  if (!p) {
+    p = getCachedBrief(ctx.uid).catch(() => null);
+    briefs.set(ctx, p);
+  }
+  return p;
+}
+
+export interface Arrival {
+  thread: EmailThread | null;
+  /** The cached intro line of the thread (prefetch keeps it warm), if any. */
+  cachedIntro: string | null;
+}
+
+/**
+ * The email `threadId` just came into focus: fetch it (per-turn cache) and its
+ * cached intro together and, in voice mode, emit its `item` card. Never throws.
+ */
+export async function arriveAt(ctx: AgentContext, threadId: string): Promise<Arrival> {
+  const voice = ctx.mode === 'voice';
+  const [thread, cachedIntro, brief] = await Promise.all([
+    ctx.getThread(threadId).catch(() => null),
+    voice ? cachedIntroFor(ctx, threadId).catch(() => null) : Promise.resolve(null),
+    voice ? briefOnce(ctx) : Promise.resolve(null),
+  ]);
+  if (voice && thread) {
+    const header = itemHeader(thread, {
+      focus: ctx.session.focus,
+      gist: gistOf(cachedIntro),
+      brief: brief?.items.find((i) => i.threadId === threadId) ?? null,
+      draftThreadId: ctx.session.draft?.threadId,
+    });
+    if (header) ctx.emit({ type: 'item', header });
+  }
+  return { thread, cachedIntro };
 }
 
 export interface Advance {
@@ -44,17 +90,19 @@ export interface Advance {
   moved: boolean;
   /** Where the focus moved to (undefined = back at the list). */
   threadId?: string;
+  /** The thread it moved to and its cached intro, fetched on arrival. */
+  arrival?: Arrival;
 }
 
 const NO_ADVANCE: Advance = { hint: '', moved: false };
 
 /**
- * Applies the removal to the session, emits `focus` (+ `navigate` when the
- * focus moved) and returns the sentence the tool should hand to the model.
- * In text mode the screen opens a fresh per-thread chat, so the caller ends
- * the turn. In voice mode the next thread's content is appended after the
- * tool result (loop.ts) — or, when its intro is cached, the tool finishes the
- * turn itself (`continueInVoice`).
+ * Applies the removal to the session, emits `focus` (+ `navigate` and, in voice,
+ * `item` when the focus moved) and returns the sentence the tool should hand to
+ * the model. In text mode the screen opens a fresh per-thread chat, so the
+ * caller ends the turn. In voice mode the next thread's content is appended
+ * after the tool result (loop.ts) — or, when its intro is known, the tool
+ * finishes the turn itself (`continueInVoice`).
  */
 export async function advanceAfterRemoval(ctx: AgentContext, removed: readonly string[]): Promise<Advance> {
   const { focus, moved } = removeFromQueue(ctx.session.focus, removed);
@@ -68,34 +116,50 @@ export async function advanceAfterRemoval(ctx: AgentContext, removed: readonly s
     return { hint: ' That was the last one in the list; the screen is back at the inbox. Say so briefly.', moved: true };
   }
   ctx.emit({ type: 'navigate', target: { kind: 'thread', threadId: focus.threadId } });
-  const label = await describeTarget(ctx, focus.threadId);
+  const arrival = await arriveAt(ctx, focus.threadId);
+  const label = snippetLabel(arrival.thread);
   ctx.log({ kind: 'navigate', label: `Opened ${label.split(' — ')[0]}`, threadId: focus.threadId });
   const pos = focus.queue.length ? ` (${focus.index + 1} of ${focus.queue.length})` : '';
-  return { hint: ` Now viewing ${label}${pos}.${continueHint(ctx)}`, moved: true, threadId: focus.threadId };
+  return { hint: ` Now viewing ${label}${pos}.${continueHint(ctx)}`, moved: true, threadId: focus.threadId, arrival };
 }
 
 /** Voice keeps going (the new thread's content follows the tool result); text hands over to the screen. */
 export function continueHint(ctx: AgentContext): string {
-  return ctx.mode === 'voice' ? ' Its content follows this result: confirm in a few words, give one line of gist (who it is from, what they want), then stop. Do not ask "next one?".' : '';
+  return ctx.mode === 'voice'
+    ? ' Its content follows this result. The app has already confirmed the action to the user — do not confirm it. Introduce this email in one line (who it is from, what they want), then stop. Do not ask "next one?".'
+    : '';
 }
 
 export const LAST_ONE = 'That was the last one.';
 
+/** The line that introduces an email that just came into focus, when it can be said without a model call. */
+export function introLineFor(arrival: Arrival | undefined): string | null {
+  return arrival?.cachedIntro ?? null;
+}
+
+export interface VoiceContinuation {
+  endTurn: boolean;
+  /** A canned line after tool_finished ("That was the last one."). */
+  spoken?: string;
+  /** The intro of the email now in focus: its own segment after tool_finished. */
+  intro?: { threadId: string; text: string };
+}
+
 /**
- * One model call per action (docs/VOICE-V3.md §6.2). Given the spoken
- * confirmation of what the tool just did ("Archived — 'Budget' from Sarah."),
- * decides whether the tool can finish the turn by itself:
- *  - nothing moved, or the list is finished → yes, the confirmation is the whole reply;
- *  - the next thread's intro is cached → yes, "<confirmation> <intro>";
- *  - otherwise → no: the model continues and introduces the next thread from its content.
+ * One model call per action (docs/VOICE-V3.md §6.2). The app has already
+ * acknowledged the action (its `ack` segment); this decides how the turn goes on:
+ *  - nothing moved → done;
+ *  - the list is finished → "That was the last one.";
+ *  - the next email's intro is known → it becomes the turn's last segment;
+ *  - otherwise → the model continues and introduces the next email from its content.
  * `more` (the user asked for a further step in the same request) always keeps the turn.
  */
-export async function continueInVoice(ctx: AgentContext, confirmation: string, advance: Advance, more: boolean): Promise<{ spoken: string; endTurn: boolean }> {
-  if (!advance.moved) return { spoken: confirmation, endTurn: !more };
-  if (!advance.threadId) return { spoken: `${confirmation} ${LAST_ONE}`.trim(), endTurn: !more };
-  const intro = await cachedIntroFor(ctx, advance.threadId);
-  if (!intro) return { spoken: confirmation, endTurn: false };
-  return { spoken: `${confirmation} ${intro}`.trim(), endTurn: !more };
+export function continueInVoice(advance: Advance, more: boolean): VoiceContinuation {
+  if (!advance.moved) return { endTurn: !more };
+  if (!advance.threadId) return { spoken: LAST_ONE, endTurn: !more };
+  const intro = introLineFor(advance.arrival);
+  if (!intro) return { endTurn: false };
+  return more ? { endTurn: false } : { intro: { threadId: advance.threadId, text: intro }, endTurn: true };
 }
 
 export { NO_ADVANCE };

@@ -7,7 +7,19 @@
  * finds it (the turn's end-of-turn save never overwrites it — see loop.ts).
  */
 import { replaceSessionFields } from '../session';
+import type { Line } from '../speech-policy';
 import { ACTION_UNDO_WINDOW_MS, type AgentContext, type LastAction } from '../types';
+
+/**
+ * Voice: the ack of an action — its own `speak {kind:'ack'}` segment about
+ * `threadId`, emitted right after the action is recorded (docs/VOICE-UX.md
+ * §16.1). '' text with an earcon = sound only. Text mode says nothing here.
+ */
+export function speakAck(ctx: AgentContext, threadId: string, line: Line): void {
+  if (ctx.mode !== 'voice' || !ctx.say) return;
+  if (!line.text && !line.earcon) return;
+  ctx.say({ text: line.text, kind: 'ack', ref: { threadId }, ...(line.earcon ? { earcon: line.earcon } : {}) });
+}
 
 /** Persists lastAction immediately (or clears it with `null`) and mirrors it in memory. */
 export async function persistLastAction(ctx: AgentContext, last: LastAction | null): Promise<void> {

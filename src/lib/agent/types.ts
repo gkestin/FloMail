@@ -484,6 +484,17 @@ export interface AgentContext {
   tz?: string;
   /** Emit a UI event to the screen (the SSE stream of the turn). */
   emit: (event: UIEvent) => void;
+  /**
+   * Speak a line the model did not write (voice: a `speak` event; text: assistant
+   * text) and record it as what the agent said this turn. An `ack` may have text ''
+   * when it has an earcon (sound only). Set by the turn loop; absent for button
+   * actions outside a turn (/api/agent/action), which then say nothing.
+   */
+  say?: (line: { text: string; kind: SpeakKind; ref?: SpeakRef; earcon?: Earcon }) => void;
+  /** Voice: looking at the screen (Brief) or listening only (Full), as the client reported it for this turn. */
+  attention?: AttentionMode;
+  /** Voice: the user's standing preferences about how the agent talks (speech-policy.ts reads them). */
+  voiceStyle?: VoiceStyle;
   /** Fetch the thread currently in focus (cached per turn). */
   getFocusThread: () => Promise<EmailThread | null>;
   /** Fetch an arbitrary thread (cached per turn). */
@@ -515,6 +526,12 @@ export interface ToolResult {
    * The reflex layer (no model) always speaks it.
    */
   spoken?: string;
+  /**
+   * Voice: the email that came into focus and the line that introduces it. Spoken
+   * as its own `speak {kind:'intro'}` segment after tool_finished (never joined to
+   * the ack or to `spoken`). Honoured with `endTurn`, like `spoken`.
+   */
+  intro?: { threadId: string; text: string };
 }
 
 export interface AgentTool<Args = Record<string, unknown>> {

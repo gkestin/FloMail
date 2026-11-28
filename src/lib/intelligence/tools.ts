@@ -6,7 +6,7 @@
  */
 import 'server-only';
 import { ACTION_UNDO_WINDOW_MS, type AgentContext, type AgentTool, type ToolResult } from '@/lib/agent/types';
-import { advanceAfterRemoval } from '@/lib/agent/tools/focus';
+import { advanceAfterRemoval, arriveAt } from '@/lib/agent/tools/focus';
 import { persistLastAction } from '@/lib/agent/tools/record';
 import { SNOOZE_OPTION_IDS, type SnoozeOptionId as SnoozeOption } from '@/lib/snooze-options';
 import { BatchError, cancelBatch, executeBatch, getLatestPendingBatch, planBatch, type BatchAction, type BatchFilter } from './batch';
@@ -100,6 +100,7 @@ const startTriage: AgentTool<TriageArgs> = {
       ctx.emit({ type: 'brief', brief });
       ctx.emit({ type: 'focus', focus });
       ctx.emit({ type: 'navigate', target: { kind: 'thread', threadId: first.threadId } });
+      await arriveAt(ctx, first.threadId); // voice: the first card (item) before the model introduces it
       ctx.log({ kind: 'navigate', label: `Started triage (${queue.length} in queue), opened "${first.subject}" from ${spokenSender(first.from)}`, threadId: first.threadId });
       const intro = `${queue.length} in the queue. First up: ${spokenSender(first.from)} about ${first.subject} — ${first.reason}`;
       return {
