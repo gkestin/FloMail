@@ -2,7 +2,7 @@
   "$schema": "FloMail voice contract fixture v2 — tools layer (docs/VOICE-TOOLS.md §14). match \"partial\": types and order exact; given fields must match; others unchecked.",
   "name": "tools-search-card",
   "milestone": "S4",
-  "match": "partial",
+  "match": "exact",
   "description": "Brief: \"Find the email from Maya about the lab.\" The person resolves through the people index (users/{uid}/agentIndex/people) to maya@example.edu; ONE compiled query; three hits, none a clear winner → the results card (results.mode \"card\"), focus subject \"results\" with the email the user was on as the one level on the stack. tool_started goes out when the model starts writing the call (generic label, readOnly, spokenLabel); tool_status refines the label from the arguments; the line is code-written (T2) and ends the turn.",
   "volatile": [
     "undoUntil",
@@ -11,7 +11,10 @@
     "undoId",
     "summary",
     "metrics",
-    "callId"
+    "callId",
+    "results.at",
+    "pending.commitAt",
+    "pending.createdAt"
   ],
   "setup": {
     "now": "2026-11-27T15:38:00.000Z",
@@ -145,18 +148,44 @@
         {
           "type": "item",
           "header": {
-            "threadId": "fx-parth"
+            "threadId": "fx-parth",
+            "from": {
+              "name": "Parth Nikumbh",
+              "email": "parth@example.edu"
+            },
+            "subject": "Thanks for the class",
+            "date": 1795730400000,
+            "snippet": "Hi Greg,\n\nThanks for a great class today. Could we talk abou",
+            "messageCount": 1,
+            "unread": true,
+            "starred": false,
+            "hasAttachments": false,
+            "latestMessageId": "fx-parth-m1",
+            "inInbox": true,
+            "wordCount": 22,
+            "hasUnsubscribe": false,
+            "hasDraft": false,
+            "imageCount": 0,
+            "position": {
+              "index": 1,
+              "total": 2
+            }
           }
         },
         {
           "type": "speak",
+          "text": "From Parth Nikumbh — Hi Greg, Thanks for a great class today. Could we talk about my final project during office hours on Thursday? Best, Parth",
           "kind": "intro",
           "ref": {
             "threadId": "fx-parth"
           }
         },
         {
-          "type": "turn_metrics"
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
         },
         {
           "type": "turn_done"
@@ -208,6 +237,7 @@
         {
           "type": "results",
           "results": {
+            "id": "res-icsvah",
             "kind": "search",
             "filterLine": "Maya Chen · “lab” · all mail · 3",
             "query": {
@@ -224,8 +254,13 @@
                   "name": "Maya Chen",
                   "email": "maya@example.edu"
                 },
+                "date": 1795528800000,
                 "subject": "December lab schedule + room change",
                 "label": "December lab schedule room change",
+                "snippet": "Hi all, The Thursday section moves to SC 304 starting next",
+                "messageCount": 1,
+                "unread": false,
+                "hasAttachments": false,
                 "badges": [
                   "inbox"
                 ]
@@ -238,8 +273,13 @@
                   "name": "Maya Chen",
                   "email": "maya@example.edu"
                 },
+                "date": 1793718000000,
                 "subject": "Re: Lab report rubric",
                 "label": "Lab report rubric",
+                "snippet": "Here is the rubric for the lab reports. Ten points for the a",
+                "messageCount": 1,
+                "unread": false,
+                "hasAttachments": false,
                 "badges": [
                   "archived"
                 ]
@@ -252,8 +292,13 @@
                   "name": "Maya Chen",
                   "email": "maya@example.edu"
                 },
+                "date": 1789484400000,
                 "subject": "[Physics 101] Lab safety training",
                 "label": "Lab safety training",
+                "snippet": "Everyone must finish the lab safety training before the firs",
+                "messageCount": 1,
+                "unread": false,
+                "hasAttachments": false,
                 "badges": [
                   "archived"
                 ]
@@ -262,7 +307,8 @@
             "total": 3,
             "hasMore": false,
             "confident": false,
-            "mode": "card"
+            "mode": "card",
+            "at": 1795793880000
           }
         },
         {
@@ -270,6 +316,7 @@
           "focus": {
             "folder": "inbox",
             "subject": "results",
+            "resultsId": "res-icsvah",
             "queue": [
               "fx-maya-lab",
               "fx-maya-rubric",
@@ -277,6 +324,7 @@
             ],
             "index": -1,
             "queueSource": "results",
+            "handled": [],
             "stack": [
               {
                 "folder": "inbox",
@@ -295,18 +343,24 @@
         {
           "type": "tool_finished",
           "name": "search_mail",
+          "label": "Searching all mail for Maya · lab…",
           "ok": true,
+          "summary": "volatile",
           "threadId": "fx-parth",
           "callId": "toolu_fx_search_card_search",
           "trace": "Searched all mail: from Maya Chen, about “lab” → 3 results"
         },
         {
           "type": "speak",
-          "kind": "canned",
-          "text": "Three from Maya about the lab."
+          "text": "Three from Maya about the lab.",
+          "kind": "canned"
         },
         {
-          "type": "turn_metrics"
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
         },
         {
           "type": "turn_done"

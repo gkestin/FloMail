@@ -1,0 +1,21 @@
+{"id":"navigation-001","category":"navigation","utterance":"Next.","context":"email","expect":{"intent":"next"}}
+{"id":"navigation-002","category":"navigation","utterance":"Next one.","context":"email","expect":{"intent":"next"}}
+{"id":"navigation-003","category":"navigation","utterance":"Skip.","context":"email","expect":{"intent":"next"}}
+{"id":"navigation-004","category":"navigation","utterance":"Skip this one.","context":"email","expect":{"intent":"next"}}
+{"id":"navigation-005","category":"navigation","utterance":"Move on.","context":"email","expect":{"intent":"next"}}
+{"id":"navigation-006","category":"navigation","utterance":"What's next?","context":"email","expect":{"intent":"next"}}
+{"id":"navigation-007","category":"navigation","utterance":"Previous.","context":"email","expect":{"intent":"previous"}}
+{"id":"navigation-008","category":"navigation","utterance":"Go back one.","context":"email","expect":{"intent":"previous"}}
+{"id":"navigation-009","category":"navigation","utterance":"The one before.","context":"email","expect":{"intent":"previous"}}
+{"id":"navigation-010","category":"navigation","utterance":"Go to the inbox.","context":"email","expect":{"intent":"inbox"}}
+{"id":"navigation-011","category":"navigation","utterance":"Take me back to my inbox.","context":"email","expect":{"intent":"inbox"}}
+{"id":"navigation-012","category":"navigation","utterance":"Let's go through my inbox, most important first.","context":"inbox","expect":{"intent":"start_triage"}}
+{"id":"navigation-013","category":"navigation","utterance":"Start triage.","context":"inbox","expect":{"intent":"start_triage"}}
+{"id":"navigation-014","category":"navigation","utterance":"Open the second one.","context":"results","expect":{"intent":"open_result","v2Args":{"target":"r2"},"v1Args":{"thread_id":"fixture-maya-2"}}}
+{"id":"navigation-015","category":"navigation","utterance":"Open the first one.","context":"results","expect":{"intent":"open_result","v2Args":{"target":"r1"},"v1Args":{"thread_id":"fixture-maya-1"}}}
+{"id":"navigation-016","category":"navigation","utterance":"Show me the last one.","context":"results","expect":{"intent":"open_result","v2Args":{"target":"r3"},"v1Args":{"thread_id":"fixture-maya-3"}}}
+{"id":"navigation-017","category":"navigation","utterance":"Open the rubric one.","context":"results","expect":{"intent":"open_result","v2Args":{"target":"r2"},"v1Args":{"thread_id":"fixture-maya-2"}}}
+{"id":"navigation-018","category":"navigation","utterance":"Back.","context":"results","expect":{"intent":"back"}}
+{"id":"navigation-019","category":"navigation","utterance":"Close the search.","context":"results","expect":{"intent":"back","alsoOk":["inbox"]}}
+{"id":"navigation-020","category":"navigation","utterance":"Open the second one.","context":"web","expect":{"intent":"open_source","v2Args":{"target":"w2"}}}
+{"id":"navigation-021","category":"navigation","utterance":"Open the weather.com one.","context":"web","expect":{"intent":"open_source","v2Args":{"target":"w2"}}}

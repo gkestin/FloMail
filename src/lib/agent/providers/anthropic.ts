@@ -59,7 +59,17 @@ async function runStream(params: ModelCallParams, modelId: string): Promise<Mode
   const startedAt = Date.now();
   let firstTokenMs: number | undefined;
   const stream = getClient().messages.stream(buildRequestBody(params, modelId), { signal: params.signal });
+  const toolIds = new Map<number, string>();
   stream.on('streamEvent', (event) => {
+    if (event.type === 'content_block_start' && event.content_block.type === 'tool_use') {
+      // T1: the status goes up when the model STARTS writing the call, not after the whole message.
+      toolIds.set(event.index, event.content_block.id);
+      params.onToolStart?.(event.content_block.id, event.content_block.name);
+    }
+    if (event.type === 'content_block_delta' && event.delta.type === 'input_json_delta') {
+      const id = toolIds.get(event.index);
+      if (id) params.onToolInput?.(id, event.delta.partial_json);
+    }
     if (firstTokenMs !== undefined || event.type !== 'content_block_start') return;
     if (event.content_block.type === 'text' || event.content_block.type === 'tool_use') firstTokenMs = Date.now() - startedAt;
   });

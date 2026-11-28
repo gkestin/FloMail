@@ -12,6 +12,7 @@
 import type { AgentContext, AgentTool, JSONSchema, SessionFocus, ToolResult } from '../types';
 import { LAST_ONE, arriveAt, continueHint, introLineFor, isVoiceQueue, setFocus, withThreadInQueue } from './focus';
 import { MORE_PROPERTY, boolArg, describeThread, fail, ok, stringArg, voiceResult } from './helpers';
+import { resultsQueueEnd } from './results';
 
 /** Pure: where next / previous goes from queue position `pos`. Voice queue: "next" skips handled emails; "previous" does not (so it finds them). */
 export function stepTarget(focus: Pick<SessionFocus, 'queue' | 'queueSource' | 'handled'>, pos: number, direction: 1 | -1): number {
@@ -51,6 +52,13 @@ async function step(ctx: AgentContext, direction: 1 | -1, args: Record<string, u
     return ok(`Moving to the ${word} email. The screen will show it; do not describe it (you cannot see it yet).`, true);
   }
   const target = stepTarget(ctx.session.focus, pos, direction);
+  // A results set being walked (docs/VOICE-TOOLS.md §14.6, §14.8): past its end → the next page / the end said;
+  // before its first → back to the results card.
+  if (ctx.session.focus.queueSource === 'results' && target >= queue.length) return resultsQueueEnd(ctx);
+  if (ctx.session.focus.queueSource === 'results' && target < 0) {
+    const { goBackTool } = await import('./results');
+    return goBackTool.execute(ctx, {});
+  }
   if (target < 0 || target >= queue.length) return atEdge(ctx, direction);
   return moveTo(ctx, target, direction, args);
 }
@@ -76,7 +84,13 @@ async function goToInbox(ctx: AgentContext): Promise<ToolResult> {
   const folder = ctx.session.focus.folder;
   // Exits triage: drop the priority queue so the client's folder list can take over again.
   // The voice queue stays (with what was handled): "Start" on the inbox card picks it up again.
-  const focus = ctx.session.focus;
+  let focus = ctx.session.focus;
+  // Out of a results set: back to the queue under it (§14.2), then to its list.
+  if (focus.queueSource === 'results' || focus.subject === 'results' || focus.subject === 'page') {
+    if (focus.resultsId) ctx.emit({ type: 'results_closed', id: focus.resultsId });
+    const base = (focus.stack || []).find((l) => l.queueSource !== 'results' && l.subject !== 'results' && l.subject !== 'page');
+    focus = base ? { ...base } : { folder: focus.folder, queue: [], index: -1, queueSource: 'folder' };
+  }
   setFocus(ctx, isVoiceQueue(focus) ? { ...focus, threadId: undefined, index: -1 } : { ...focus, threadId: undefined, index: -1, queue: [], queueSource: 'folder' });
   ctx.emit({ type: 'navigate', target: { kind: 'inbox', folder } });
   ctx.log({ kind: 'navigate', label: 'Went back to the inbox' });

@@ -194,6 +194,11 @@ export interface SegmentHandover {
 /** The turns of the thread currently in focus, append-only, stored exactly as sent. */
 export interface SessionSegment {
   threadId?: string;
+  /**
+   * A web page or web results entered this segment (docs/VOICE-TOOLS.md §14.13): every
+   * mail-changing call the model makes is held to the user's own words until the segment rolls over.
+   */
+  webTainted?: boolean;
   openedAt: number;
   /** Sender and subject for the receipt header (captured when the thread block was added). */
   from?: string;
@@ -226,6 +231,8 @@ export interface LastOffer {
   id?: string;
   /** kind 'action': the offer's words ("Archive the other 6 from Klarna"). */
   label?: string;
+  /** kind 'action': the internal call "yes" runs when `action` is only `accept_offer` (no card action of its own). */
+  run?: { tool: string; args: Record<string, unknown> };
   threadId?: string;
   /** Signature of the draft the question was about (memory.ts draftSignature). */
   draftSig?: string;
@@ -298,6 +305,21 @@ export interface AgentSession {
   incognito?: boolean;
   /** Short notes the client or background jobs inject before the next turn ("new mail from X"). */
   pendingContext?: string[];
+  /**
+   * A one-click unsubscribe waiting its 10 s (docs/VOICE-TOOLS.md §13.2, §14.9). Written through
+   * like pendingSend; the client commits it, a cron job is the backstop, "undo" cancels it first.
+   */
+  pendingUnsubscribe?: import('./tools/unsubscribe').PendingUnsubscribe;
+  /** The most recent mail results (docs/VOICE-TOOLS.md §3.3): refs for "the second one", "more", "back". */
+  results?: import('./tools/results').StoredResults;
+  /** The most recent web results (docs/VOICE-TOOLS.md §14.15): refs w1… kept in the session, not only the instance cache. */
+  web?: import('./tools/web').StoredWeb;
+  /** The web page on the page card (read_aloud page reads it). */
+  page?: import('./tools/web').StoredPage;
+  /** The most recently shown list (§14.4): ordinals and "open" mean it. */
+  lastList?: { kind: 'mail' | 'web'; id: string; at: number };
+  /** When the previous voice session started (users/{uid}.lastVoiceSessionAt as found on `open`): where "what's new" starts. */
+  previousVoiceSessionAt?: number;
   /** One-off notices already shown in this session (e.g. "v2 uses Claude"). */
   noticesShown?: string[];
 }
@@ -756,6 +778,8 @@ export interface AgentContext {
   session: AgentSession;
   /** Gmail access token minted server-side for this user. */
   accessToken: string;
+  /** The mail backend tools use (mail-backend.ts mailOf): REST by default; tests inject a fake. */
+  mail?: import('./mail-backend').MailBackend;
   now: Date;
   /** IANA timezone of the user (from the client); used for snooze times and dates. */
   tz?: string;
@@ -821,6 +845,10 @@ export interface ToolResult {
   intro?: { threadId: string; text: string };
   /** A failure that may pass on a second try (Gmail refused or timed out); the client may re-send it. */
   retryable?: boolean;
+  /** A failure in words: what was not done ("archive Parth's email") — tool_finished.what. */
+  what?: string;
+  /** T8: the run in human words for the Done list ("Searched all mail: from Maya Chen → 3 results") — tool_finished.trace. */
+  trace?: string;
 }
 
 export interface AgentTool<Args = Record<string, unknown>> {
@@ -829,9 +857,27 @@ export interface AgentTool<Args = Record<string, unknown>> {
   input_schema: JSONSchema;
   /** Shown on screen while running, e.g. "Searching emails…" */
   statusLabel: string | ((args: Args) => string);
+  /** The label while the arguments are still being written (tool_started from the stream); default: a string statusLabel, else "Working…". */
+  startLabel?: string;
   /** Modes in which the tool is offered (default: both). */
   modes?: AgentMode[];
   execute: (ctx: AgentContext, args: Args) => Promise<ToolResult>;
+  /**
+   * Changes nothing (docs/VOICE-TOOLS.md T3, §14.11): leading read-only calls of a step
+   * run together, a new turn cancels them, and the client need not wait for them.
+   */
+  readOnly?: boolean;
+  /** Changes mail: offered with `strict: true` (the arguments always match the schema). */
+  strict?: boolean;
+  /** Full mode: the status as a line the client may speak at 3 s ("One sec — searching the web."). */
+  spokenLabel?: string | ((args: Args) => string);
+  /**
+   * A v2 facade (tools/v2.ts): the internal call this call stands for. The loop runs
+   * that call; code keyed by tool names uses the internal name.
+   */
+  route?: (args: Args, ctx?: { session?: AgentSession; tz?: string }) => { name: string; args: Record<string, unknown> };
+  /** Code-only: run by reflexes, card actions and offers, never offered to the model. */
+  internal?: boolean;
 }
 
 /**

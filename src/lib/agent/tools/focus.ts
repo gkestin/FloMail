@@ -23,9 +23,13 @@ export interface QueueRemoval {
   moved: boolean;
 }
 
-/** The voice session's own queue (taken from the client once, on `open`): handled emails are flagged, not removed. */
+/**
+ * A queue the SERVER owns, where handled emails are flagged, not removed: the voice
+ * session's own queue (taken from the client once, on `open`) and a results set being
+ * walked (docs/VOICE-TOOLS.md §14.16).
+ */
 export function isVoiceQueue(focus: Pick<SessionFocus, 'queueSource'>): boolean {
-  return focus.queueSource === 'voice';
+  return focus.queueSource === 'voice' || focus.queueSource === 'results';
 }
 
 /**
@@ -72,7 +76,7 @@ export function reinsertAfterCurrent(focus: SessionFocus, id: string): SessionFo
  * position `after` (-1 = at the front), unhandled.
  */
 export function withThreadInQueue(focus: SessionFocus, threadId: string, after: number): SessionFocus {
-  if (!isVoiceQueue(focus) || focus.queue.includes(threadId)) return focus;
+  if (focus.queueSource !== 'voice' || focus.queue.includes(threadId)) return focus;
   const at = Math.min(Math.max(after + 1, 0), focus.queue.length);
   const queue = [...focus.queue.slice(0, at), threadId, ...focus.queue.slice(at)];
   return { ...focus, queue, index: focus.threadId ? queue.indexOf(focus.threadId) : -1 };

@@ -1503,7 +1503,7 @@ export const SNOOZE_LABEL_NAME = 'FloMail/Snoozed';
 export const UNSNOOZED_LABEL_NAME = 'FloMail/Unsnoozed';
 
 // Get or create a Gmail label
-async function getOrCreateLabel(accessToken: string, labelName: string): Promise<string> {
+export async function getOrCreateLabel(accessToken: string, labelName: string): Promise<string> {
   // First, try to find the existing label
   const listResponse = await fetch(`${GMAIL_API_BASE}/labels`, {
     headers: { Authorization: `Bearer ${accessToken}` },

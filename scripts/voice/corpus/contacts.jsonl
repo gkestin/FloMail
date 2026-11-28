@@ -1,0 +1,7 @@
+{"id":"contacts-001","category":"contacts","utterance":"Who is this?","context":"email","expect":{"intent":"none","alsoOk":["contact_recall"]}}
+{"id":"contacts-002","category":"contacts","utterance":"Remember that Dana is my accountant.","context":"email","expect":{"intent":"contact_remember"}}
+{"id":"contacts-003","category":"contacts","utterance":"Make Maya a VIP.","context":"email","expect":{"intent":"set_vip","args":{"person":"maya"}}}
+{"id":"contacts-004","category":"contacts","utterance":"Mark Parth as important, always show me his emails first.","context":"email","expect":{"intent":"set_vip"}}
+{"id":"contacts-005","category":"contacts","utterance":"Take Dana off my VIP list.","context":"email","expect":{"intent":"set_vip","v2Args":{"vip":false}}}
+{"id":"contacts-006","category":"contacts","utterance":"What do you know about Parth?","context":"email","expect":{"intent":"contact_recall"}}
+{"id":"contacts-007","category":"contacts","utterance":"When did I last email Dana?","context":"email","expect":{"intent":"contact_recall","alsoOk":["search"]}}

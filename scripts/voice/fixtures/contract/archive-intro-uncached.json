@@ -8,7 +8,8 @@
     "undo.expiresAt",
     "undoId",
     "summary",
-    "metrics"
+    "metrics",
+    "callId"
   ],
   "setup": {
     "now": "2026-11-27T15:38:00.000Z",
@@ -77,6 +78,7 @@
           "type": "focus",
           "focus": {
             "folder": "inbox",
+            "threadId": "fx-parth",
             "queue": [
               "fx-parth",
               "fx-maya",
@@ -84,8 +86,7 @@
             ],
             "index": 0,
             "queueSource": "voice",
-            "handled": [],
-            "threadId": "fx-parth"
+            "handled": []
           }
         },
         {
@@ -166,7 +167,8 @@
           "type": "tool_started",
           "name": "archive_email",
           "label": "Archiving…",
-          "threadId": "fx-parth"
+          "threadId": "fx-parth",
+          "callId": "toolu_fx_a1"
         },
         {
           "type": "action",
@@ -194,6 +196,7 @@
           "type": "focus",
           "focus": {
             "folder": "inbox",
+            "threadId": "fx-maya",
             "queue": [
               "fx-parth",
               "fx-maya",
@@ -203,8 +206,7 @@
             "queueSource": "voice",
             "handled": [
               "fx-parth"
-            ],
-            "threadId": "fx-maya"
+            ]
           }
         },
         {
@@ -247,7 +249,9 @@
           "label": "Archiving…",
           "ok": true,
           "summary": "volatile",
-          "threadId": "fx-parth"
+          "threadId": "fx-parth",
+          "callId": "toolu_fx_a1",
+          "trace": "Archived 'Thanks for the class' from Parth Nikumbh"
         },
         {
           "type": "assistant_text",

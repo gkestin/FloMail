@@ -3,12 +3,12 @@
  * star, unstar, and undo_last_action (which also reverses snooze/unsnooze —
  * see snooze.ts for their undo handlers).
  */
-import { archiveThread, moveToInbox, starThread, unstarThread } from '@/lib/gmail';
+import { mailOf, type MailBackend } from '../mail-backend';
 import { undoBatch } from '@/lib/intelligence/batch';
 import type { EmailThread } from '@/types';
 import { ACTION_UNDO_WINDOW_MS, UNDO_STACK_MAX, UNDO_STACK_MAX_AGE_MS, sendIsPending, type SessionFocus, type UndoEntry, type AgentContext, type AgentTool, type JSONSchema, type LastAction, type ToolResult, type UndoableActionKind } from '../types';
 import { actionAck, spokenDuration, undoAck } from '../speech-policy';
-import { MORE_PROPERTY, alreadyDone, boolArg, clockOf, describeThread, errorText, fail, isToolResult, ok, requireTargetThread, spokenFirstName, stringArg, undoableText, voiceResult } from './helpers';
+import { MORE_PROPERTY, alreadyDone, boolArg, clockOf, describeThread, errorText, fail, isToolResult, ok, requireTargetThread, spokenFirstName, spokenOtherName, stringArg, undoableText, voiceResult } from './helpers';
 import { NO_ADVANCE, advanceAfterRemoval, advanceTarget, arriveAt, continueInVoice, isVoiceQueue, reinsertAfterCurrent, setFocus, unflag } from './focus';
 import { persistLastAction, persistUndoState, pruneUndoStack, recordAction, speakAck } from './record';
 import { getSession } from '../session';
@@ -22,15 +22,17 @@ interface SimpleAction {
   already: string;
   requiresLabel?: string;
   forbidsLabel?: string;
-  run: (token: string, threadId: string) => Promise<void>;
+  run: (mail: MailBackend, threadId: string) => Promise<void>;
   stateIfFailed: string;
 }
 
-const SIMPLE_ACTIONS: Record<'archive' | 'move_to_inbox' | 'star' | 'unstar', SimpleAction> = {
-  archive: { kind: 'archive', verb: 'Archived', already: 'Already archived', requiresLabel: 'INBOX', run: archiveThread, stateIfFailed: 'still in your inbox' },
-  move_to_inbox: { kind: 'move_to_inbox', verb: 'Moved to inbox', already: 'Already in the inbox', forbidsLabel: 'INBOX', run: moveToInbox, stateIfFailed: 'still archived' },
-  star: { kind: 'star', verb: 'Starred', already: 'Already starred', forbidsLabel: 'STARRED', run: starThread, stateIfFailed: 'still not starred' },
-  unstar: { kind: 'unstar', verb: 'Unstarred', already: 'Not starred', requiresLabel: 'STARRED', run: unstarThread, stateIfFailed: 'still starred' },
+const SIMPLE_ACTIONS: Record<'archive' | 'move_to_inbox' | 'star' | 'unstar' | 'mark_read' | 'mark_unread', SimpleAction> = {
+  mark_read: { kind: 'mark_read', verb: 'Marked read', already: 'Already read', requiresLabel: 'UNREAD', run: (m, id) => m.modify(id, { remove: ['UNREAD'] }), stateIfFailed: 'still unread' },
+  mark_unread: { kind: 'mark_unread', verb: 'Marked unread', already: 'Already unread', forbidsLabel: 'UNREAD', run: (m, id) => m.modify(id, { add: ['UNREAD'] }), stateIfFailed: 'still read' },
+  archive: { kind: 'archive', verb: 'Archived', already: 'Already archived', requiresLabel: 'INBOX', run: (m, id) => m.archive(id), stateIfFailed: 'still in your inbox' },
+  move_to_inbox: { kind: 'move_to_inbox', verb: 'Moved to inbox', already: 'Already in the inbox', forbidsLabel: 'INBOX', run: (m, id) => m.moveToInbox(id), stateIfFailed: 'still archived' },
+  star: { kind: 'star', verb: 'Starred', already: 'Already starred', forbidsLabel: 'STARRED', run: (m, id) => m.star(id), stateIfFailed: 'still not starred' },
+  unstar: { kind: 'unstar', verb: 'Unstarred', already: 'Not starred', requiresLabel: 'STARRED', run: (m, id) => m.unstar(id), stateIfFailed: 'still starred' },
 };
 
 /** True when the thread is already where the action would put it. */
@@ -54,7 +56,7 @@ async function runSimple(ctx: AgentContext, key: keyof typeof SIMPLE_ACTIONS, ar
   if (isToolResult(thread)) return thread;
   if (isAlreadyDone(action, thread)) return alreadyDone(ctx, action.already, action.kind, thread.id);
   try {
-    await action.run(ctx.accessToken, thread.id);
+    await action.run(mailOf(ctx), thread.id);
   } catch (e) {
     return { ...fail(`Could not ${key.replace(/_/g, ' ')}: ${errorText(e)}. The email is ${action.stateIfFailed}.`), retryable: true };
   }
@@ -78,11 +80,13 @@ function leavesCurrentList(ctx: AgentContext, key: keyof typeof SIMPLE_ACTIONS):
   return false;
 }
 
-const INVERSE: Partial<Record<UndoableActionKind, (token: string, threadId: string) => Promise<void>>> = {
-  archive: moveToInbox,
-  move_to_inbox: archiveThread,
-  star: unstarThread,
-  unstar: starThread,
+const INVERSE: Partial<Record<UndoableActionKind, (mail: MailBackend, threadId: string) => Promise<void>>> = {
+  archive: (m, id) => m.moveToInbox(id),
+  move_to_inbox: (m, id) => m.archive(id),
+  star: (m, id) => m.unstar(id),
+  unstar: (m, id) => m.star(id),
+  mark_read: (m, id) => m.modify(id, { add: ['UNREAD'] }),
+  mark_unread: (m, id) => m.modify(id, { remove: ['UNREAD'] }),
 };
 
 /**
@@ -108,9 +112,13 @@ async function reverse(ctx: AgentContext, last: Reversible): Promise<void> {
   if (last.kind === 'snooze') return undoSnooze(ctx, last);
   if (last.kind === 'unsnooze') return undoUnsnooze(ctx, last);
   if (last.kind === 'batch') return reverseBatch(ctx, last);
+  if (last.kind === 'label' || last.kind === 'unlabel' || last.kind === 'follow_up') {
+    const { reverseFiling } = await import('./filing');
+    return reverseFiling(ctx, last);
+  }
   const fn = INVERSE[last.kind];
   if (!fn) throw new Error('Nothing to reverse.');
-  for (const id of last.threadIds) await fn(ctx.accessToken, id);
+  for (const id of last.threadIds) await fn(mailOf(ctx), id);
 }
 
 /** A batch undo refreshes at most this many cards (the rest refresh when they are opened). */
@@ -122,6 +130,9 @@ function reflectReversal(thread: EmailThread, entry: Pick<UndoEntry, 'kind' | 'u
   const kind = entry.kind === 'batch' ? String(entry.undoData?.action ?? 'archive') : entry.kind;
   if (kind === 'archive' || kind === 'snooze') labels.add('INBOX');
   if (kind === 'move_to_inbox' || kind === 'unsnooze') labels.delete('INBOX');
+  if (kind === 'mark_read') labels.add('UNREAD');
+  if (kind === 'mark_unread') labels.delete('UNREAD');
+  if (kind === 'label' && entry.undoData?.archived) labels.add('INBOX');
   if (kind === 'star') labels.delete('STARRED');
   if (kind === 'unstar') labels.add('STARRED');
   thread.labels = [...labels];
@@ -155,6 +166,19 @@ async function undoFromStack(ctx: AgentContext, args: Record<string, unknown>): 
   const now = Date.now();
   const stack = pruneUndoStack(live?.undoStack ?? ctx.session.undoStack, now);
   const undoId = stringArg(args, 'undo_id');
+  // Pending items first (docs/VOICE-TOOLS.md §14.1): the newest of a pending unsubscribe and a pending send.
+  const unsub = live?.pendingUnsubscribe ?? ctx.session.pendingUnsubscribe;
+  const send = live?.pendingSend ?? ctx.session.pendingSend;
+  // (One a committer holds is answered truthfully: "too late".)
+  if (unsub && (undoId === unsub.id || (!undoId && (!sendIsPending(send) || unsub.createdAt > send.createdAt)))) {
+    const { cancelUnsubscribe } = await import('./unsubscribe');
+    return cancelUnsubscribe(ctx, unsub, stack);
+  }
+  // A reminder riding on the pending send is undone before the send (§14.1).
+  if (!undoId && sendIsPending(send) && send.followUp) {
+    const { removeSendReminder } = await import('./filing');
+    return removeSendReminder(ctx);
+  }
   // While a send is pending, a bare "undo" — spoken, typed, the model's, or a tap that names no
   // action — always cancels the SEND, never another action (VOICE-UX §7.7, §11). A claimed send
   // still goes to cancelSend, which answers truthfully ("too late").
@@ -178,7 +202,8 @@ async function undoFromStack(ctx: AgentContext, args: Record<string, unknown>): 
   const refocused = isJustLeft(entry, focus, entry === stack[stack.length - 1]);
   ctx.emit({ type: 'undone', label: entry.label, kind: entry.kind, undoId: entry.id, threadIds: entry.threadIds, refocused });
   const first = entry.threadIds[0];
-  if (first) speakAck(ctx, first, undoAck({ kind: entry.kind, who: spokenFirstName(threads[0]), count: entry.threadIds.length }, ctx.attention, ctx.voiceStyle));
+  const who = entry.kind === 'follow_up' ? spokenOtherName(threads[0], ctx.userEmail) : spokenFirstName(threads[0]);
+  if (first) speakAck(ctx, first, undoAck({ kind: entry.kind, who, count: entry.threadIds.length }, ctx.attention, ctx.voiceStyle));
   const back = unflag(focus, entry.threadIds);
   let where = '';
   if (refocused && entry.focusFrom) {
@@ -256,6 +281,24 @@ export const unstarEmailTool: AgentTool = {
   input_schema: EMPTY_SCHEMA,
   statusLabel: 'Unstarring…',
   execute: async (ctx, args) => runSimple(ctx, 'unstar', args),
+};
+
+export const markReadTool: AgentTool = {
+  name: 'mark_read',
+  description: 'Mark the email read (internal; mail_act mark_read).',
+  input_schema: EMPTY_SCHEMA,
+  statusLabel: 'Marking it read…',
+  internal: true,
+  execute: async (ctx, args) => runSimple(ctx, 'mark_read', args),
+};
+
+export const markUnreadTool: AgentTool = {
+  name: 'mark_unread',
+  description: 'Mark the email unread (internal; mail_act mark_unread).',
+  input_schema: EMPTY_SCHEMA,
+  statusLabel: 'Marking it unread…',
+  internal: true,
+  execute: async (ctx, args) => runSimple(ctx, 'mark_unread', args),
 };
 
 export const undoLastActionTool: AgentTool = {

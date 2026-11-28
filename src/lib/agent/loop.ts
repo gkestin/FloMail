@@ -20,7 +20,11 @@
  */
 import 'server-only';
 import type { EmailDraft, EmailThread } from '@/types';
-import { fetchThread } from '@/lib/gmail';
+import { mailOf, restMailBackend, type MailBackend } from './mail-backend';
+import { adminDb } from '@/lib/server/firebase-admin';
+import { topUpPeople } from './people';
+import { lastListOf, listLines } from './tools/results';
+import { pendingView } from './tools/unsubscribe';
 import { getCachedBrief } from '@/lib/intelligence/brief';
 import { briefToSpoken } from '@/lib/intelligence/brief-text';
 import { getAccessTokenForUser } from '@/lib/server/google-tokens';
@@ -58,12 +62,16 @@ import type { CarriedBlock } from './request';
 import { claimTurn, getSession, loadOrCreateSession, saveSessionMerged } from './session';
 import { appendSessionLog } from './session-log';
 import { cardCall, cardNote, failureWords, retryFor } from './card-actions';
+import { gateCall } from './gate';
+import { offerRun } from './offers';
 import { failureLine } from './speech-policy';
 import { asData, plainLabel } from './text';
 import { describeThread, spokenFirstName } from './tools/helpers';
 import { findRun, joinRun, replayRun, runInterrupted, runKey, runSink, startRun, supersedeOrphans, type TurnRun } from './turn-runs';
 import { takeWarmThread } from './thread-cache';
-import { getTool, statusLabelFor, toolsForMode } from './tools';
+import { getTool, internalName, resolveCall, statusLabelFor, toolsForMode } from './tools';
+import { callForToolset, rewriteSegmentTools } from './tools/rewrite';
+import { textForToolset, toolsetFromEnv, type InternalCall, type ToolsetId } from './tools/v2';
 import { arriveAt, introLineFor, withThreadInQueue } from './tools/focus';
 import { knownPlace, readingStateOf } from './tools/read-aloud';
 import type {
@@ -110,10 +118,10 @@ const MAX_TOOL_RESULT_CHARS = 16_000;
 const NOT_RUN_MOVED = 'Not run: the email on screen changed after the previous action in this same step, so this call would have acted on a different email than the user meant. Nothing was done for it. Do not repeat it on the new email unless the user asks again.';
 const NOT_RUN_ENDED = 'Not run: the previous action already finished this turn.';
 const NOT_RUN_INTERRUPTED = 'Not run: interrupted by the user before it started. Nothing was changed by it.';
-/** Tools that neither change anything nor depend on which email is on screen: they may still run after the focus moved. */
-const FOCUS_INDEPENDENT_TOOLS = new Set(['web_search', 'browse_url', 'search_emails', 'recall_session', 'get_session_ledger', 'get_inbox_brief', 'list_waiting_on', 'recall_contact', 'get_contact_history']);
+const CANCELLED = 'Cancelled: the user moved on before it finished. Nothing was changed by it and nothing was shown.';
+const DEFAULT_START_LABEL = 'Working…';
 /** Tools whose result carries mail, search hits or web pages: wrapped as untrusted data for the model. */
-const UNTRUSTED_RESULT_TOOLS = new Set(['get_email_content', 'search_emails', 'web_search', 'browse_url', 'get_inbox_brief', 'start_triage', 'list_waiting_on', 'batch_action', 'recall_session', 'recall_contact', 'get_contact_history', 'get_draft_content']);
+const UNTRUSTED_RESULT_TOOLS = new Set(['get_email_content', 'search_emails', 'web_search', 'browse_url', 'get_inbox_brief', 'start_triage', 'list_waiting_on', 'batch_action', 'recall_session', 'recall_contact', 'get_contact_history', 'get_draft_content', 'search_mail_run', 'catch_up', 'results_more', 'web_run', 'open_ref', 'open_page', 'read_page']);
 export const READY_LINE = 'Ready when you are.';
 const SORRY_LINE = 'Sorry, something went wrong on my side.';
 const CARRIED_NOTE = '[This email came on screen after the previous action.]';
@@ -134,6 +142,8 @@ export interface ContextParams {
   draftPatch?: EmailDraft | null;
   /** The client's list becomes the session's queue (the voice `open` event only). */
   acceptQueue?: boolean;
+  /** Replaces the Gmail REST backend (tests: a fake with realistic latencies). */
+  mail?: (accessToken: string) => MailBackend;
 }
 
 export interface RunTurnParams extends ContextParams {
@@ -158,6 +168,8 @@ export interface RunTurnParams extends ContextParams {
   duplicateWaitMs?: number;
   /** @deprecated v2 ElevenLabs transport: receives the model's text deltas. */
   onSpokenDelta?: (delta: string) => void;
+  /** The tool set offered to the model (default: TOOLSET from the environment, v1 until the bake-off passes). */
+  toolset?: ToolsetId;
 }
 
 export interface TurnResult {
@@ -179,6 +191,8 @@ interface LiveContext {
   /** The turn id this request claimed; the save marks it done with what was said. */
   turnId?: string;
   turnSpoken?: string;
+  /** The client's focus patch left this results set (an email opened by hand). */
+  leftResults?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -194,6 +208,23 @@ interface LiveContext {
  * handled. threadId/folder still apply and index is recomputed against the kept queue.
  */
 export function mergeFocus(current: SessionFocus, patch: Partial<SessionFocus>, options: { acceptQueue?: boolean } = {}): SessionFocus {
+  // The focus stack, the subject and the results set are the server's (docs/VOICE-TOOLS.md §14.16).
+  const { stack: _stack, subject: _subject, resultsId: _resultsId, ...clientPatch } = patch;
+  void _stack;
+  void _subject;
+  void _resultsId;
+  patch = clientPatch;
+  if (current.queueSource === 'results' || current.subject === 'results' || current.subject === 'page') {
+    // Opening an email by hand that is not in the results leaves them for the queue under them.
+    const leaving = !!patch.threadId && patch.threadId !== current.threadId && !current.queue.includes(patch.threadId);
+    if (!leaving) {
+      const keep: SessionFocus = { ...current, ...(patch.folder ? { folder: patch.folder } : {}) };
+      if (patch.threadId && current.queue.includes(patch.threadId)) Object.assign(keep, { threadId: patch.threadId, index: current.queue.indexOf(patch.threadId), subject: 'email' as const });
+      return keep;
+    }
+    const base = (current.stack || []).find((l) => l.queueSource !== 'results' && l.subject !== 'results' && l.subject !== 'page');
+    current = base ? { ...base } : { folder: current.folder, queue: [], index: -1, queueSource: 'folder' };
+  }
   const keepQueue = options.acceptQueue
     ? false
     : (current.queueSource === 'priority' && patch.queueSource !== 'priority') || current.queueSource === 'voice';
@@ -214,10 +245,13 @@ export function mergeFocus(current: SessionFocus, patch: Partial<SessionFocus>, 
   return next;
 }
 
-function applyFocusPatch(session: AgentSession, patch: Partial<SessionFocus> | undefined, dirty: Set<keyof AgentSession>, acceptQueue?: boolean): void {
-  if (!patch) return;
+function applyFocusPatch(session: AgentSession, patch: Partial<SessionFocus> | undefined, dirty: Set<keyof AgentSession>, acceptQueue?: boolean): string | undefined {
+  if (!patch) return undefined;
   dirty.add('focus');
+  const before = session.focus.resultsId;
   session.focus = mergeFocus(session.focus, patch, { acceptQueue });
+  // The client left a results set (an email opened by hand): the turn says so (results_closed).
+  return before && session.focus.resultsId !== before ? before : undefined;
 }
 
 function applyDraftPatch(session: AgentSession, patch: EmailDraft | null | undefined, dirty: Set<keyof AgentSession>): void {
@@ -232,13 +266,14 @@ function applyDraftPatch(session: AgentSession, patch: EmailDraft | null | undef
 function buildContext(params: ContextParams, session: AgentSession, accessToken: string): LiveContext {
   const cache = new Map<string, Promise<EmailThread | null>>();
   const dirty = new Set<keyof AgentSession>();
+  const mail = params.mail ? params.mail(accessToken) : restMailBackend(accessToken);
   const getThread = (threadId: string): Promise<EmailThread | null> => {
     const hit = cache.get(threadId);
     if (hit) return hit;
     const warm = takeWarmThread(params.uid, threadId); // prefetched while the user was on the previous email
     const p = warm
       ? Promise.resolve(warm)
-      : fetchThread(accessToken, threadId).catch((e: unknown) => {
+      : mail.getThread(threadId).catch((e: unknown) => {
           console.warn('[agent/loop] fetchThread failed', threadId, e instanceof Error ? e.message : e);
           return null;
         });
@@ -252,6 +287,7 @@ function buildContext(params: ContextParams, session: AgentSession, accessToken:
     mode: params.mode,
     session,
     accessToken,
+    mail,
     now: new Date(Date.now()), // (Date.now, not new Date(): a test clock can move both)
     tz: params.tz,
     emit: (event: UIEvent) => params.sink.emit(event),
@@ -272,7 +308,7 @@ function buildContext(params: ContextParams, session: AgentSession, accessToken:
 }
 
 /** Fields another request may have changed meanwhile: the document wins unless this request set them. */
-const DOC_WINS_UNLESS_DIRTY = ['draft', 'focus', 'segment', 'receipts', 'lastOffer', 'readCursor', 'pendingBatch'] as const;
+const DOC_WINS_UNLESS_DIRTY = ['draft', 'focus', 'segment', 'receipts', 'lastOffer', 'readCursor', 'pendingBatch', 'results', 'lastList', 'previousVoiceSessionAt', 'web', 'page'] as const;
 
 /**
  * What to store, given this request's session (`mine`) and the document as it
@@ -300,6 +336,7 @@ export function mergeForSave(mine: AgentSession, fresh: AgentSession | null, liv
   // The turn-id list is claimed by transaction (session.ts claimTurn): the document is the truth; this turn only closes its own entry.
   next.recentTurns = (fresh.recentTurns || []).map((t) => (t.turnId === live.turnId ? { ...t, status: 'done' as const, spoken: (live.turnSpoken || '').slice(0, MAX_STORED_SPOKEN_CHARS) } : t));
   next.pendingSend = fresh.pendingSend;
+  next.pendingUnsubscribe = fresh.pendingUnsubscribe;
   next.lastAction = fresh.lastAction;
   next.undoStack = fresh.undoStack;
   const target = next as unknown as Record<string, unknown>;
@@ -349,7 +386,7 @@ export async function withAgentContext<T>(params: ContextParams, fn: (ctx: Agent
     getAccessTokenForUser(params.uid),
   ]);
   const live = buildContext(params, session, accessToken);
-  applyFocusPatch(session, params.focusPatch, live.dirty, params.acceptQueue);
+  live.leftResults = applyFocusPatch(session, params.focusPatch, live.dirty, params.acceptQueue);
   applyDraftPatch(session, params.draftPatch, live.dirty);
   // Kick off the focus-thread fetch now so nothing later waits for Gmail first.
   if (session.focus.threadId) void live.ctx.getFocusThread();
@@ -431,6 +468,12 @@ interface TurnState {
   background: Promise<unknown>[];
   /** The in-process run of this turn id (turn-runs.ts), when the request carried one. */
   run?: TurnRun;
+  /** The tool set of this turn (docs/VOICE-TOOLS.md §13.22). */
+  toolset: ToolsetId;
+  /** The names the model is offered this turn. */
+  offered: ReadonlySet<string>;
+  /** The user's words this turn (model and reflex paths): what the T5 gate holds the model's calls to. */
+  userText?: string;
 }
 
 const sessionTails = new Map<string, Promise<void>>();
@@ -476,6 +519,7 @@ function isFailure(result: ToolResult): boolean {
  * mostly other people's text are fenced as untrusted data.
  */
 export function sealToolResult(name: string, content: string): string {
+  // `name` is the internal tool's (a v2 facade's route): what the result carries does not depend on the set.
   if (content.startsWith('ERROR:')) return asData(content).slice(0, MAX_TOOL_RESULT_CHARS);
   const cut = content.length > MAX_TOOL_RESULT_CHARS ? `${content.slice(0, MAX_TOOL_RESULT_CHARS)}\n[… cut at ${MAX_TOOL_RESULT_CHARS} characters; ask for a narrower result]` : content;
   const safe = asData(cut);
@@ -490,34 +534,141 @@ function aboutThread(ctx: AgentContext, args: Record<string, unknown>): string |
   return (typeof args.thread_id === 'string' && args.thread_id) || ctx.pronounThreadId || ctx.session.focus.threadId || null;
 }
 
-async function executeToolCall(ctx: AgentContext, call: HistoryToolCall): Promise<ToolResult> {
-  const tool = getTool(call.name);
-  if (!tool) return { content: `ERROR: Unknown tool "${plainLabel(call.name).slice(0, 60)}".` };
-  if (tool.modes && !tool.modes.includes(ctx.mode)) return { content: `ERROR: "${call.name}" is not available in ${ctx.mode} mode.` };
-  const label = statusLabelFor(tool, call.args);
-  const threadId = aboutThread(ctx, call.args);
+/** A tool run: its result and the internal call that ran (code keyed by tool names looks at `internal`). */
+interface ToolRun {
+  result: ToolResult;
+  internal: InternalCall;
+  /** The turn was aborted while it ran: nothing of it was reported (§14.11). */
+  aborted?: boolean;
+}
+
+/** A tool_started that went out while the model was still writing the call (T1). */
+interface EarlyStart {
+  label: string;
+}
+
+/** The `action` of a call, for tool events: its action / what / show argument. */
+function actionOf(args: Record<string, unknown>): string | undefined {
+  for (const key of ['action', 'what', 'show']) if (typeof args[key] === 'string' && args[key]) return args[key] as string;
+  return undefined;
+}
+
+function spokenLabelOf(tool: { spokenLabel?: string | ((args: Record<string, unknown>) => string) }, args?: Record<string, unknown>): string | undefined {
+  if (typeof tool.spokenLabel === 'string') return tool.spokenLabel;
+  if (typeof tool.spokenLabel === 'function' && args) return tool.spokenLabel(args);
+  return undefined;
+}
+
+/**
+ * T1: the model started writing a call (provider onToolStart) — say so at once with the tool's
+ * generic label; the arguments are not known yet. Unknown names are left to the run (which reports them).
+ */
+function announceToolStart(ctx: AgentContext, id: string, name: string): EarlyStart | null {
+  const tool = getTool(name);
+  if (!tool) return null;
+  const label = tool.startLabel ?? (typeof tool.statusLabel === 'string' ? tool.statusLabel : DEFAULT_START_LABEL);
+  const spokenLabel = spokenLabelOf(tool);
+  ctx.emit({ type: 'tool_started', name, label, threadId: aboutThread(ctx, {}), callId: id, ...(tool.readOnly ? { readOnly: true } : {}), ...(spokenLabel ? { spokenLabel } : {}) });
+  return { label };
+}
+
+/** "archive Parth's email": the words of a failed action (tool_finished.what), when the tool did not give its own. */
+async function failureWhat(ctx: AgentContext, internal: InternalCall, result: ToolResult, threadId: string | null): Promise<string | undefined> {
+  if (result.what) return result.what;
+  const words = failureWords(internal.name);
+  if (!words) return undefined;
+  const thread = threadId ? await ctx.getThread(threadId).catch(() => null) : null;
+  return `${words.verb} ${thread ? `${spokenFirstName(thread)}'s email` : 'the email'}`;
+}
+
+/**
+ * A context whose events, session patches, ledger lines and spoken lines are held back:
+ * read-only calls of one step run together (T3) and are reported in call order, and a
+ * run cancelled by the user is dropped whole (nothing shown, the session unchanged).
+ */
+function bufferedContext(ctx: AgentContext): { child: AgentContext; flush: () => void } {
+  const ops: Array<() => void> = [];
+  const child: AgentContext = {
+    ...ctx,
+    // Status goes out at once (T1); what the run produced waits for its turn in call order.
+    emit: (event) => (event.type === 'tool_started' || event.type === 'tool_status' ? ctx.emit(event) : ops.push(() => ctx.emit(event))),
+    patchSession: (patch) => ops.push(() => ctx.patchSession(patch)),
+    log: (entry) => ops.push(() => ctx.log(entry)),
+    say: ctx.say ? (line) => ops.push(() => ctx.say?.(line)) : undefined,
+  };
+  return {
+    child,
+    flush: () => {
+      const focusBefore = ctx.session.focus.threadId;
+      for (const op of ops) op();
+      ops.length = 0;
+      if (ctx.session.focus.threadId !== focusBefore) ctx.pronounThreadId = undefined;
+    },
+  };
+}
+
+/**
+ * Runs one call as the model (or a reflex, recorded under the active set's names) made it.
+ * A v2 facade runs the internal call its route names (tools/v2.ts); `run` overrides that
+ * (a reflex or card action already knows the exact internal call, e.g. with the card's thread).
+ */
+async function executeToolCall(ctx: AgentContext, call: HistoryToolCall, run?: InternalCall, early?: EarlyStart): Promise<ToolRun> {
+  const resolved = run ? resolveCall(run.name, run.args, ctx.session, ctx.tz) : resolveCall(call.name, call.args, ctx.session, ctx.tz);
+  const internal: InternalCall = resolved ? { name: resolved.name, args: resolved.args } : { name: call.name, args: call.args };
+  const callId = call.id;
+  const action = actionOf(call.args);
+  const unknown = (content: string): ToolRun => {
+    // A call that was announced from the stream still gets its finish.
+    if (early) ctx.emit({ type: 'tool_finished', name: call.name, label: early.label, ok: false, summary: asData(content).slice(0, TOOL_SUMMARY_CHARS), threadId: aboutThread(ctx, call.args), callId, ...(action ? { action } : {}) });
+    return { result: { content }, internal };
+  };
+  if (!resolved) return unknown(`ERROR: Unknown tool "${plainLabel(call.name).slice(0, 60)}".`);
+  const { tool, args } = resolved;
+  if (tool.modes && !tool.modes.includes(ctx.mode)) return unknown(`ERROR: "${call.name}" is not available in ${ctx.mode} mode.`);
+  const label = statusLabelFor(tool, args);
+  const threadId = aboutThread(ctx, args);
   const focusBefore = ctx.session.focus.threadId;
-  ctx.emit({ type: 'tool_started', name: call.name, label, threadId });
+  const ids = { callId, ...(action ? { action } : {}) };
+  if (early) {
+    // Already announced from the stream with the generic label: refine it now the arguments are known (§14.12).
+    if (label !== early.label) ctx.emit({ type: 'tool_status', callId, label });
+  } else {
+    const spokenLabel = spokenLabelOf(getTool(call.name) ?? tool, call.args);
+    ctx.emit({ type: 'tool_started', name: call.name, label, threadId, ...ids, ...(tool.readOnly ? { readOnly: true } : {}), ...(spokenLabel ? { spokenLabel } : {}) });
+  }
   let result: ToolResult;
+  // T8 default: the ledger line the tool wrote (tools may give a better `trace`).
+  let logged: string | undefined;
+  const log = ctx.log;
+  ctx.log = (entry) => {
+    logged = logged ?? entry.label; // the action's own line comes first (navigation after it is not the run)
+    log(entry);
+  };
   try {
-    result = await tool.execute(ctx, call.args);
+    result = await tool.execute(ctx, args);
   } catch (e) {
     result = { content: `ERROR: ${e instanceof Error ? e.message : String(e)}` };
+  } finally {
+    ctx.log = log;
   }
+  // §14.11: a read-only run the user cancelled reports nothing (a change that landed is reported: it stands).
+  if (ctx.signal?.aborted && tool.readOnly) return { result, internal, aborted: true };
   const summary = asData(result.content).slice(0, TOOL_SUMMARY_CHARS); // for the receipt chip: neutralised, without the data fence
-  result = { ...result, content: sealToolResult(call.name, result.content) };
+  result = { ...result, content: sealToolResult(internal.name, result.content) };
   const ok = !isFailure(result);
   // Voice: a failure that may pass on a second try carries the card action that repeats it (the client retries once, then offers Retry).
-  const retry = !ok && result.retryable && ctx.mode === 'voice' ? retryFor(call.name, call.args, threadId) : undefined;
-  ctx.emit({ type: 'tool_finished', name: call.name, label, ok, summary, threadId, ...(retry ? { retry } : {}) });
-  if (!ok) console.warn('[agent/loop] tool failed', call.name, result.content);
+  const retry = !ok && result.retryable && ctx.mode === 'voice' ? retryFor(internal.name, args, threadId) : undefined;
+  const what = ok ? undefined : await failureWhat(ctx, internal, result, threadId);
+  const trace = result.trace ?? (ok ? logged : undefined);
+  ctx.emit({ type: 'tool_finished', name: call.name, label, ok, summary, threadId, ...ids, ...(retry ? { retry } : {}), ...(what ? { what } : {}), ...(trace ? { trace } : {}) });
+  if (!ok) console.warn('[agent/loop] tool failed', internal.name, result.content);
   // "It" meant the email on screen only until the focus moves: a further call acts on the focus.
   if (ctx.session.focus.threadId !== focusBefore) ctx.pronounThreadId = undefined;
-  return result;
+  return { result, internal };
 }
 
 /** One plain sentence for a failed action (the policy's words for card-able actions; else the tool's own, cleaned). */
-async function failureSpeech(state: TurnState, call: HistoryToolCall, result: ToolResult, threadId: string | null): Promise<{ text: string; ref?: SpeakRef; earcon?: Earcon }> {
+async function failureSpeech(state: TurnState, call: InternalCall, result: ToolResult, threadId: string | null): Promise<{ text: string; ref?: SpeakRef; earcon?: Earcon }> {
   const { ctx } = state;
   const words = result.retryable ? failureWords(call.name) : undefined;
   if (!words || !threadId || ctx.mode !== 'voice') return { text: speakableFailure(result.content) };
@@ -572,7 +723,8 @@ export function standingOffer(session: Pick<AgentSession, 'lastOffer' | 'focus' 
   const offer = session.lastOffer;
   if (!offer || interrupted) return undefined;
   if (now - offer.at > OFFER_TTL_MS || (offer.notBefore !== undefined && now < offer.notBefore)) return undefined;
-  if (offer.threadId !== session.focus.threadId) return undefined;
+  // An action offer names its own target ("archive the other 6 from Klarna" is made as the card leaves).
+  if (offer.kind !== 'action' && offer.threadId !== session.focus.threadId) return undefined;
   if (offer.kind === 'send' && (!session.draft || draftSignature(session.draft) !== offer.draftSig)) return undefined;
   return offer;
 }
@@ -596,7 +748,7 @@ function endedWithRead(segment: AgentSession['segment']): boolean {
   const last = messages[messages.length - 1];
   const call = messages[messages.length - 2];
   if (!last || !call || last.role !== 'user' || call.role !== 'assistant') return false;
-  return call.content.some((b) => b.type === 'tool_use' && b.name === 'read_email_aloud');
+  return call.content.some((b) => b.type === 'tool_use' && internalName(b.name, b.input) === 'read_email_aloud');
 }
 
 /** Everything that may rewrite stored conversation happens here, once, before anything is appended. */
@@ -608,12 +760,16 @@ function beginTurn(state: TurnState): void {
   live.dirty.add('receipts');
   if (session.lastOffer) {
     state.offer = standingOffer(session, !!params.voice?.interrupted, now);
+    // The offer's button goes away now: accepted or not, an offer only stands for this one turn.
+    if (session.lastOffer.kind === 'action' && ctx.mode === 'voice') ctx.emit({ type: 'offer', offer: null });
     ctx.patchSession({ lastOffer: undefined }); // an offer only stands for the very next turn
   }
   // A cursor of another email, or one written before reading plans (no place), is gone.
   if (session.readCursor && (session.readCursor.threadId !== session.focus.threadId || !session.readCursor.place)) ctx.patchSession({ readCursor: undefined });
   followReader(ctx);
   if (session.pendingBatch && now - session.pendingBatch.at > BATCH_PENDING_MS) ctx.patchSession({ pendingBatch: undefined });
+  // Written under the other tool set: renamed through the alias table, or turned into text (§13.22).
+  rewriteSegmentTools(session.segment, state.toolset, state.offered);
   if (params.voice?.interrupted) {
     const outcome = applyInterruption(session.segment, params.voice.interrupted.spokenText);
     // Read audio is never the agent's interrupted reply (VOICE-UX §7.6.6): a cut-off read is the reader's place, not a barge-in.
@@ -640,11 +796,17 @@ function senderLabel(thread: EmailThread): string {
 }
 
 /** The THREAD OPENED block of a thread (content, contact notes, queue position as of `focus`). */
+/** The tool set this context's turn offers (set in executeTurn; v1 for button actions outside a turn). */
+const TOOLSETS = new WeakMap<AgentContext, ToolsetId>();
+function toolsetOf(ctx: AgentContext): ToolsetId {
+  return TOOLSETS.get(ctx) ?? 'v1';
+}
+
 async function openedBlock(ctx: AgentContext, threadId: string, focus: SessionFocus): Promise<{ block: SegmentBlock; thread: EmailThread | null }> {
   const thread = await ctx.getThread(threadId);
   const contactNotesText = await loadThreadContactNotes(ctx.uid, thread, ctx.userEmail);
   const text = threadOpenedBlock({ threadId, thread, focus, userEmail: ctx.userEmail, now: ctx.now, tz: ctx.tz, contactNotesText });
-  return { block: textBlock(text), thread };
+  return { block: textBlock(textForToolset(text, toolsetOf(ctx))), thread };
 }
 
 /**
@@ -678,7 +840,8 @@ function buildStateBlock(state: TurnState, thread: EmailThread | null, displayed
   session.segment.draftSig = sig;
   const shown = ctx.pronounThreadId ? { threadId: ctx.pronounThreadId, label: displayed ? describeThread(displayed) : 'another email' } : undefined;
   const reading = ctx.mode === 'voice' && thread && thread.id === session.focus.threadId ? readingStateOf(ctx, thread) : undefined;
-  return textBlock(stateBlock({ now: ctx.now, tz: ctx.tz, session, thread, notes, draftUnchanged, interruption: state.interruption, displayed: shown, reading }));
+  const list = listLines(session, ctx.now.getTime(), ctx.tz);
+  return textBlock(textForToolset(stateBlock({ now: ctx.now, tz: ctx.tz, session, thread, notes, draftUnchanged, interruption: state.interruption, displayed: shown, reading, list }), state.toolset));
 }
 
 /**
@@ -712,19 +875,78 @@ async function whyNotRun(state: TurnState, call: HistoryToolCall, focusMoved: bo
   // With a turn id, a hang-up may be the client re-sending: the run waits briefly for that retry first.
   const hungUp = state.run ? await runInterrupted(state.run) : !!state.params.signal?.aborted;
   if (hungUp) return NOT_RUN_INTERRUPTED;
-  if (FOCUS_INDEPENDENT_TOOLS.has(call.name) && !ended) return null;
+  // Read-only tools neither change anything nor depend on the email that came on screen.
+  if (isReadOnlyCall(state.ctx, call) && !ended) return null;
   // "Archive it. Archive it." in one step: the second call would hit the NEXT email, which the user has not even seen.
   if (focusMoved) return NOT_RUN_MOVED;
   return ended ? NOT_RUN_ENDED : null;
 }
 
+/** The internal tool behind a call changes nothing (T3). */
+function isReadOnlyCall(ctx: AgentContext, call: HistoryToolCall): boolean {
+  return !!resolveCall(call.name, call.args, ctx.session)?.tool.readOnly;
+}
+
+/** Internal tools whose results bring web content into the conversation (§14.13). */
+const WEB_TOOLS = new Set(['web_search', 'browse_url', 'web_run', 'read_page', 'open_page']);
+
+/** URLs a web result of this conversation offered (the model may open those, §13.5). */
+function knownUrls(session: AgentSession): string[] {
+  const webCalls = new Set<string>();
+  const urls: string[] = [];
+  for (const m of session.segment.messages) {
+    for (const b of m.content) {
+      if (b.type === 'tool_use' && WEB_TOOLS.has(internalName(b.name, b.input))) webCalls.add(b.id);
+      if (b.type === 'tool_result' && webCalls.has(b.tool_use_id)) urls.push(...(b.content.match(/https?:\/\/[^\s"'<>)\]]+/g) || []));
+    }
+  }
+  const refs = (session as AgentSession & { web?: { refs?: Array<{ url: string }> } }).web?.refs || [];
+  return [...urls, ...refs.map((r) => r.url)];
+}
+
+/** T5 (gate.ts): why the MODEL's call must not run this turn, or null. */
+function gateRefusal(state: TurnState, call: HistoryToolCall): string | null {
+  const { ctx } = state;
+  if (state.userText === undefined) return null;
+  const resolved = resolveCall(call.name, call.args, ctx.session);
+  if (!resolved) return null;
+  const run = offerRun(state.offer);
+  return gateCall(
+    { name: resolved.name, args: resolved.args },
+    {
+      userText: state.userText,
+      displayedThreadId: ctx.pronounThreadId || ctx.session.focus.threadId,
+      webTainted: !!ctx.session.segment.webTainted,
+      offerRun: run ? { name: run.tool, args: run.args } : undefined,
+      batchPending: !!ctx.session.pendingBatch,
+      knownUrls: knownUrls(ctx.session),
+    },
+  );
+}
+
+/** A refused call: the model gets the reason (and asks); the screen closes the run without a failure line. */
+function refuseCall(state: TurnState, call: HistoryToolCall, early: EarlyStart | undefined, content: string): ToolOutcome {
+  const { ctx } = state;
+  const tool = getTool(call.name);
+  const label = early?.label ?? (tool ? statusLabelFor(tool, call.args) : DEFAULT_START_LABEL);
+  const action = actionOf(call.args);
+  const ids = { callId: call.id, ...(action ? { action } : {}) };
+  if (!early) ctx.emit({ type: 'tool_started', name: call.name, label, threadId: aboutThread(ctx, call.args), ...ids });
+  ctx.emit({ type: 'tool_finished', name: call.name, label, ok: false, summary: 'Needs your OK', threadId: aboutThread(ctx, call.args), ...ids });
+  console.warn('[agent/loop] T5 gate refused', call.name, JSON.stringify(call.args).slice(0, 200));
+  return { id: call.id, content, isError: true };
+}
+
 /**
- * Runs the tool calls of one model step, in order; returns true when the turn
- * is over. Once a call moves the focus or ends the turn, or the user hangs up,
- * the remaining calls are answered "Not run" (every tool_use still gets its
- * tool_result).
+ * Runs the tool calls of one model step; returns true when the turn is over.
+ * The LEADING read-only calls run together (T3, Promise.all), their events and
+ * session changes applied in call order afterwards; the rest run one by one.
+ * Once a call moves the focus or ends the turn, or the user hangs up, the
+ * remaining calls are answered "Not run" (every tool_use still gets its
+ * tool_result; a call already announced from the stream gets tool_finished
+ * {skipped}). After an abort nothing more is reported.
  */
-async function runToolCalls(state: TurnState, calls: HistoryToolCall[]): Promise<boolean> {
+async function runToolCalls(state: TurnState, calls: HistoryToolCall[], early: ReadonlyMap<string, EarlyStart> = new Map()): Promise<boolean> {
   const { ctx, timer } = state;
   const focusBefore = ctx.session.focus.threadId;
   const outcomes: ToolOutcome[] = [];
@@ -733,25 +955,76 @@ async function runToolCalls(state: TurnState, calls: HistoryToolCall[]): Promise
   let endTurn = false;
   let interrupted = false;
   const said = state.spoken.length;
-  for (const call of calls) {
-    const skip = await whyNotRun(state, call, ctx.session.focus.threadId !== focusBefore, endTurn);
-    if (skip) {
-      interrupted = interrupted || skip === NOT_RUN_INTERRUPTED;
-      outcomes.push({ id: call.id, content: skip, isError: false });
-      continue;
-    }
-    const startedAt = Date.now();
-    const result = await executeToolCall(ctx, call);
-    timer.tool(Date.now() - startedAt);
+  const finish = (call: HistoryToolCall, run: ToolRun): void => {
+    const { result, internal } = run;
     outcomes.push({ id: call.id, content: result.content, isError: isFailure(result) });
+    if (WEB_TOOLS.has(internal.name) && !isFailure(result)) ctx.session.segment.webTainted = true;
     if (result.endTurn) {
       endTurn = true;
       if (result.spoken) canned.push(result.spoken);
       if (result.intro) intro = result.intro;
     }
-    if (TOOLS_THAT_SHOW_THE_DRAFT.has(call.name) && !isFailure(result) && ctx.session.draft) {
+    if (TOOLS_THAT_SHOW_THE_DRAFT.has(internal.name) && !isFailure(result) && ctx.session.draft) {
       ctx.session.segment.draftSig = draftSignature(ctx.session.draft);
     }
+  };
+  const skipped = (call: HistoryToolCall, reason: string): void => {
+    interrupted = interrupted || reason === NOT_RUN_INTERRUPTED;
+    outcomes.push({ id: call.id, content: reason, isError: false });
+    const announced = early.get(call.id);
+    if (announced && !ctx.signal?.aborted) ctx.emit({ type: 'tool_finished', name: call.name, label: announced.label, ok: true, summary: 'Not run', threadId: aboutThread(ctx, call.args), callId: call.id, ...(actionOf(call.args) ? { action: actionOf(call.args) } : {}), skipped: true });
+  };
+  let lead = 0;
+  while (lead < calls.length && isReadOnlyCall(ctx, calls[lead])) lead++;
+  if (lead > 0) {
+    const skip = await whyNotRun(state, calls[0], false, false);
+    if (skip) calls.slice(0, lead).forEach((call) => skipped(call, skip));
+    else {
+      const startedAt = Date.now();
+      const runs = await Promise.all(
+        calls.slice(0, lead).map(async (call) => {
+          const refusal = gateRefusal(state, call);
+          if (refusal) return { call, refusal };
+          const buffer = bufferedContext(ctx);
+          return { call, buffer, run: await executeToolCall(buffer.child, call, undefined, early.get(call.id)) };
+        }),
+      );
+      timer.tool(Date.now() - startedAt);
+      for (const { call, buffer, run, refusal } of runs) {
+        if (refusal || !buffer || !run) {
+          outcomes.push(refuseCall(state, call, early.get(call.id), refusal || ''));
+          continue;
+        }
+        if (run.aborted || ctx.signal?.aborted) {
+          interrupted = true;
+          outcomes.push({ id: call.id, content: CANCELLED, isError: false });
+          continue;
+        }
+        buffer.flush();
+        finish(call, run);
+      }
+    }
+  }
+  for (const call of calls.slice(lead)) {
+    const skip = await whyNotRun(state, call, ctx.session.focus.threadId !== focusBefore, endTurn);
+    if (skip) {
+      skipped(call, skip);
+      continue;
+    }
+    const refusal = gateRefusal(state, call);
+    if (refusal) {
+      outcomes.push(refuseCall(state, call, early.get(call.id), refusal));
+      continue;
+    }
+    const startedAt = Date.now();
+    const run = await executeToolCall(ctx, call, undefined, early.get(call.id));
+    timer.tool(Date.now() - startedAt);
+    if (run.aborted) {
+      interrupted = true;
+      outcomes.push({ id: call.id, content: CANCELLED, isError: false });
+      continue;
+    }
+    finish(call, run);
   }
   // Speak first: the canned line and the intro must not wait for bookkeeping.
   if (endTurn) sayToolEnding(state, canned, intro);
@@ -767,7 +1040,7 @@ async function runModelSteps(state: TurnState, system: string): Promise<void> {
   const resolved = resolveModel(params.modelId, params.mode);
   maybeEmitModelNotice(ctx, resolved.notice);
   const provider = params.provider ?? getProvider(resolved.provider);
-  const tools = toolsForMode(params.mode);
+  const tools = toolsForMode(params.mode, state.toolset);
   const seg = ctx.session.segment;
   const carry = new Map<number, CarriedBlock[]>();
   for (let i = 0; i < MAX_ITERATIONS; i++) {
@@ -776,6 +1049,10 @@ async function runModelSteps(state: TurnState, system: string): Promise<void> {
     const callStartedAt = Date.now();
     // Attribution: the model's words of this step are about the email in focus when the step started.
     const about = ctx.session.focus.threadId ?? null;
+    const early = new Map<string, EarlyStart>();
+    // The answer after a web search this turn is about that search (assistant_text.webId → the answer sheet, §4.3).
+    const web = ctx.session.web;
+    const webId = web && web.at >= ctx.now.getTime() ? web.id : undefined;
     let step: ModelStep;
     try {
       step = await provider.step({
@@ -789,26 +1066,37 @@ async function runModelSteps(state: TurnState, system: string): Promise<void> {
         maxTokens: MAX_TOKENS,
         signal: params.signal,
         onText: (delta) => {
-          ctx.emit({ type: 'assistant_text', text: delta, final: false, threadId: about });
+          ctx.emit({ type: 'assistant_text', text: delta, final: false, threadId: about, ...(webId ? { webId } : {}) });
           params.onSpokenDelta?.(!partial && state.spoken.length ? ` ${delta}` : delta);
           partial += delta;
         },
+        onToolStart: (id, name) => {
+          if (params.signal?.aborted || early.has(id)) return;
+          const started = announceToolStart(ctx, id, name);
+          if (started) early.set(id, started);
+        },
       });
     } catch (e) {
-      if (!params.signal?.aborted) throw e;
+      if (!params.signal?.aborted) {
+        // Calls announced from the stream never ran: close them (the turn reports the error).
+        for (const [id, started] of early) ctx.emit({ type: 'tool_finished', name: '', label: started.label, ok: true, summary: 'Not run', threadId: about, callId: id, skipped: true });
+        throw e;
+      }
       // Barge-in mid-sentence: keep what was generated; the next turn trims it to what was heard.
       if (partial.trim()) appendAssistant(seg, partial.trim());
       return;
     }
     timer.modelCall(resolved.modelId, step, callStartedAt);
     if (step.text) {
-      ctx.emit({ type: 'assistant_text', text: step.text, final: true, threadId: about });
+      ctx.emit({ type: 'assistant_text', text: step.text, final: true, threadId: about, ...(webId ? { webId } : {}) });
       state.spoken.push(step.text);
     }
     const index = appendAssistant(seg, step.text, step.toolCalls);
     if (!step.toolCalls.length) break;
     if (index >= 0 && step.carried.length) carry.set(index, step.carried);
-    if (await runToolCalls(state, step.toolCalls)) break;
+    // A block the stream announced that is not in the final message (cut off): it never runs.
+    for (const [id, started] of early) if (!step.toolCalls.some((c) => c.id === id)) ctx.emit({ type: 'tool_finished', name: '', label: started.label, ok: true, summary: 'Not run', threadId: about, callId: id, skipped: true });
+    if (await runToolCalls(state, step.toolCalls, early)) break;
     if (i === MAX_ITERATIONS - 1) ctx.emit({ type: 'notice', text: 'Reached the maximum number of steps for one turn.' });
   }
 }
@@ -824,17 +1112,21 @@ async function runModelTurn(state: TurnState, text: string): Promise<void> {
   touchFocusThreadContacts(ctx.uid, thread, ctx.userEmail);
   const lead = await ensureOpened(state);
   appendUserBlocks(ctx.session.segment, [...lead, buildStateBlock(state, thread, displayed), textBlock(text)]);
+  state.userText = text;
   // THE SEND GATE (tools/send.ts): only the user's own words of this turn can open it —
   // an explicit request to send, or "yes" to the app's literal send question.
   ctx.sendAuthorized = expressesSendIntent(text) || (state.offer?.kind === 'send' && isAffirmative(text));
-  const system = buildStableSystem({
-    mode: params.mode,
-    userEmail: ctx.userEmail,
-    userName: ctx.userName,
-    draftingPreferences: stable.draftingPreferences,
-    styleProfileText: stable.styleProfileText,
-    voiceStyle: ctx.voiceStyle,
-  });
+  const system = textForToolset(
+    buildStableSystem({
+      mode: params.mode,
+      userEmail: ctx.userEmail,
+      userName: ctx.userName,
+      draftingPreferences: stable.draftingPreferences,
+      styleProfileText: stable.styleProfileText,
+      voiceStyle: ctx.voiceStyle,
+    }),
+    state.toolset,
+  );
   await runModelSteps(state, system);
 }
 
@@ -854,29 +1146,52 @@ function reflexFor(state: TurnState, text: string): ReflexAction | null {
     hasDraft: !!session.draft,
     // Pending until a committer claims it — never a clock test (the client may hold the commit while the agent speaks).
     sendPending: sendIsPending(pendingSend),
+    // "undo" takes the newest pending item first, and a reminder on the pending send before the send (§14.1).
+    undoFirst: unsubscribeNewer(session) || (sendIsPending(pendingSend) && !!pendingSend.followUp),
     sendArmedAt: pendingSend?.createdAt,
     sendCommitting: !!pendingSend?.committing,
     lastActionAt: lastAction && lastAction.undoUntil > Date.now() ? lastAction.at : undefined,
     batchPending: !!session.pendingBatch,
     lastOffer: state.offer?.kind,
     canResume: !!session.focus.threadId && !!knownPlace(ctx, session.focus.threadId),
+    offerCall: offerRun(state.offer) ?? undefined,
+    list: listState(session),
+    onPage: session.focus.subject === 'page',
+    webJustShown: session.focus.subject !== 'page' && lastListOf(session, Date.now())?.kind === 'web' && Date.now() - (session.lastList?.at ?? 0) < 2 * 60_000,
   });
+}
+
+/** The most recent list for ordinals: its kind and size (mail results or web sources). */
+function listState(session: AgentSession): { kind: 'mail' | 'web'; size: number } | undefined {
+  const list = lastListOf(session, Date.now());
+  if (!list) return undefined;
+  return { kind: list.kind, size: list.kind === 'web' ? session.web?.refs.length ?? 0 : session.results?.refs.length ?? 0 };
+}
+
+/** A pending unsubscribe is the newest pending item ("undo" cancels it first, §14.1). */
+function unsubscribeNewer(session: AgentSession): boolean {
+  const u = session.pendingUnsubscribe;
+  if (!u || u.committing) return false;
+  return !sendIsPending(session.pendingSend) || u.createdAt > session.pendingSend.createdAt;
 }
 
 function reflexCallId(): string {
   return `toolu_reflex_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
 }
 
-/** Runs the reflex's tool and speaks its outcome; a thread that came on screen unannounced gets its intro. */
-async function runReflexTool(state: TurnState, call: HistoryToolCall): Promise<ToolResult> {
+/**
+ * Runs the reflex's tool and speaks its outcome; a thread that came on screen unannounced gets its intro.
+ * `run` is the exact internal call; `call` is how it is recorded (the active set's names).
+ */
+async function runReflexTool(state: TurnState, call: HistoryToolCall, run: InternalCall): Promise<ToolResult> {
   const { ctx, timer } = state;
   const focusBefore = ctx.session.focus.threadId;
-  const about = aboutThread(ctx, call.args);
+  const about = aboutThread(ctx, run.args);
   const startedAt = Date.now();
-  const result = await executeToolCall(ctx, call);
+  const { result, internal } = await executeToolCall(ctx, call, run);
   timer.tool(Date.now() - startedAt);
   if (isFailure(result) && result.spoken === undefined) {
-    const failure = await failureSpeech(state, call, result, about);
+    const failure = await failureSpeech(state, internal, result, about);
     say(state, failure.text, 'canned', failure.ref, failure.earcon);
   } else {
     sayToolEnding(state, result.spoken ? [result.spoken] : [], result.intro);
@@ -884,7 +1199,7 @@ async function runReflexTool(state: TurnState, call: HistoryToolCall): Promise<T
   const focusNow = ctx.session.focus.threadId;
   if (!result.intro && !result.endTurn && focusNow && focusNow !== focusBefore) {
     // No model here to introduce the email that came on screen: its intro is written now (fast model, or code).
-    const intro = await introNow(ctx, focusNow, call.name === 'go_to_previous_email' ? 'back' : true);
+    const intro = await introNow(ctx, focusNow, internal.name === 'go_to_previous_email' || internal.name === 'go_back' ? 'back' : true);
     if (intro) say(state, intro, 'intro', { threadId: focusNow });
   }
   return result;
@@ -913,10 +1228,15 @@ async function runReflexTurn(state: TurnState, text: string, action: ReflexActio
   const userBlocks = [buildStateBlock(state, await threadIfLoaded(ctx)), textBlock(text)];
   const said = state.spoken.length;
   let call: HistoryToolCall | undefined;
+  let recorded = true;
   let result: ToolResult | undefined;
   if (action.kind === 'tool') {
-    call = { id: reflexCallId(), name: action.tool, args: action.args };
-    result = await runReflexTool(state, call);
+    const run: InternalCall = { name: action.tool, args: action.args };
+    // Recorded under the active set's names (the model must recognise its own tools); a code-only tool with no counterpart is recorded as text.
+    const asCalled = callForToolset(run, state.toolset, state.offered);
+    recorded = !!asCalled;
+    call = { id: reflexCallId(), name: (asCalled ?? run).name, args: (asCalled ?? run).args };
+    result = await runReflexTool(state, call, run);
   } else if (action.kind === 'attention') {
     // The user's own word overrides the client's measurement until the page is hidden or 2 min pass (client-side).
     ctx.attention = action.mode;
@@ -928,10 +1248,12 @@ async function runReflexTurn(state: TurnState, text: string, action: ReflexActio
   // Speech is out; now the bookkeeping.
   const lead = await ensureOpened(state, focusAtStart);
   appendUserBlocks(seg, [...lead, ...userBlocks]);
-  if (call && result) {
+  if (call && result && recorded) {
     appendAssistant(seg, '', [call]);
     const index = appendToolResults(seg, [{ id: call.id, content: result.content, isError: isFailure(result) }]);
     if (ctx.session.focus.threadId !== focusAtStart.threadId) seg.next = { threadId: ctx.session.focus.threadId, index, at: boundaryTime(ctx.session.ledger, Date.now()) };
+  } else if (call && result) {
+    appendAssistant(seg, `[The app ran ${call.name}: ${asData(result.content).slice(0, 300)}]`);
   }
   appendAssistant(seg, state.spoken.slice(said).join(' '));
 }
@@ -945,6 +1267,25 @@ const EVENT_NOTES: Record<VoiceTurnEvent, string> = {
   focus_changed: '[The user opened this email on screen.]',
   card_action: '[The user used a button on the card.]',
 };
+
+/**
+ * A voice session opened: remember when the previous one started ("what's new since…",
+ * §14.8) and top up the person index from the latest sent mail when it is old (§13.13).
+ * Both in the background; neither may delay the greeting.
+ */
+function noteVoiceSessionStart(ctx: AgentContext): Promise<void> {
+  const now = ctx.now.getTime();
+  const user = adminDb().doc(`users/${ctx.uid}`);
+  void topUpPeople(ctx.uid, mailOf(ctx), ctx.userEmail, now);
+  return user
+    .get()
+    .then((snap) => {
+      const previous = snap.exists ? (snap.data()?.lastVoiceSessionAt as number | undefined) : undefined;
+      if (typeof previous === 'number') ctx.patchSession({ previousVoiceSessionAt: previous });
+      void user.set({ lastVoiceSessionAt: now }, { merge: true }).catch(() => undefined);
+    })
+    .catch((e) => console.warn('[agent/loop] lastVoiceSessionAt', e instanceof Error ? e.message : e));
+}
 
 async function briefLine(uid: string, now: number): Promise<string> {
   const brief = await getCachedBrief(uid).catch(() => null);
@@ -964,7 +1305,9 @@ async function runEventTurn(state: TurnState, event: VoiceTurnEvent): Promise<vo
   const seg = ctx.session.segment;
   const threadId = ctx.session.focus.threadId;
   const alreadyCovered = seg.messages.length > 0;
+  if (state.live.leftResults) ctx.emit({ type: 'results_closed', id: state.live.leftResults });
   // `open`: the client's list is now the server's voice queue — say so first (queueSource 'voice', nothing handled).
+  const started = event === 'open' && ctx.mode === 'voice' ? noteVoiceSessionStart(ctx) : undefined;
   if (event === 'open' && ctx.mode === 'voice') ctx.emit({ type: 'focus', focus: ctx.session.focus });
   if (event === 'focus_changed' && !threadId) return;
   // The card of the email on screen comes first; its intro follows (VOICE-UX §7.10) — also for an email opened
@@ -976,6 +1319,7 @@ async function runEventTurn(state: TurnState, event: VoiceTurnEvent): Promise<vo
   const lead = await ensureOpened(state);
   appendUserBlocks(seg, [...lead, textBlock(EVENT_NOTES[event])]);
   appendAssistant(seg, state.spoken.join(' '));
+  await started; // where the previous session started is known before this one is saved (it was read alongside the greeting)
 }
 
 // ---------------------------------------------------------------------------
@@ -1003,9 +1347,16 @@ function rememberOffer(state: TurnState): void {
 async function runCardActionTurn(state: TurnState): Promise<void> {
   const action = state.params.voice?.cardAction;
   if (!action) return;
-  // An Undo that names no action while a send is pending cancels the send (VOICE-UX §7.7).
-  const call = action.kind === 'undo' && !action.undoId && state.ctx.session.pendingSend ? { tool: 'undo_send', args: {} } : cardCall(action);
   const note = cardNote(action);
+  if (action.kind === 'accept_offer') {
+    // The offer's button: exactly the action the app offered, while the offer stands.
+    const run = state.offer?.kind === 'action' && (!action.ref || action.ref === state.offer.id) ? offerRun(state.offer) : null;
+    if (!run) return runReflexTurn(state, note, { kind: 'say', text: 'That offer has expired.' });
+    return runReflexTurn(state, note, { kind: 'tool', tool: run.tool, args: run.args });
+  }
+  // An Undo that names no action while a send is pending cancels the send (VOICE-UX §7.7).
+  const pendingFirst = action.kind === 'undo' && !action.undoId && state.ctx.session.pendingSend && !unsubscribeNewer(state.ctx.session) && !state.ctx.session.pendingSend.followUp;
+  const call = pendingFirst ? { tool: 'undo_send', args: {} } : cardCall(action);
   if ('error' in call) return runReflexTurn(state, note, { kind: 'say', text: call.error });
   return runReflexTurn(state, note, { kind: 'tool', tool: call.tool, args: call.args });
 }
@@ -1058,8 +1409,8 @@ function answerStillWorking(params: RunTurnParams, timer: TurnTimer): TurnResult
  * where the focus is now, the draft, a pending send (with its real commitAt),
  * the last action while it can still be undone. Pure.
  */
-export function resyncEvents(session: Pick<AgentSession, 'focus' | 'draft' | 'pendingSend' | 'lastAction'>, now: number): UIEvent[] {
-  const { focus, draft, pendingSend, lastAction } = session;
+export function resyncEvents(session: Pick<AgentSession, 'focus' | 'draft' | 'pendingSend' | 'lastAction' | 'pendingUnsubscribe'>, now: number): UIEvent[] {
+  const { focus, draft, pendingSend, lastAction, pendingUnsubscribe } = session;
   const events: UIEvent[] = [
     { type: 'focus', focus },
     { type: 'navigate', target: focus.threadId ? { kind: 'thread', threadId: focus.threadId } : { kind: 'inbox', folder: focus.folder } },
@@ -1070,6 +1421,7 @@ export function resyncEvents(session: Pick<AgentSession, 'focus' | 'draft' | 'pe
   if (lastAction && lastAction.undoUntil > now) {
     events.push({ type: 'action', action: lastAction.kind, threadIds: lastAction.threadIds, label: lastAction.label, undoUntil: lastAction.undoUntil });
   }
+  if (pendingUnsubscribe && !pendingUnsubscribe.committing) events.push({ type: 'pending_action', pending: pendingView(pendingUnsubscribe) });
   return events;
 }
 
@@ -1127,7 +1479,10 @@ async function executeTurn(params: RunTurnParams, turnId: string | undefined, ru
         return;
       }
       live.turnId = turnId;
-      const state: TurnState = { ctx, live, params, timer, spoken: out.spoken, background: [], run };
+      const toolset = params.toolset ?? toolsetFromEnv();
+      TOOLSETS.set(ctx, toolset);
+      const offered = new Set(toolsForMode(params.mode, toolset).map((t) => t.name));
+      const state: TurnState = { ctx, live, params, timer, spoken: out.spoken, background: [], run, toolset, offered };
       ctx.say = (line) => say(state, line.text, line.kind, line.ref, line.earcon);
       if (params.mode === 'voice') {
         // Brief (looking) or Full (listening only), as the client measured it; absent = Full (VOICE-UX §10).

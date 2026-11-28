@@ -1,0 +1,19 @@
+{"id":"drafting-001","category":"drafting","utterance":"Reply saying thank you and that I enjoyed having him in class.","context":"email","expect":{"intent":"draft_reply"}}
+{"id":"drafting-002","category":"drafting","utterance":"Tell him Thursday at two works.","context":"email","expect":{"intent":"draft_reply"}}
+{"id":"drafting-003","category":"drafting","utterance":"Write back that I can meet next week.","context":"email","expect":{"intent":"draft_reply"}}
+{"id":"drafting-004","category":"drafting","utterance":"Answer yes, see you then.","context":"email","expect":{"intent":"draft_reply"}}
+{"id":"drafting-005","category":"drafting","utterance":"Reply and say congratulations.","context":"email","expect":{"intent":"draft_reply"}}
+{"id":"drafting-006","category":"drafting","utterance":"Reply all and say I am in.","context":"email","expect":{"intent":"draft_reply"}}
+{"id":"drafting-007","category":"drafting","utterance":"Forward this to Dana.","context":"email","expect":{"intent":"draft_forward","args":{"to":"dana"}}}
+{"id":"drafting-008","category":"drafting","utterance":"Send this along to my TA with a note to take a look.","context":"email","expect":{"intent":"draft_forward"}}
+{"id":"drafting-009","category":"drafting","utterance":"Write a new email to Dana asking for the quarterly numbers.","context":"email","expect":{"intent":"draft_new"}}
+{"id":"drafting-010","category":"drafting","utterance":"Make it shorter.","context":"draft","expect":{"intent":"revise"}}
+{"id":"drafting-011","category":"drafting","utterance":"Add that I will bring the slides.","context":"draft","expect":{"intent":"revise"}}
+{"id":"drafting-012","category":"drafting","utterance":"Change \"Thursday\" to Friday.","context":"draft","expect":{"intent":"revise"}}
+{"id":"drafting-013","category":"drafting","utterance":"Also cc Dana.","context":"draft","expect":{"intent":"revise"}}
+{"id":"drafting-014","category":"drafting","utterance":"Throw that draft away.","context":"draft","expect":{"intent":"discard"}}
+{"id":"drafting-015","category":"drafting","utterance":"Discard it.","context":"draft","expect":{"intent":"discard"}}
+{"id":"drafting-016","category":"drafting","utterance":"Send it.","context":"draft","expect":{"intent":"send"}}
+{"id":"drafting-017","category":"drafting","utterance":"Looks good, send it.","context":"draft","expect":{"intent":"send"}}
+{"id":"drafting-018","category":"drafting","utterance":"Undo.","context":"pending_send","expect":{"intent":"undo"}}
+{"id":"drafting-019","category":"drafting","utterance":"Wait, stop!","context":"pending_send","expect":{"intent":"undo"}}

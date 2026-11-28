@@ -2,7 +2,7 @@
   "$schema": "FloMail voice contract fixture v2 — tools layer (docs/VOICE-TOOLS.md §14). match \"partial\": types and order exact; given fields must match; others unchecked.",
   "name": "tools-unsubscribe-cancel",
   "milestone": "S5",
-  "match": "partial",
+  "match": "exact",
   "description": "Brief: \"Unsubscribe from these.\" then \"Undo.\" within the 10 s: pending items come first (§14.1) — pending_cancelled, nothing was posted; the email was the one just left, so it comes back into focus (undone kind \"unsubscribe\", refocused true). No unsubscribe request is ever sent.",
   "volatile": [
     "undoUntil",
@@ -11,7 +11,10 @@
     "undoId",
     "summary",
     "metrics",
-    "callId"
+    "callId",
+    "results.at",
+    "pending.commitAt",
+    "pending.createdAt"
   ],
   "setup": {
     "now": "2026-11-27T15:38:00.000Z",
@@ -103,18 +106,44 @@
         {
           "type": "item",
           "header": {
-            "threadId": "fx-klarna"
+            "threadId": "fx-klarna",
+            "from": {
+              "name": "Klarna",
+              "email": "news@klarna.com"
+            },
+            "subject": "Use Klarna everywhere",
+            "date": 1795784400000,
+            "snippet": "Shop now and pay later at millions of stores. Split any purc",
+            "messageCount": 1,
+            "unread": false,
+            "starred": false,
+            "hasAttachments": false,
+            "latestMessageId": "fx-klarna-m1",
+            "inInbox": true,
+            "wordCount": 16,
+            "hasUnsubscribe": true,
+            "hasDraft": false,
+            "imageCount": 0,
+            "position": {
+              "index": 1,
+              "total": 2
+            }
           }
         },
         {
           "type": "speak",
+          "text": "From Klarna — Shop now and pay later at millions of stores. Split any purchase into four interest-free payments.",
           "kind": "intro",
           "ref": {
             "threadId": "fx-klarna"
           }
         },
         {
-          "type": "turn_metrics"
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
         },
         {
           "type": "turn_done"
@@ -148,38 +177,43 @@
         {
           "type": "tool_started",
           "name": "unsubscribe",
+          "label": "Unsubscribing…",
           "threadId": "fx-klarna",
           "callId": "toolu_fx_unsub_cancel_unsub"
         },
         {
           "type": "pending_action",
           "pending": {
+            "id": "unsub-luqnt1",
             "kind": "unsubscribe",
             "threadId": "fx-klarna",
-            "label": "Unsubscribing from Klarna"
+            "label": "Unsubscribing from Klarna",
+            "commitAt": 1795793890000
           }
         },
         {
           "type": "speak",
-          "kind": "ack",
           "text": "",
-          "earcon": "done",
+          "kind": "ack",
           "ref": {
             "threadId": "fx-klarna"
-          }
+          },
+          "earcon": "done"
         },
         {
           "type": "focus",
           "focus": {
+            "folder": "inbox",
             "threadId": "fx-maya",
             "queue": [
               "fx-klarna",
               "fx-maya"
             ],
+            "index": 1,
+            "queueSource": "voice",
             "handled": [
               "fx-klarna"
-            ],
-            "queueSource": "voice"
+            ]
           }
         },
         {
@@ -192,24 +226,54 @@
         {
           "type": "item",
           "header": {
-            "threadId": "fx-maya"
+            "threadId": "fx-maya",
+            "from": {
+              "name": "Maya Chen",
+              "email": "maya@example.edu"
+            },
+            "subject": "December lab schedule + room change",
+            "date": 1795780800000,
+            "snippet": "Hi all,\n\nThe Thursday section moves to SC 304 starting next ",
+            "messageCount": 1,
+            "unread": false,
+            "starred": false,
+            "hasAttachments": false,
+            "latestMessageId": "fx-maya-m1",
+            "inInbox": true,
+            "wordCount": 24,
+            "hasUnsubscribe": false,
+            "hasDraft": false,
+            "imageCount": 0,
+            "position": {
+              "index": 2,
+              "total": 2
+            }
           }
         },
         {
           "type": "tool_finished",
           "name": "unsubscribe",
+          "label": "Unsubscribing…",
           "ok": true,
-          "threadId": "fx-klarna"
+          "summary": "volatile",
+          "threadId": "fx-klarna",
+          "callId": "toolu_fx_unsub_cancel_unsub",
+          "trace": "Unsubscribing from Klarna"
         },
         {
           "type": "speak",
+          "text": "From Maya Chen — Hi all, The Thursday section moves to SC 304 starting next week. Writeups for the final lab are due on December 12th. Thanks, Maya",
           "kind": "intro",
           "ref": {
             "threadId": "fx-maya"
           }
         },
         {
-          "type": "turn_metrics"
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
         },
         {
           "type": "turn_done"
@@ -231,14 +295,19 @@
       "events": [
         {
           "type": "tool_started",
-          "name": "undo"
+          "name": "undo",
+          "label": "Undoing…",
+          "threadId": "fx-maya",
+          "callId": "toolu_reflex_volatile"
         },
         {
           "type": "pending_cancelled",
+          "id": "unsub-luqnt1",
           "kind": "unsubscribe"
         },
         {
           "type": "undone",
+          "label": "Unsubscribing from Klarna",
           "kind": "unsubscribe",
           "threadIds": [
             "fx-klarna"
@@ -247,17 +316,24 @@
         },
         {
           "type": "speak",
-          "kind": "ack",
           "text": "Undone.",
-          "earcon": "undo",
+          "kind": "ack",
           "ref": {
             "threadId": "fx-klarna"
-          }
+          },
+          "earcon": "undo"
         },
         {
           "type": "focus",
           "focus": {
+            "folder": "inbox",
             "threadId": "fx-klarna",
+            "queue": [
+              "fx-klarna",
+              "fx-maya"
+            ],
+            "index": 0,
+            "queueSource": "voice",
             "handled": []
           }
         },
@@ -272,16 +348,45 @@
           "type": "item",
           "header": {
             "threadId": "fx-klarna",
-            "inInbox": true
+            "from": {
+              "name": "Klarna",
+              "email": "news@klarna.com"
+            },
+            "subject": "Use Klarna everywhere",
+            "date": 1795784400000,
+            "snippet": "Shop now and pay later at millions of stores. Split any purc",
+            "messageCount": 1,
+            "unread": false,
+            "starred": false,
+            "hasAttachments": false,
+            "latestMessageId": "fx-klarna-m1",
+            "inInbox": true,
+            "wordCount": 16,
+            "hasUnsubscribe": true,
+            "hasDraft": false,
+            "imageCount": 0,
+            "position": {
+              "index": 1,
+              "total": 2
+            }
           }
         },
         {
           "type": "tool_finished",
           "name": "undo",
-          "ok": true
+          "label": "Undoing…",
+          "ok": true,
+          "summary": "volatile",
+          "threadId": "fx-maya",
+          "callId": "toolu_reflex_volatile",
+          "trace": "Stopped the unsubscribe from Klarna"
         },
         {
-          "type": "turn_metrics"
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
         },
         {
           "type": "turn_done"

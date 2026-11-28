@@ -97,8 +97,8 @@ function authHeaders(accessToken: string): HeadersInit {
   return { Authorization: `Bearer ${accessToken}` };
 }
 
-async function gmailGet<T>(accessToken: string, path: string): Promise<T> {
-  const res = await fetch(`${GMAIL_API_BASE}/${path}`, { headers: authHeaders(accessToken) });
+async function gmailGet<T>(accessToken: string, path: string, signal?: AbortSignal): Promise<T> {
+  const res = await fetch(`${GMAIL_API_BASE}/${path}`, { headers: authHeaders(accessToken), signal });
   if (!res.ok) {
     const text = await res.text().catch(() => '');
     throw new GmailHttpError(res.status, `Gmail ${path.split('?')[0]} failed: ${res.status} ${text.slice(0, 200)}`);
@@ -207,9 +207,27 @@ function metaQuery(): string {
 }
 
 /** threads.get with format=metadata (headers + snippet + labels, no bodies). 10 quota units. */
-export async function fetchThreadMeta(accessToken: string, threadId: string): Promise<ThreadMeta> {
-  const data = await gmailGet<GmailThreadResource>(accessToken, `threads/${threadId}?${metaQuery()}`);
+export async function fetchThreadMeta(accessToken: string, threadId: string, signal?: AbortSignal): Promise<ThreadMeta> {
+  const data = await gmailGet<GmailThreadResource>(accessToken, `threads/${threadId}?${metaQuery()}`, signal);
   return toThreadMeta(data);
+}
+
+/** messages.list with its page token and Gmail's estimate (the user describes a message, not a thread). 5 quota units. */
+export async function listMessagesPage(
+  accessToken: string,
+  options: { q: string; maxResults?: number; pageToken?: string; signal?: AbortSignal },
+): Promise<{ messages: { id: string; threadId: string }[]; nextPageToken?: string; resultSizeEstimate: number }> {
+  const params = new URLSearchParams({ maxResults: String(Math.min(options.maxResults ?? 20, 500)), q: options.q });
+  if (options.pageToken) params.set('pageToken', options.pageToken);
+  const data = await gmailGet<{ messages?: { id: string; threadId: string }[]; nextPageToken?: string; resultSizeEstimate?: number }>(accessToken, `messages?${params}`, options.signal);
+  const messages = data.messages || [];
+  return { messages, nextPageToken: data.nextPageToken, resultSizeEstimate: data.resultSizeEstimate ?? messages.length };
+}
+
+/** labels.list (user and system labels). 1 quota unit. */
+export async function listLabels(accessToken: string, signal?: AbortSignal): Promise<Array<{ id: string; name: string; type?: string }>> {
+  const data = await gmailGet<{ labels?: Array<{ id: string; name: string; type?: string }> }>(accessToken, 'labels', signal);
+  return data.labels || [];
 }
 
 /** messages.get with format=metadata. 5 quota units. */

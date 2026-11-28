@@ -10,7 +10,7 @@
  * the Firestore snooze record is written BEFORE the Gmail label is applied and
  * rolled back on failure, so an email can never leave the inbox untracked.
  */
-import { clearUnsnoozedLabel } from '@/lib/gmail';
+import { mailOf } from '../mail-backend';
 import { deleteSnoozeRecord, getSnoozeRecord, snoozeThreadForUser, unsnoozeThreadForUser, unsnoozedRecordRef } from '@/lib/server/snooze';
 import { SNOOZE_OPTION_IDS, formatSnoozeTime, isSnoozeOptionId, resolveAgentSnoozeDate } from '@/lib/snooze-options';
 import type { EmailThread } from '@/types';
@@ -56,7 +56,7 @@ export async function applyUnsnooze(ctx: AgentContext, threadId: string): Promis
 export async function undoSnooze(ctx: AgentContext, last: Pick<LastAction, 'threadIds'>): Promise<void> {
   for (const id of last.threadIds) {
     await unsnoozeThreadForUser({ uid: ctx.uid, threadId: id, accessToken: ctx.accessToken });
-    await clearUnsnoozedLabel(ctx.accessToken, id).catch(() => undefined);
+    await mailOf(ctx).clearUnsnoozedLabel(id).catch(() => undefined);
     await unsnoozedRecordRef(ctx.uid, id).delete().catch(() => undefined);
     await deleteSnoozeRecord(ctx.uid, id).catch(() => undefined);
   }

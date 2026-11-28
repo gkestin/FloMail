@@ -314,7 +314,7 @@ function folderName(folder: MailFolderId): string {
 
 function queuePosition(focus: SessionFocus): string {
   if (focus.index < 0 || !focus.queue.length) return '';
-  const kind = focus.queueSource === 'priority' ? 'triage queue' : focus.queueSource === 'voice' ? 'voice queue' : `${folderName(focus.folder)} list`;
+  const kind = focus.queueSource === 'priority' ? 'triage queue' : focus.queueSource === 'voice' ? 'voice queue' : focus.queueSource === 'results' ? 'search results' : `${folderName(focus.folder)} list`;
   const done = focus.queueSource === 'voice' && focus.handled?.length ? `, ${focus.handled.length} done` : '';
   return `email ${focus.index + 1} of ${focus.queue.length} in the ${kind}${done}`;
 }
@@ -361,6 +361,8 @@ export interface StateBlockInput {
   displayed?: { threadId: string; label: string };
   /** Voice: where a read of the email on screen is ('none' = nothing is being read). */
   reading?: { state: 'reading' | 'paused' | 'ended'; paragraph: number; paragraphs: number; message: number; messages: number } | 'none';
+  /** The list on screen or most recently shown (results refs, docs/VOICE-TOOLS.md §3.3), already as lines. */
+  list?: string[];
 }
 
 function readingLine(reading: StateBlockInput['reading']): string {
@@ -373,6 +375,9 @@ function readingLine(reading: StateBlockInput['reading']): string {
 
 function screenLine(input: StateBlockInput): string {
   const { focus } = input.session;
+  // The results card has its own lines (input.list); a page card names the page.
+  if (focus.subject === 'results') return 'No email is open (the results card fills the screen; the email the user left is one "back" away).';
+  if (focus.subject === 'page') return 'On screen: a web page (read_aloud page reads it; "back" returns to the email).';
   if (!focus.threadId) return `On screen: the ${folderName(focus.folder)} list; no email is open.`;
   const position = queuePosition(focus);
   const labels = input.thread?.labels;
@@ -432,6 +437,7 @@ export function stateBlock(input: StateBlockInput): string {
     screenLine(input),
     input.session.draft ? draftLines(input.session.draft, input.draftUnchanged) : 'No draft on screen.',
     readingLine(input.reading),
+    ...(input.list || []),
     input.displayed ? `The user was still looking at thread ${input.displayed.threadId} (${asData(input.displayed.label)}) when they spoke: "it" / "this" mean that email, and the thread actions act on it.` : '',
     ...undoLines(input),
     notes,

@@ -1,0 +1,10 @@
+{"id":"web-001","category":"web","utterance":"What's the weather in Boston tomorrow?","context":"email","expect":{"intent":"web"}}
+{"id":"web-002","category":"web","utterance":"Look up the time zone in Tokyo.","context":"email","expect":{"intent":"web"}}
+{"id":"web-003","category":"web","utterance":"Search the web for the APS March meeting deadline.","context":"email","expect":{"intent":"web"}}
+{"id":"web-004","category":"web","utterance":"Who won the Celtics game last night?","context":"email","expect":{"intent":"web"}}
+{"id":"web-005","category":"web","utterance":"What is the exchange rate from dollars to euros today?","context":"email","expect":{"intent":"web"}}
+{"id":"web-006","category":"web","utterance":"Google the address of the Harvard Science Center.","context":"email","expect":{"intent":"web"}}
+{"id":"web-007","category":"web","utterance":"Is the T running on a holiday schedule today?","context":"email","expect":{"intent":"web"}}
+{"id":"web-008","category":"web","utterance":"Look up the speaker in this email.","context":"email","expect":{"intent":"web","v2Args":{"about_email":true}}}
+{"id":"web-009","category":"web","utterance":"What company is this sender from? Look it up.","context":"email","expect":{"intent":"web","v2Args":{"about_email":true}}}
+{"id":"web-010","category":"web","utterance":"What about Saturday?","context":"web","expect":{"intent":"web","alsoOk":["none"]}}

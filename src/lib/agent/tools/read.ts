@@ -76,6 +76,7 @@ export const getEmailContentTool: AgentTool = {
     required: [],
   },
   statusLabel: 'Reading email…',
+  readOnly: true,
   execute: getEmailContent,
 };
 
@@ -99,5 +100,6 @@ export const getSessionLedgerTool: AgentTool = {
   description: 'List what you did this session (sends, archives, snoozes, drafts, navigation). Use for "what did you do?" / "what have we done?".',
   input_schema: { type: 'object', properties: {}, required: [] },
   statusLabel: 'Checking what I did…',
+  readOnly: true,
   execute: async (ctx) => getSessionLedger(ctx),
 };

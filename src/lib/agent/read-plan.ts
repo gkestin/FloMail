@@ -162,6 +162,60 @@ export function buildReadPlan(thread: Pick<EmailThread, 'id' | 'messages'>, opti
 }
 
 /**
+ * A web page's reader text (docs/VOICE-TOOLS.md §4.4, §13.24) as blocks: the Tavily
+ * extract is markdown-ish — "# " lines are headings, "- " / "* " / "1. " lines list
+ * items, the rest paragraphs. Links and images are dropped to their text. No DOM.
+ */
+export function pageBlocks(text: string): ReadBlock[] {
+  const blocks: ReadBlock[] = [];
+  let paragraph: string[] = [];
+  const flush = (): void => {
+    const p = paragraph.join(' ').replace(/\s+/g, ' ').trim();
+    paragraph = [];
+    const sentences = p ? sentencesOf(p) : [];
+    if (sentences.length) blocks.push({ kind: 'paragraph', sentences });
+  };
+  const clean = (line: string): string =>
+    line
+      .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .replace(/[*_`]{1,3}([^*_`]+)[*_`]{1,3}/g, '$1')
+      .replace(/<[^>]+>/g, ' ')
+      .trim();
+  for (const raw of text.replace(/\r/g, '').split('\n')) {
+    const line = raw.trim();
+    if (!line) {
+      flush();
+      continue;
+    }
+    const heading = /^#{1,6}\s+(.*)$/.exec(line);
+    const item = /^(?:[-*•+]|\d{1,3}[.)])\s+(.*)$/.exec(line);
+    if (heading || item) {
+      flush();
+      const body = clean((heading ?? item)![1]);
+      const sentences = body ? sentencesOf(body) : [];
+      if (sentences.length) blocks.push({ kind: heading ? 'heading' : 'list_item', sentences });
+      continue;
+    }
+    if (/^([-=_*]{3,}|\|.*\|)$/.test(line)) continue; // rules and table rows are not read
+    const t = clean(line);
+    if (t) paragraph.push(t);
+  }
+  flush();
+  return blocks;
+}
+
+/** The plan of a page: one "message" (the page), `which` 'all', source 'page', id `page:<ref>`. */
+export function buildPagePlan(ref: string, host: string, text: string): ReadPlan {
+  const blocks = pageBlocks(text);
+  const id = `page:${ref}`;
+  const messages: ReadMessagePlan[] = blocks.length ? [{ messageId: id, from: host, blocks, words: blockWords(blocks), images: 0 }] : [];
+  const plan: ReadPlan = { version: READ_PLAN_VERSION, threadId: id, source: 'page', which: 'all', messages, words: messages.reduce((n, m) => n + m.words, 0), hash: '' };
+  plan.hash = planHash(plan);
+  return plan;
+}
+
+/**
  * Cheap, stable, synchronous hash of the TEXT of a plan (message ids, block
  * kinds and sentences) — the same scheme as memory.ts draftSignature:
  * `${length}:${djb2 base36}`. `which`, `words` and `hash` itself do not enter it.

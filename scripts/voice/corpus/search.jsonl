@@ -1,0 +1,16 @@
+{"id":"search-001","category":"search","utterance":"Find the email from Maya about the lab.","context":"email","expect":{"intent":"search","v2Args":{"person":"maya","about":"lab"}}}
+{"id":"search-002","category":"search","utterance":"Find emails from the registrar.","context":"email","expect":{"intent":"search","v2Args":{"person":"registrar"}}}
+{"id":"search-003","category":"search","utterance":"Did Dana send me the budget last month?","context":"email","expect":{"intent":"search","v2Args":{"person":"dana"}}}
+{"id":"search-004","category":"search","utterance":"Look for the flight confirmation from Delta.","context":"email","expect":{"intent":"search","v2Args":{"about":"flight"}}}
+{"id":"search-005","category":"search","utterance":"Show me emails with attachments from Sarah.","context":"email","expect":{"intent":"search","v2Args":{"person":"sarah"}}}
+{"id":"search-006","category":"search","utterance":"Find what I sent to Parth last week.","context":"email","expect":{"intent":"search","v2Args":{"person":"parth"}}}
+{"id":"search-007","category":"search","utterance":"Search my mail for the lease agreement.","context":"inbox","expect":{"intent":"search","v2Args":{"about":"lease"}}}
+{"id":"search-008","category":"search","utterance":"Find unread emails from my advisor.","context":"inbox","expect":{"intent":"search"}}
+{"id":"search-009","category":"search","utterance":"Where is that email about the parking permit?","context":"inbox","expect":{"intent":"search","v2Args":{"about":"parking"}}}
+{"id":"search-010","category":"search","utterance":"Any emails from Amazon this week?","context":"inbox","expect":{"intent":"search","v2Args":{"person":"amazon"}}}
+{"id":"search-011","category":"search","utterance":"Find the invoice from November.","context":"inbox","expect":{"intent":"search","v2Args":{"about":"invoice"}}}
+{"id":"search-012","category":"search","utterance":"Search in:sent label:physics older_than:30d.","context":"inbox","expect":{"intent":"search"}}
+{"id":"search-013","category":"search","utterance":"Find Maya's lab email — when is the writeup due?","context":"email","expect":{"intent":"search","v2Args":{"person":"maya"}}}
+{"id":"search-014","category":"search","utterance":"Just the ones from last month.","context":"results","expect":{"intent":"search"}}
+{"id":"search-015","category":"search","utterance":"Only the ones with attachments.","context":"results","expect":{"intent":"search"}}
+{"id":"search-016","category":"search","utterance":"Find the starred emails from Dana.","context":"inbox","expect":{"intent":"search","v2Args":{"person":"dana"}}}

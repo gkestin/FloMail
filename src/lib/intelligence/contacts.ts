@@ -23,6 +23,8 @@ export interface ContactRecord {
   lastInteractionAt?: number;
   interactionCount?: number;
   lastSubject?: string;
+  /** VIPs come first in briefs and triage (docs/VOICE-TOOLS.md §13.20). */
+  vip?: boolean;
   updatedAt: number;
 }
 
@@ -68,6 +70,7 @@ function normalizeRecord(data: Partial<ContactRecord> | undefined, email: string
     lastInteractionAt: data?.lastInteractionAt,
     interactionCount: data?.interactionCount,
     lastSubject: data?.lastSubject,
+    ...(typeof data?.vip === 'boolean' ? { vip: data.vip } : {}),
     updatedAt: data?.updatedAt || 0,
   };
 }

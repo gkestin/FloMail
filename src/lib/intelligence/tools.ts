@@ -50,6 +50,8 @@ const getInboxBrief: AgentTool<BriefArgs> = {
     additionalProperties: false,
   },
   statusLabel: 'Reading your inbox…',
+  readOnly: true,
+  spokenLabel: 'One sec — reading your inbox.',
   async execute(ctx, args) {
     try {
       const brief = await buildInboxBrief({
@@ -131,6 +133,7 @@ const listWaitingOn: AgentTool<WaitingArgs> = {
     additionalProperties: false,
   },
   statusLabel: 'Checking who owes you a reply…',
+  readOnly: true,
   async execute(ctx, args) {
     try {
       const items = await computeWaitingOn({ accessToken: ctx.accessToken, userEmail: ctx.userEmail, days: args.days, now: ctx.now, signal: ctx.signal });
@@ -189,6 +192,7 @@ const batchAction: AgentTool<BatchArgs> = {
     additionalProperties: false,
   },
   statusLabel: (args) => batchStatus(args),
+  startLabel: 'Finding them…',
   async execute(ctx, args) {
     try {
       const preview = await planBatch({
@@ -347,6 +351,8 @@ const recallContactTool: AgentTool<{ email: string }> = {
   description: 'What do we know about this person: saved notes, relationship, how often and how recently they have been in touch. Use for "who is this", "what did I say about X".',
   input_schema: { type: 'object', properties: { email: { type: 'string' } }, required: ['email'], additionalProperties: false },
   statusLabel: (args) => `Looking up ${args.email}…`,
+  readOnly: true,
+  startLabel: 'Looking them up…',
   async execute(ctx, args) {
     try {
       const c = await recallContact(ctx.uid, args.email);
@@ -375,6 +381,8 @@ const contactHistoryTool: AgentTool<{ email: string; max?: number }> = {
     additionalProperties: false,
   },
   statusLabel: (args) => `Searching mail with ${args.email}…`,
+  readOnly: true,
+  startLabel: 'Looking them up…',
   async execute(ctx, args) {
     try {
       const items = await getContactHistory({ accessToken: ctx.accessToken, email: args.email, max: args.max, signal: ctx.signal });

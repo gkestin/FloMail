@@ -17,6 +17,39 @@ imported by the app. Results from 2026-11-27 are recorded in docs/VOICE-V3.md.
 
 Fixtures are 16 kHz mono PCM16: `cmd16k.pcm` (8.1 s, three commands), `short16k.pcm` ("Archive it."), `stop16k.pcm` ("Stop. Skip this one.").
 
+## Tool-set bake-off (run on the Mac before setting `TOOLSET=v2`)
+
+`TOOLSET=v1|v2` picks the tools the voice/text model is offered (default **v1**). v2 is the
+consolidated set of docs/VOICE-TOOLS.md §13.21 (15 tools, `strict: true` on the 7 that change
+mail); it ships only when the bake-off passes:
+
+```sh
+set -a; source .env.local; set +a
+node scripts/voice/model-bakeoff.mjs --corpus scripts/voice/corpus --toolsets v1,v2 --runs 3 claude-haiku-5-5
+```
+
+It sends what production sends (the real system prompt per set, the real tools, the real
+request layout and cache breakpoints) for every case of `scripts/voice/corpus/*.jsonl`
+(187 cases in 13 categories: triage, navigation, reading, drafting, search, web, inbox,
+contacts, ambiguous, noisy STT, negation, two requests in one sentence, injected
+instructions), scores the FIRST call against the case's intent (translated per set by
+`scripts/voice/corpus.mjs`), and prints PASS/FAIL against the bar: v2 accuracy ≥ v1 overall
+and in every category (at most one case worse), **zero wrong mutations**, p50 to the first
+tool block ≤ v1 + 50 ms, tool definitions ≤ 3.5k tokens (measured with `count_tokens`).
+About 187 × 3 × 2 ≈ 1,100 calls (~$1–2 on Haiku). Options: `--only search,web`, `--limit 20`,
+several models as positional arguments. `DRY_RUN=1` (no key, no network) validates the corpus
+and prints one request per set; `node scripts/test-brain.mjs` runs that check too.
+
+Adding cases: one JSON object per line, `{"id","category","utterance","context","expect":{"intent", "alsoOk"?, "args"?, "v1Args"?, "v2Args"?}}`
+(contexts and intents are listed in `corpus.mjs`). Real utterances exported from session logs
+(names replaced) belong here — the current corpus is hand-written.
+
+**Day-1 question for the same run:** does the API accept history `tool_use` blocks naming tools
+that are no longer in the `tools` list? The server does not depend on it (a stored segment is
+rewritten on load: renamed through the alias table, or turned into text), but if the API
+refuses, the rewrite is the only thing between a TOOLSET switch and a failed turn. Check: one
+request with `--toolsets v2` whose history contains an `archive_email` tool_use.
+
 ## Client engine checks (no keys needed)
 
 | Command | What it proves |

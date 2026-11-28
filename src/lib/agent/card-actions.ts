@@ -47,6 +47,20 @@ export function cardCall(action: CardAction): CardCall | { error: string } {
       return { tool: 'send_email', args: { confirm: 'confirmed' } };
     case 'discard_draft':
       return { tool: 'discard_draft', args: {} };
+    case 'open_result':
+      return action.ref ? { tool: 'open_ref', args: { ref: action.ref, ...(action.resultsId ? { results_id: action.resultsId } : {}) } } : { error: 'Which one?' };
+    case 'results_more':
+      return { tool: 'results_more', args: action.resultsId ? { results_id: action.resultsId } : {} };
+    case 'close_results':
+      return { tool: 'close_results', args: action.resultsId ? { results_id: action.resultsId } : {} };
+    case 'back':
+      return { tool: 'go_back', args: {} };
+    case 'follow_up':
+      if (!action.threadId) return { error: 'Which email?' };
+      return { tool: 'follow_up_email', args: { thread_id: action.threadId, ...(action.option === 'custom' && action.customDate ? { custom_date: action.customDate } : isSnoozeOptionId(action.option) ? { option: action.option } : {}) } };
+    case 'unsubscribe':
+      // A tap is the user's own decision (no T5 gate for card actions).
+      return action.threadId ? { tool: 'unsubscribe_email', args: { thread_id: action.threadId } } : { error: 'Which email?' };
     default:
       return { error: 'That button does nothing here.' };
   }
@@ -88,5 +102,6 @@ export function retryFor(tool: string, args: Record<string, unknown>, threadId: 
 /** What the card action turn records as the user's part (no mail text: ids and the button only). */
 export function cardNote(action: CardAction): string {
   const extra = action.kind === 'snooze' && action.option ? ` (${action.option})` : '';
-  return `[The user pressed ${action.kind.replace(/_/g, ' ')}${extra} on the card of thread ${action.threadId}${action.retry ? ' — a retry' : ''}.]`;
+  const where = action.threadId ? ` on the card of thread ${action.threadId}` : action.ref ? ` (${action.ref})` : '';
+  return `[The user pressed ${action.kind.replace(/_/g, ' ')}${extra}${where}${action.retry ? ' — a retry' : ''}.]`;
 }
