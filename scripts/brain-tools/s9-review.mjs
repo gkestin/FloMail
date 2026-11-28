@@ -607,4 +607,22 @@ export async function run(h) {
       assert.deepEqual([kept?.label, kept?.createdAt, kept?.attempts], ['Reminder next week', now, undefined], `${id}: the newer reminder survives untouched`);
     }
   });
+
+  // ── Verification round 6: the deploy gate's decision (scripts/voice/bakeoff-gate.mjs; the bring-up runs it) ──
+  await testAsync('S9 · verify 6: the bake-off gate — v2 only on a pass; v1 when it fails, cannot run, runs out of time or hits API errors; the estimate stays under the caps', async () => {
+    const gateMod = await import(path.join(root, 'scripts/voice/bakeoff-gate.mjs'));
+    const set = (toolset, extra = {}) => ({ model: 'claude-haiku-5-5', toolset, right: 150, total: 187, wrongMutations: 0, p50FirstTool: 600, expected: 187, errors: 0, skipped: 0, ...extra });
+    const run = (v1, v2, verdict) => ({ results: [v1, v2], verdicts: [{ model: 'claude-haiku-5-5', ...verdict }] });
+    assert.equal(gateMod.decide({ result: run(set('v1'), set('v2', { right: 160 }), { pass: true, reasons: [] }) }).toolsetVoice, 'v2');
+    const failed = gateMod.decide({ result: run(set('v1'), set('v2', { wrongMutations: 2 }), { pass: false, reasons: ['2 wrong mutation(s)'] }) });
+    assert.deepEqual(failed, { toolsetVoice: 'v1', reasons: ['v2 fails the bar', '2 wrong mutation(s)'] });
+    assert.equal(gateMod.decide({ error: 'ANTHROPIC_API_KEY is not set — the bake-off cannot run' }).toolsetVoice, 'v1');
+    assert.match(gateMod.decide({ result: run(set('v1'), set('v2', { skipped: 40 }), { pass: true, reasons: [] }) }).reasons.join(' '), /could not decide.*40 of 187 calls not run/);
+    assert.match(gateMod.decide({ result: run(set('v1', { errors: 12 }), set('v2'), { pass: true, reasons: [] }) }).reasons.join(' '), /12 of 187 calls failed/);
+    assert.equal(gateMod.decide({ result: { results: [set('v1')], verdicts: [] } }).toolsetVoice, 'v1', 'one set produced nothing');
+    const est = gateMod.estimateRun({ toolsets: { v1: { calls: 188, prefixTokens: 7080, avgTailTokens: 586 }, v2: { calls: 188, prefixTokens: 5077, avgTailTokens: 587 } } }, { concurrency: 6 });
+    assert.equal(est.calls, 376);
+    assert.ok(est.usd > 0.3 && est.usd <= 1, `≈ $${est.usd}`);
+    assert.ok(est.seconds < 300, `${est.seconds} s`);
+  });
 }

@@ -42,3 +42,8 @@ FirebaseConfig.txt
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# deploy gate (scripts/v2-bringup.sh → scripts/voice/bakeoff-gate.mjs)
+/.flomail-bakeoff.json
+/.flomail-bakeoff.json.run.json
+/.flomail-bakeoff.log

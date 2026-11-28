@@ -20,7 +20,12 @@
  *
  * Options: --corpus <dir> (default scripts/voice/corpus) · --toolsets v1,v2 (default v1) ·
  * --runs N (default 1; RUNS=N also works) · --only <category,…> · --limit N (first N cases) ·
- * models as positional arguments (default: every VOICE_MODEL_CHOICES entry).
+ * --concurrency N (calls in flight per tool set, default 1) · --budget-sec S (stop starting
+ * calls after S seconds; the run is then marked incomplete) · --json-out <file> (the summary
+ * and the bar as JSON — the deploy gate, scripts/voice/bakeoff-gate.mjs, reads it) ·
+ * --estimate (no network: print the calls and the request sizes as JSON, then exit) ·
+ * --default-model (VOICE_DEFAULT_MODEL_ID) · models as positional arguments (default: every
+ * VOICE_MODEL_CHOICES entry).
  * Prints per case: ms to first text / first tool block, the call, right/wrong, LEAK when the
  * text starts like narrated reasoning, MUTATION! for a wrong mail-changing call; then a table
  * per tool set and category, and PASS/FAIL against the bar.
@@ -45,7 +50,7 @@ const { buildStableSystem, threadOpenedBlock, stateBlock } = await src('lib/agen
 const { buildModelRequest, countBreakpoints } = await src('lib/agent/request.ts');
 const { toAnthropicTools, toolsForMode } = await src('lib/agent/tools/index.ts');
 const { textForToolset } = await src('lib/agent/tools/v2.ts');
-const { VOICE_MODEL_CHOICES, modelRequestOptions } = await src('lib/agent/models.ts');
+const { VOICE_DEFAULT_MODEL_ID, VOICE_MODEL_CHOICES, modelRequestOptions } = await src('lib/agent/models.ts');
 
 // ---- arguments ---------------------------------------------------------------
 const argv = process.argv.slice(2);
@@ -56,13 +61,20 @@ for (let i = 0; i < argv.length; i++) {
   else positional.push(argv[i]);
 }
 const KEY = process.env.ANTHROPIC_API_KEY;
+/** The API (ANTHROPIC_BASE_URL points it elsewhere, e.g. a local stand-in for a dry run of the deploy gate). */
+const API = (process.env.ANTHROPIC_BASE_URL || 'https://api.anthropic.com').replace(/\/+$/, '');
 const DRY_RUN = process.env.DRY_RUN === '1';
 const CORPUS_DIR = path.resolve(root, flags.corpus || 'scripts/voice/corpus');
 const TOOLSETS = (flags.toolsets || 'v1').split(',').map((s) => s.trim()).filter((s) => s === 'v1' || s === 'v2');
 const RUNS = Math.max(1, Number.parseInt(flags.runs || process.env.RUNS || '1', 10) || 1);
 const ONLY = flags.only ? new Set(flags.only.split(',')) : null;
 const LIMIT = flags.limit ? Number.parseInt(flags.limit, 10) : Infinity;
-const MODELS = positional.length ? positional : VOICE_MODEL_CHOICES.map((c) => c.id);
+const MODELS = positional.length ? positional : flags['default-model'] ? [VOICE_DEFAULT_MODEL_ID] : VOICE_MODEL_CHOICES.map((c) => c.id);
+const CONCURRENCY = Math.max(1, Number.parseInt(flags.concurrency || '1', 10) || 1);
+const BUDGET_MS = flags['budget-sec'] ? Number(flags['budget-sec']) * 1000 : Infinity;
+const JSON_OUT = flags['json-out'] ? path.resolve(flags['json-out']) : null;
+const ESTIMATE = flags.estimate === 'true';
+const STARTED = Date.now();
 const MAX_TOKENS = 400;
 const LEAK = /^(the user\b|i['’]ll\b|i need to\b|let me check the\b)/i;
 
@@ -74,7 +86,7 @@ if (problems.length) {
   process.exit(1);
 }
 const cases = allCases.filter((c) => !ONLY || ONLY.has(c.category)).slice(0, LIMIT);
-if (!KEY && !DRY_RUN) {
+if (!KEY && !DRY_RUN && !ESTIMATE) {
   console.error('ANTHROPIC_API_KEY is not set (DRY_RUN=1 validates the corpus and prints the requests without calling the API).');
   process.exit(1);
 }
@@ -149,11 +161,16 @@ function messagesFor(c, toolset) {
 async function call(model, toolset, messages) {
   const body = { model, max_tokens: MAX_TOKENS, stream: true, ...buildModelRequest({ system: system(toolset), tools: toolsOf(toolset), receipts: [], messages }), ...modelRequestOptions(model, 'voice') };
   const t0 = performance.now();
-  const res = await fetch('https://api.anthropic.com/v1/messages', {
-    method: 'POST',
-    headers: { 'x-api-key': KEY, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
-    body: JSON.stringify(body),
-  });
+  let res;
+  try {
+    res = await fetch(`${API}/v1/messages`, {
+      method: 'POST',
+      headers: { 'x-api-key': KEY, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  } catch (e) {
+    return { error: `network: ${e instanceof Error ? `${e.message}${e.cause?.code ? ` (${e.cause.code})` : ''}` : e}` };
+  }
   if (!res.ok) return { error: `HTTP ${res.status} ${(await res.text()).slice(0, 300)}` };
   const out = { firstText: null, firstTool: null, tool: null, toolJson: '', textBeforeTool: '', text: '', usage: {}, total: 0 };
   const decoder = new TextDecoder();
@@ -195,13 +212,13 @@ async function call(model, toolset, messages) {
 async function definitionTokens(model, toolset) {
   const tools = toolsOf(toolset);
   if (!KEY) return { tokens: Math.round(JSON.stringify(tools).length / 4), estimated: true };
-  const res = await fetch('https://api.anthropic.com/v1/messages/count_tokens', {
+  const res = await fetch(`${API}/v1/messages/count_tokens`, {
     method: 'POST',
     headers: { 'x-api-key': KEY, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
     body: JSON.stringify({ model, tools, messages: [{ role: 'user', content: 'hi' }] }),
   }).catch(() => null);
   const base = res?.ok ? (await res.json()).input_tokens : null;
-  const bare = await fetch('https://api.anthropic.com/v1/messages/count_tokens', {
+  const bare = await fetch(`${API}/v1/messages/count_tokens`, {
     method: 'POST',
     headers: { 'x-api-key': KEY, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
     body: JSON.stringify({ model, messages: [{ role: 'user', content: 'hi' }] }),
@@ -216,20 +233,41 @@ const median = (values) => {
   return sorted.length ? sorted[Math.floor(sorted.length / 2)] : null;
 };
 
+/** Runs `jobs` with at most `n` in flight; a job started after the budget is skipped (counted). */
+async function pool(jobs, n, fn) {
+  let next = 0;
+  let skipped = 0;
+  const worker = async () => {
+    while (next < jobs.length) {
+      const job = jobs[next++];
+      if (Date.now() - STARTED > BUDGET_MS) {
+        skipped += 1;
+        continue;
+      }
+      await fn(job);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(n, jobs.length) }, worker));
+  return skipped;
+}
+
 async function bake(model, toolset) {
-  console.log(`\n== ${model} · tool set ${toolset} (${toolsOf(toolset).length} tools) · request options ${JSON.stringify(modelRequestOptions(model, 'voice'))}`);
+  console.log(`\n== ${model} · tool set ${toolset} (${toolsOf(toolset).length} tools) · request options ${JSON.stringify(modelRequestOptions(model, 'voice'))}${CONCURRENCY > 1 ? ` · ${CONCURRENCY} in flight` : ''}`);
   const warm = await call(model, toolset, messagesFor({ context: 'email', utterance: 'Thanks.' }, toolset)); // writes the cache
   if (warm.error) {
     console.log(`   ${warm.error}`);
     return null;
   }
   const rows = [];
-  for (const c of cases) {
-    for (let run = 0; run < RUNS; run++) {
+  const jobs = cases.flatMap((c) => Array.from({ length: RUNS }, () => c));
+  let errors = 0;
+  const skipped = await pool(jobs, CONCURRENCY, async (c) => {
+    {
       const r = await call(model, toolset, messagesFor(c, toolset));
       if (r.error) {
+        errors += 1;
         console.log(`   ${c.id.padEnd(16)} ${r.error}`);
-        continue;
+        return;
       }
       const score = scoreCase(c, toolset, { tool: r.tool, args: r.args });
       const spokenFirst = r.tool ? r.textBeforeTool : r.text.trim();
@@ -240,7 +278,7 @@ async function bake(model, toolset) {
           ` ${score.right ? 'ok   ' : score.unsupported ? 'n/a  ' : 'WRONG'} ${score.wrongMutation ? 'MUTATION! ' : ''}${leak ? 'LEAK ' : ''}${JSON.stringify(spokenFirst.slice(0, 50))}`,
       );
     }
-  }
+  });
   const byCategory = {};
   for (const cat of CATEGORIES) {
     const of = rows.filter((r) => r.c.category === cat);
@@ -259,7 +297,24 @@ async function bake(model, toolset) {
     cacheHits: rows.filter((r) => (r.usage.cache_read_input_tokens || 0) > 0).length,
     definitionTokens: defs.tokens,
     definitionsEstimated: defs.estimated,
+    expected: jobs.length,
+    errors,
+    skipped,
   };
+}
+
+if (ESTIMATE) {
+  // What a run would send (no network): calls per tool set, and per request the prefix the
+  // prompt cache holds (tools + system) and the rest (chars / 4 ≈ tokens).
+  const toolsets = {};
+  for (const toolset of TOOLSETS) {
+    const tools = toolsOf(toolset);
+    const prefix = Math.round((JSON.stringify(tools).length + system(toolset).length) / 4);
+    const tails = cases.map((c) => Math.round(JSON.stringify(buildModelRequest({ system: system(toolset), tools, receipts: [], messages: messagesFor(c, toolset) }).messages).length / 4));
+    toolsets[toolset] = { calls: cases.length * RUNS + 1, prefixTokens: prefix, avgTailTokens: Math.round(tails.reduce((a, b) => a + b, 0) / Math.max(1, tails.length)) };
+  }
+  console.log(JSON.stringify({ cases: cases.length, runs: RUNS, models: MODELS, toolsets }));
+  process.exit(0);
 }
 
 if (DRY_RUN) {
@@ -289,12 +344,19 @@ for (const r of results) {
   console.log(`   ${r.model.padEnd(20)} ${r.toolset} right ${r.right}/${r.total} · wrong mutations ${r.wrongMutations} · leaks ${r.leaks} · p50 first output ${ms(r.p50FirstOutput)} · p50 first tool ${ms(r.p50FirstTool)} · cache hits ${r.cacheHits}/${r.total} · definitions ${r.definitionTokens}${r.definitionsEstimated ? ' (est.)' : ''} tokens`);
   console.log(`      ${Object.entries(r.byCategory).map(([cat, s]) => `${cat} ${s.right}/${s.total}`).join(' · ')}`);
 }
+const verdicts = [];
 for (const model of MODELS) {
   const v1 = results.find((r) => r.model === model && r.toolset === 'v1');
   const v2 = results.find((r) => r.model === model && r.toolset === 'v2');
   if (!v1 || !v2) continue;
   const bar = passBar({ v1, v2 });
-  console.log(`\n${model}: TOOLSET=v2 ${bar.pass ? 'PASSES the bar — ok to set TOOLSET=v2' : `FAILS the bar:\n  - ${bar.reasons.join('\n  - ')}`}`);
+  verdicts.push({ model, ...bar });
+  console.log(`\n${model}: TOOLSET_VOICE=v2 ${bar.pass ? 'PASSES the bar — ok to deploy with TOOLSET_VOICE=v2' : `FAILS the bar:\n  - ${bar.reasons.join('\n  - ')}`}`);
+}
+if (JSON_OUT) {
+  const { writeFileSync } = await import('node:fs');
+  const brief = results.map(({ rows: _rows, ...r }) => r);
+  writeFileSync(JSON_OUT, `${JSON.stringify({ models: MODELS, toolsets: TOOLSETS, cases: cases.length, runs: RUNS, seconds: Math.round((Date.now() - STARTED) / 1000), results: brief, verdicts }, null, 2)}\n`);
 }
 const clean = results.filter((r) => r.toolset === TOOLSETS[0] && r.leaks === 0).sort((a, b) => (a.p50FirstOutput ?? Infinity) - (b.p50FirstOutput ?? Infinity));
 if (MODELS.length > 1) console.log(clean.length ? `\nFastest model that never spoke its reasoning: ${clean[0].model}  → VOICE_DEFAULT_MODEL_ID in src/lib/agent/models.ts` : '\nEvery model leaked reasoning at least once — tighten MODE_VOICE in src/lib/agent/prompt.ts before choosing.');

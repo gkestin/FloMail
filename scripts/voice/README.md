@@ -17,13 +17,13 @@ imported by the app. Results from 2026-11-27 are recorded in docs/VOICE-V3.md.
 
 Fixtures are 16 kHz mono PCM16: `cmd16k.pcm` (8.1 s, three commands), `short16k.pcm` ("Archive it."), `stop16k.pcm` ("Stop. Skip this one.").
 
-## Tool-set bake-off (run on the Mac BEFORE deploying this build)
+## Tool sets and the deploy gate (the bake-off runs before every bring-up deploy)
 
 Two switches pick the tools the model is offered:
 
 | Variable | Mode | Default |
 |---|---|---|
-| `TOOLSET_VOICE=v1\|v2` | voice | **v2** |
+| `TOOLSET_VOICE=v1\|v2` | voice | **v2** in code; a deploy sets it explicitly — the gate's decision, else v1 |
 | `TOOLSET_TEXT=v1\|v2` | text (the thread / compose chat) | **v1** — only `TOOLSET_TEXT=v2` moves it |
 | `TOOLSET=v1\|v2` | fallback for voice when `TOOLSET_VOICE` is unset (never for text) | — |
 
@@ -33,9 +33,19 @@ that change mail). Voice defaults to v2 because the voice client renders what v2
 it, so text stays on v1 (unsubscribe is voice-only either way; a text "Undo" on an action
 marker undoes that action only — the send banner has its own Undo).
 
-**Greg: run the bake-off below before deploying** — the v2 default for voice is only safe
-once it passes. If it fails, or anything looks wrong in production, fall back without a
-code change: set `TOOLSET_VOICE=v1` (Cloud Run env var) and redeploy / restart.
+**The deploy gate does this for you:** `scripts/v2-bringup.sh` runs
+`scripts/voice/bakeoff-gate.mjs` before the app deploy — v1 vs v2 on the whole corpus, one
+run, 6 calls in flight, on the voice default model; it prints the estimate first (≈ 376
+calls, ≈ $0.80 at Haiku-class prices, ≈ 2 min; caps $1 and 300 s) and decides: the bar
+passes → the deploy gets `TOOLSET_VOICE=v2`; it fails, or cannot run (no key, over a cap, out
+of time, API errors) → `TOOLSET_VOICE=v1`, with the reason printed. The value reaches Cloud
+Run through deploy.sh (`FLOMAIL_TOOLSET_VOICE`, else `TOOLSET_VOICE` from .env.local, else
+v1) and cloudbuild.yaml; .env.local is never edited. The verdict is kept in
+`.flomail-bakeoff.json` (log: `.flomail-bakeoff.log`); `--skip-bakeoff` reuses it on a
+re-run. Fall back any time without a code change: `FLOMAIL_TOOLSET_VOICE=v1 ./deploy.sh`.
+`ANTHROPIC_BASE_URL` points the bake-off at a stand-in API for a dry run.
+
+By hand (more runs, other models):
 
 ```sh
 set -a; source .env.local; set +a

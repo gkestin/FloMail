@@ -2,9 +2,16 @@
 # FloMail v2 bring-up: everything that needs YOUR Google/GitHub credentials, in one go.
 # Idempotent — safe to re-run. See docs/RUNBOOK.md for what each step is for.
 #
-#   ./scripts/v2-bringup.sh              # push, IAM, rules+indexes, deploy, scheduler, verify
-#   ./scripts/v2-bringup.sh --with-push  # also set up Gmail Pub/Sub push (new-mail alerts)
-#   ./scripts/v2-bringup.sh --no-deploy  # everything except the Cloud Build deploy
+#   ./scripts/v2-bringup.sh                 # push, IAM, rules+indexes, tool-set bake-off, deploy, scheduler, verify
+#   ./scripts/v2-bringup.sh --skip-bakeoff  # re-runs: reuse the last bake-off verdict (.flomail-bakeoff.json)
+#   ./scripts/v2-bringup.sh --with-push     # also set up Gmail Pub/Sub push (new-mail alerts)
+#   ./scripts/v2-bringup.sh --no-deploy     # everything except the bake-off and the Cloud Build deploy
+#
+# The deploy gate (step 5): the voice tool set ships as v2 only when the bake-off passes on
+# this build (scripts/voice/bakeoff-gate.mjs: v1 vs v2 on the corpus, ≤ ~5 min, ≤ ~$1, the
+# estimate printed first); a failure — or a bake-off that cannot run — deploys TOOLSET_VOICE=v1
+# and says why. The value goes to Cloud Run through deploy.sh / cloudbuild.yaml; .env.local
+# is never edited.
 #
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -12,8 +19,10 @@ cd "$(dirname "$0")/.."
 PROJECT="${GCP_PROJECT_OVERRIDE:-flomail25}"
 REGION="us-central1"
 SERVICE="flomail"
-WITH_PUSH=0; NO_DEPLOY=0
-for a in "$@"; do case "$a" in --with-push) WITH_PUSH=1;; --no-deploy) NO_DEPLOY=1;; esac; done
+ENV_FILE="${FLOMAIL_ENV_FILE:-.env.local}"
+INDEX_WAIT_SEC="${INDEX_WAIT_SEC:-600}"
+WITH_PUSH=0; NO_DEPLOY=0; SKIP_BAKEOFF=0
+for a in "$@"; do case "$a" in --with-push) WITH_PUSH=1;; --no-deploy) NO_DEPLOY=1;; --skip-bakeoff) SKIP_BAKEOFF=1;; *) printf 'unknown option: %s\n' "$a"; exit 2;; esac; done
 
 bold() { printf '\n\033[1m== %s ==\033[0m\n' "$*"; }
 ok()   { printf '   ✅ %s\n' "$*"; }
@@ -22,17 +31,18 @@ die()  { printf '\n   ❌ %s\n' "$*"; exit 1; }
 
 # ---------------------------------------------------------------- 0. checks
 bold "0. Preconditions"
-[ -f .env.local ] || die ".env.local missing"
-set -a; # shellcheck disable=SC1091
-source .env.local; set +a
+[ -f "$ENV_FILE" ] || die "$ENV_FILE missing"
+set -a; # shellcheck disable=SC1090
+source "$ENV_FILE"; set +a
 for v in CRON_SECRET PUBLIC_BASE_URL; do
-  [ -n "${!v:-}" ] || die "$v missing from .env.local (see docs/RUNBOOK.md §5)"
+  [ -n "${!v:-}" ] || die "$v missing from $ENV_FILE (see docs/RUNBOOK.md §5)"
 done
-ok ".env.local has the v2 secrets"
+ok "$ENV_FILE has the v2 secrets"
 [ -n "${DEEPGRAM_API_KEY:-}" ] && ok "DEEPGRAM_API_KEY found - live dictation + Aura voices" || warn "DEEPGRAM_API_KEY not set - voice falls back to ElevenLabs Scribe / the browser"
 [ -n "${ELEVENLABS_API_KEY:-}" ] && ok "ELEVENLABS_API_KEY found - ElevenLabs voices" || warn "ELEVENLABS_API_KEY not set - voice output uses Deepgram / the system voice"
 
 command -v gcloud >/dev/null || die "gcloud not installed: https://cloud.google.com/sdk/docs/install"
+command -v node >/dev/null || die "node not installed (the bake-off and the Firebase CLI need it)"
 ACCT="$(gcloud auth list --filter=status:ACTIVE --format='value(account)' 2>/dev/null | head -1)"
 if [ -z "$ACCT" ]; then
   warn "gcloud is not signed in — opening the login flow"
@@ -77,20 +87,78 @@ fi
 $FB deploy --only firestore:rules,firestore:indexes --project "$PROJECT" --non-interactive \
   && ok "rules + indexes deployed" || die "firebase deploy failed"
 
-# ---------------------------------------------------------------- 5. deploy
+# ---------------------------------------------------------------- 5. the deploy gate: which tool set voice ships with
+# (The new indexes build in the background meanwhile; step 6 waits for them.)
+deployed_toolset_voice() {
+  gcloud run services describe "$SERVICE" --region "$REGION" --format=json 2>/dev/null \
+    | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const e=(JSON.parse(s).spec.template.spec.containers[0].env||[]).find(x=>x.name==="TOOLSET_VOICE");process.stdout.write(e?e.value||"":"")}catch{}})'
+}
+TOOLSET_VOICE_DEPLOY="v1"
 if [ $NO_DEPLOY = 1 ]; then
-  bold "5. Deploy — skipped (--no-deploy)"
+  bold "5. Tool-set bake-off — skipped (--no-deploy: nothing to decide)"
+elif [ $SKIP_BAKEOFF = 1 ]; then
+  bold "5. Tool-set bake-off — skipped (--skip-bakeoff)"
+  if [ -f .flomail-bakeoff.json ]; then
+    TOOLSET_VOICE_DEPLOY="$(node -e 'const v=require("./.flomail-bakeoff.json");process.stdout.write(v.toolsetVoice==="v2"?"v2":"v1")')"
+    ok "reusing the last verdict: TOOLSET_VOICE=$TOOLSET_VOICE_DEPLOY ($(node -e 'const v=require("./.flomail-bakeoff.json");process.stdout.write(`${v.at}, build ${v.commit||"?"}: ${(v.reasons||[])[0]||""}`)'))"
+    [ "$(node -e 'process.stdout.write(require("./.flomail-bakeoff.json").commit||"")')" = "$(git rev-parse --short HEAD 2>/dev/null)" ] \
+      || warn "that verdict was for another build — run without --skip-bakeoff to judge this one"
+  else
+    CURRENT="$(deployed_toolset_voice)"
+    if [ "$CURRENT" = "v2" ] || [ "$CURRENT" = "v1" ]; then TOOLSET_VOICE_DEPLOY="$CURRENT"; ok "no earlier verdict: keeping the deployed TOOLSET_VOICE=$CURRENT"
+    else warn "no earlier verdict and none deployed: TOOLSET_VOICE=v1 (the safe default)"; fi
+  fi
 else
-  bold "5. Deploy to Cloud Run (Cloud Build, ~5 min)"
-  ./deploy.sh || die "deploy.sh failed"
+  bold "5. Tool-set bake-off (v1 vs v2 on the corpus — decides TOOLSET_VOICE)"
+  rm -f .flomail-bakeoff.json
+  node scripts/voice/bakeoff-gate.mjs --out .flomail-bakeoff.json --log .flomail-bakeoff.log
+  if [ -f .flomail-bakeoff.json ]; then
+    TOOLSET_VOICE_DEPLOY="$(node -e 'const v=require("./.flomail-bakeoff.json");process.stdout.write(v.toolsetVoice==="v2"?"v2":"v1")')"
+    WHY="$(node -e 'process.stdout.write((require("./.flomail-bakeoff.json").reasons||[]).join("; "))')"
+    if [ "$TOOLSET_VOICE_DEPLOY" = "v2" ]; then ok "deploying with TOOLSET_VOICE=v2 — $WHY"; else warn "deploying with TOOLSET_VOICE=v1 — $WHY"; fi
+  else
+    warn "the bake-off gate crashed (no verdict): deploying with TOOLSET_VOICE=v1"
+  fi
+fi
+
+# ---------------------------------------------------------------- 6. the new indexes must be READY before the app needs them
+bold "6. Firestore indexes READY (the cron backstops query them)"
+# group:field — collection-group single-field indexes of firestore.indexes.json the jobs query.
+NEEDED="agentSessions:pendingSend.commitAt agentSessions:pendingUnsubscribeDueAt agentSessions:pendingUnsubscribe.commitAt followUps:dueAt snoozedEmails:snoozeUntil"
+index_ready() {
+  local out
+  out="$(gcloud firestore indexes fields describe "${1#*:}" --collection-group="${1%%:*}" --project "$PROJECT" --format=json 2>/dev/null)" || return 1
+  printf '%s' "$out" | grep -q '"queryScope": "COLLECTION_GROUP"' || return 1
+  ! printf '%s' "$out" | grep -q '"state": "\(CREATING\|NEEDS_REPAIR\)"'
+}
+waited=0
+while :; do
+  pending=""
+  for f in $NEEDED; do index_ready "$f" || pending="$pending ${f/:/.}"; done
+  [ -z "$pending" ] && { ok "all ready:$(printf ' %s' $NEEDED | sed 's/:/./g')"; break; }
+  if [ "$waited" -ge "$INDEX_WAIT_SEC" ]; then
+    warn "still building after ${INDEX_WAIT_SEC}s:$pending — deploying anyway; until they are READY the matching cron job reports an error each minute (jobs are isolated, nothing else stops). Check: gcloud firestore indexes fields list --project $PROJECT"
+    break
+  fi
+  printf '   … building:%s (%ss)\n' "$pending" "$waited"; sleep 15; waited=$((waited + 15))
+done
+
+# ---------------------------------------------------------------- 7. deploy
+if [ $NO_DEPLOY = 1 ]; then
+  bold "7. Deploy — skipped (--no-deploy)"
+else
+  bold "7. Deploy to Cloud Run (Cloud Build, ~5 min) with TOOLSET_VOICE=$TOOLSET_VOICE_DEPLOY"
+  FLOMAIL_TOOLSET_VOICE="$TOOLSET_VOICE_DEPLOY" FLOMAIL_ENV_FILE="$ENV_FILE" ./deploy.sh || die "deploy.sh failed"
 fi
 URL="$(gcloud run services describe "$SERVICE" --region "$REGION" --format='value(status.url)')"
 [ -n "$URL" ] || die "could not read the Cloud Run URL"
 ok "service URL: $URL"
 [ "$URL" = "${PUBLIC_BASE_URL%/}" ] || warn "PUBLIC_BASE_URL ($PUBLIC_BASE_URL) differs from the service URL ($URL)"
 
-# ---------------------------------------------------------------- 6. scheduler
-bold "6. Cloud Scheduler: /api/cron/process every minute"
+# ---------------------------------------------------------------- 8. scheduler
+bold "8. Cloud Scheduler: /api/cron/process every minute"
+# ONE job runs every background job (src/lib/server/jobs/index.ts) — pending sends, pending
+# unsubscribes, follow-ups, snoozes, watch renewal, the people index: no new Scheduler job.
 JOB="flomail-cron-process"
 COMMON=(--location "$REGION" --schedule="* * * * *" --time-zone="Etc/UTC" \
   --uri="$URL/api/cron/process" --http-method=POST \
@@ -102,16 +170,27 @@ else
   gcloud scheduler jobs create http "$JOB" "${COMMON[@]}" --quiet >/dev/null && ok "scheduler job created"
 fi
 
-# ---------------------------------------------------------------- 7. verify
-bold "7. Verify"
+# ---------------------------------------------------------------- 9. verify
+bold "9. Verify"
+CRON_OUT="$(mktemp "${TMPDIR:-/tmp}/flomail-cron.XXXXXX")"
 code_bad="$(curl -s -o /dev/null -w '%{http_code}' -X POST "$URL/api/cron/process")"
-code_ok="$(curl -s -o /tmp/flomail-cron.json -w '%{http_code}' -X POST -H "x-cron-secret: $CRON_SECRET" "$URL/api/cron/process")"
+code_ok="$(curl -s -o "$CRON_OUT" -w '%{http_code}' -X POST -H "x-cron-secret: $CRON_SECRET" "$URL/api/cron/process")"
 [ "$code_bad" = "401" ] && ok "cron rejects calls without the secret (401)" || warn "expected 401 without secret, got $code_bad"
-if [ "$code_ok" = "200" ]; then ok "cron runs with the secret: $(cat /tmp/flomail-cron.json | head -c 300)"; else warn "cron with secret returned $code_ok: $(cat /tmp/flomail-cron.json | head -c 300)"; fi
+if [ "$code_ok" = "200" ]; then ok "cron runs with the secret: $(head -c 300 "$CRON_OUT")"; else warn "cron with secret returned $code_ok: $(head -c 300 "$CRON_OUT")"; fi
+for j in pending-unsubscribes follow-ups; do
+  if grep -q "\"$j\":{\"error\"" "$CRON_OUT"; then warn "cron job $j reported an error (an index still building?): $(grep -o "\"$j\":{[^}]*}" "$CRON_OUT" | head -c 200)"
+  elif grep -q "\"$j\"" "$CRON_OUT"; then ok "cron job $j ran"
+  else warn "cron job $j missing from the cron answer"; fi
+done
+rm -f "$CRON_OUT"
+if [ $NO_DEPLOY = 0 ]; then
+  LIVE="$(deployed_toolset_voice)"
+  [ "$LIVE" = "$TOOLSET_VOICE_DEPLOY" ] && ok "Cloud Run has TOOLSET_VOICE=$LIVE" || warn "Cloud Run has TOOLSET_VOICE='$LIVE', expected $TOOLSET_VOICE_DEPLOY"
+fi
 
-# ---------------------------------------------------------------- 8. optional push
+# ---------------------------------------------------------------- 10. optional push
 if [ $WITH_PUSH = 1 ]; then
-  bold "8. Gmail Pub/Sub push (new-mail alerts)"
+  bold "10. Gmail Pub/Sub push (new-mail alerts)"
   TOPIC="${GMAIL_PUBSUB_TOPIC:-gmail-push}"
   [ -n "${PUBSUB_VERIFICATION_TOKEN:-}" ] || die "PUBSUB_VERIFICATION_TOKEN missing from .env.local"
   gcloud pubsub topics describe "$TOPIC" >/dev/null 2>&1 || gcloud pubsub topics create "$TOPIC" --quiet
@@ -126,6 +205,9 @@ fi
 
 bold "Done"
 cat <<EOF
+   Voice tool set: TOOLSET_VOICE=$TOOLSET_VOICE_DEPLOY$([ $NO_DEPLOY = 1 ] && echo ' (not deployed: --no-deploy)'). Change it without a bake-off:
+   FLOMAIL_TOOLSET_VOICE=v1 ./deploy.sh   (or v2; .env.local is not touched)
+
    Next, in the app ($URL):
    1. Reload once with Agent v2 OFF — confirm read-aloud / voice settings look right.
    2. Settings → Agent v2 → ON. Try: "summarize", "reply saying I'll be there", "send it", "undo",

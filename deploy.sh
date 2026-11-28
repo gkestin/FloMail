@@ -7,14 +7,15 @@ set -e
 echo "🚀 FloMail GCP Deployment"
 echo "========================="
 
-# Check if .env.local exists
-if [ ! -f .env.local ]; then
-    echo "❌ Error: .env.local file not found"
+# The env file (FLOMAIL_ENV_FILE overrides .env.local, e.g. for a dry run)
+ENV_FILE="${FLOMAIL_ENV_FILE:-.env.local}"
+if [ ! -f "$ENV_FILE" ]; then
+    echo "❌ Error: $ENV_FILE file not found"
     exit 1
 fi
 
 # Load environment variables
-source .env.local
+source "$ENV_FILE"
 
 # Validate required variables
 required_vars=(
@@ -74,6 +75,22 @@ fi
 
 if [ -z "$ELEVENLABS_API_KEY" ] && [ -z "$DEEPGRAM_API_KEY" ]; then
     echo "⚠️  No speech vendor key set - voice mode will only have the browser's built-in speech"
+fi
+
+# The voice model's tool set (scripts/voice/README.md): the bring-up's bake-off decision
+# (FLOMAIL_TOOLSET_VOICE, scripts/v2-bringup.sh) wins; else TOOLSET_VOICE from the env file;
+# else v1 — the safe choice for a deploy that did not run the bake-off.
+DEPLOY_TOOLSET_VOICE="${FLOMAIL_TOOLSET_VOICE:-${TOOLSET_VOICE:-v1}}"
+case "$DEPLOY_TOOLSET_VOICE" in
+    v1|v2) ;;
+    *) echo "❌ Error: TOOLSET_VOICE must be v1 or v2 (got '$DEPLOY_TOOLSET_VOICE')"; exit 1 ;;
+esac
+SUBSTITUTIONS="$SUBSTITUTIONS,_TOOLSET_VOICE=$DEPLOY_TOOLSET_VOICE"
+echo "✅ TOOLSET_VOICE=$DEPLOY_TOOLSET_VOICE (voice tool set)"
+# Text stays v1 unless TOOLSET_TEXT=v2 is set explicitly.
+if [ "${TOOLSET_TEXT:-}" = "v2" ]; then
+    SUBSTITUTIONS="$SUBSTITUTIONS,_TOOLSET_TEXT=v2"
+    echo "✅ TOOLSET_TEXT=v2 (text tool set)"
 fi
 
 # Optional allowlist for voice mode (who may mint speech tokens). Commas become
