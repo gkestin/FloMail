@@ -1,255 +1,117 @@
 /**
- * Earcons for voice mode (Web Audio oscillators, no assets): connect, tool
- * start, draft ready, send, error, disconnect, plus a soft "heard you" tick.
- * Moved here from src/lib/voice-agent.ts; that file re-exports the class.
+ * Earcons for voice mode (docs/VOICE-UX.md §8.2, L19), rendered as PCM so that
+ * they are scheduled in the SAME playback graph as speech (playback.ts): they
+ * follow the iOS MediaStream → <audio> route, duck with speech, and can never
+ * collide with a sentence. Nothing here touches `ctx.destination`.
+ *
+ * Five outcome earcons (done, snooze, undo, sent, error), session open/close,
+ * and the audio-only end-of-turn tick. Each is ≤ 250 ms. Pure and
+ * deterministic (scripts/voice/tests/08-audio.mjs renders them in Node).
  */
+import type { Earcon } from '@/lib/agent/types';
 
-export class VoiceSoundEffects {
-  private audioContext: AudioContext | null = null;
-  private processingLoop: { osc1: OscillatorNode; osc2: OscillatorNode; gain: GainNode } | null = null;
-  private processingLoopTimer: number | null = null;
+export type EarconName = Earcon | 'open' | 'close' | 'tick';
 
-  /** `shared`: play on the voice session's AudioContext (one gesture unlocks everything on iOS). */
-  constructor(private readonly shared?: () => AudioContext) {}
+export const EARCON_NAMES: readonly EarconName[] = ['done', 'snooze', 'undo', 'sent', 'error', 'open', 'close', 'tick'];
 
-  private getContext(): AudioContext {
-    if (this.shared) {
-      const ctx = this.shared();
-      if (ctx.state === 'suspended') void ctx.resume().catch(() => undefined);
-      return ctx;
+/** Longest earcon (L19). */
+export const EARCON_MAX_MS = 250;
+
+/**
+ * Gain of the earcon bus relative to speech. Earcons are rendered with a peak of
+ * 1.0; speech PCM peaks around 0.6–0.9 with an RMS near 0.1, so 0.14 puts a
+ * sine earcon at roughly a third of speech loudness (§8.2 "~35 %").
+ */
+export const EARCON_LEVEL = 0.14;
+
+/** Same earcon again within this is dropped; a different one always plays (L19). */
+export const EARCON_REPEAT_MS = 300;
+
+interface Note {
+  /** Start, ms from the beginning of the earcon. */
+  at: number;
+  ms: number;
+  /** Frequency at the start and (optional glide) at the end. */
+  f0: number;
+  f1?: number;
+  /** Relative amplitude 0..1. */
+  amp?: number;
+  /** Add a soft second harmonic (rounder "tap"). */
+  h2?: number;
+  /** Attack ms (default 6). */
+  attack?: number;
+}
+
+const SCORES: Record<EarconName, Note[]> = {
+  // two short rising notes
+  done: [
+    { at: 0, ms: 80, f0: 659 },
+    { at: 85, ms: 120, f0: 880 },
+  ],
+  // one soft low note
+  snooze: [{ at: 0, ms: 200, f0: 330, amp: 0.85, attack: 18 }],
+  // a quick downward glide
+  undo: [{ at: 0, ms: 170, f0: 880, f1: 440 }],
+  // airy, 200 ms: a soft upward sweep with a breathy upper partial
+  sent: [
+    { at: 0, ms: 200, f0: 520, f1: 1240, amp: 0.8, attack: 30 },
+    { at: 0, ms: 200, f0: 1560, f1: 2480, amp: 0.18, attack: 40 },
+  ],
+  // low double tap
+  error: [
+    { at: 0, ms: 70, f0: 220, h2: 0.35 },
+    { at: 120, ms: 70, f0: 196, h2: 0.35 },
+  ],
+  // session open / close (the old connect / disconnect tones)
+  open: [
+    { at: 0, ms: 80, f0: 523, amp: 0.8 },
+    { at: 80, ms: 120, f0: 659, amp: 0.8 },
+  ],
+  close: [
+    { at: 0, ms: 100, f0: 440, amp: 0.8 },
+    { at: 100, ms: 140, f0: 330, amp: 0.8 },
+  ],
+  // the end-of-turn tick (audio-only mode)
+  tick: [{ at: 0, ms: 45, f0: 1320, amp: 0.45, attack: 3 }],
+};
+
+export function earconDurationMs(name: EarconName): number {
+  return Math.max(...SCORES[name].map((n) => n.at + n.ms));
+}
+
+const cache = new Map<string, Float32Array>();
+
+/**
+ * The earcon as mono Float32 PCM at `sampleRate`, peak-normalized to 1.0.
+ * Sines with a short attack and an exponential-ish release (no clicks).
+ */
+export function renderEarcon(name: EarconName, sampleRate = 48_000): Float32Array {
+  const key = `${name}@${sampleRate}`;
+  const hit = cache.get(key);
+  if (hit) return hit;
+  const notes = SCORES[name];
+  const total = Math.ceil((earconDurationMs(name) / 1000) * sampleRate);
+  const out = new Float32Array(total);
+  for (const note of notes) {
+    const start = Math.floor((note.at / 1000) * sampleRate);
+    const length = Math.floor((note.ms / 1000) * sampleRate);
+    const attack = Math.max(1, Math.floor(((note.attack ?? 6) / 1000) * sampleRate));
+    const amp = note.amp ?? 1;
+    let phase = 0;
+    let phase2 = 0;
+    for (let i = 0; i < length && start + i < total; i++) {
+      const t = i / length;
+      const f = note.f1 === undefined ? note.f0 : note.f0 * Math.pow(note.f1 / note.f0, t);
+      phase += (2 * Math.PI * f) / sampleRate;
+      phase2 += (4 * Math.PI * f) / sampleRate;
+      const env = i < attack ? i / attack : Math.pow(1 - (i - attack) / Math.max(1, length - attack), 2.2);
+      const v = Math.sin(phase) + (note.h2 ? note.h2 * Math.sin(phase2) : 0);
+      out[start + i] += amp * env * v;
     }
-    if (!this.audioContext || this.audioContext.state === 'closed') {
-      this.audioContext = new AudioContext();
-    }
-    if (this.audioContext.state === 'suspended') {
-      this.audioContext.resume();
-    }
-    return this.audioContext;
   }
-
-  /** Subtle connection established sound */
-  playConnect() {
-    try {
-      const ctx = this.getContext();
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.frequency.setValueAtTime(523, ctx.currentTime); // C5
-      osc.frequency.setValueAtTime(659, ctx.currentTime + 0.08); // E5
-      gain.gain.setValueAtTime(0.08, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.2);
-      osc.start(ctx.currentTime);
-      osc.stop(ctx.currentTime + 0.2);
-    } catch {}
-  }
-
-  /** Barely-there tick when an utterance is accepted (voice-first: "I heard you" without looking). */
-  playHeard() {
-    try {
-      const ctx = this.getContext();
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.frequency.setValueAtTime(880, ctx.currentTime);
-      gain.gain.setValueAtTime(0.03, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.07);
-      osc.start(ctx.currentTime);
-      osc.stop(ctx.currentTime + 0.08);
-    } catch {}
-  }
-
-  /** Soft processing/thinking sound */
-  playToolStart() {
-    try {
-      const ctx = this.getContext();
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.frequency.setValueAtTime(440, ctx.currentTime);
-      osc.frequency.exponentialRampToValueAtTime(660, ctx.currentTime + 0.15);
-      gain.gain.setValueAtTime(0.05, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.2);
-      osc.start(ctx.currentTime);
-      osc.stop(ctx.currentTime + 0.2);
-    } catch {}
-  }
-
-  /** Gentle chime for draft ready */
-  playDraftReady() {
-    try {
-      const ctx = this.getContext();
-      const notes = [523, 659, 784]; // C5, E5, G5 chord
-      notes.forEach((freq, i) => {
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.frequency.setValueAtTime(freq, ctx.currentTime);
-        gain.gain.setValueAtTime(0.04, ctx.currentTime + i * 0.05);
-        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.4 + i * 0.05);
-        osc.start(ctx.currentTime + i * 0.05);
-        osc.stop(ctx.currentTime + 0.5);
-      });
-    } catch {}
-  }
-
-  /** Whoosh sound for send/archive */
-  playSend() {
-    try {
-      const ctx = this.getContext();
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.frequency.setValueAtTime(300, ctx.currentTime);
-      osc.frequency.exponentialRampToValueAtTime(1200, ctx.currentTime + 0.15);
-      gain.gain.setValueAtTime(0.06, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.2);
-      osc.start(ctx.currentTime);
-      osc.stop(ctx.currentTime + 0.2);
-    } catch {}
-  }
-
-  /** Disconnect/end call sound */
-  playDisconnect() {
-    try {
-      const ctx = this.getContext();
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.frequency.setValueAtTime(440, ctx.currentTime);
-      osc.frequency.setValueAtTime(330, ctx.currentTime + 0.1);
-      gain.gain.setValueAtTime(0.06, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.25);
-      osc.start(ctx.currentTime);
-      osc.stop(ctx.currentTime + 0.25);
-    } catch {}
-  }
-
-  /** Error alert sound */
-  playError() {
-    try {
-      const ctx = this.getContext();
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'square';
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.frequency.setValueAtTime(220, ctx.currentTime);
-      osc.frequency.setValueAtTime(185, ctx.currentTime + 0.1);
-      gain.gain.setValueAtTime(0.04, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.25);
-      osc.start(ctx.currentTime);
-      osc.stop(ctx.currentTime + 0.25);
-    } catch {}
-  }
-
-  /** Start a gentle ambient chime loop for ongoing operations (search, browse, etc.)
-   *  Plays soft, musical arpeggiated notes like wind chimes — warm and friendly */
-  startProcessingLoop() {
-    this.stopProcessingLoop(); // Clean up any existing loop
-    try {
-      const ctx = this.getContext();
-
-      // Master gain for the whole loop
-      const gain = ctx.createGain();
-      gain.connect(ctx.destination);
-      gain.gain.setValueAtTime(0, ctx.currentTime);
-      gain.gain.linearRampToValueAtTime(0.04, ctx.currentTime + 0.5); // Gentle fade in
-
-      // Warm pentatonic notes (C major pentatonic, octave 5-6 range — bright but soft)
-      const notes = [523, 587, 659, 784, 880, 1047, 784, 659]; // C5 D5 E5 G5 A5 C6 G5 E5
-      let noteIndex = 0;
-      const timeOffset = 0.3; // Initial delay
-
-      // Schedule a sequence of soft chime notes
-      const scheduleChime = () => {
-        if (!this.processingLoop) return;
-        try {
-          const osc = ctx.createOscillator();
-          const noteGain = ctx.createGain();
-
-          osc.type = 'triangle'; // Warmer than sine
-          osc.connect(noteGain);
-          noteGain.connect(gain);
-
-          const freq = notes[noteIndex % notes.length];
-          // Slight random detuning for organic feel
-          osc.frequency.setValueAtTime(freq + (Math.random() - 0.5) * 4, ctx.currentTime);
-
-          // Soft attack, gentle decay (like a wind chime)
-          noteGain.gain.setValueAtTime(0, ctx.currentTime);
-          noteGain.gain.linearRampToValueAtTime(0.6, ctx.currentTime + 0.04);
-          noteGain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.8);
-
-          osc.start(ctx.currentTime);
-          osc.stop(ctx.currentTime + 0.85);
-
-          noteIndex++;
-          // Vary timing: 400-700ms between notes for natural rhythm
-          const nextDelay = 400 + Math.random() * 300;
-          this.processingLoopTimer = window.setTimeout(scheduleChime, nextDelay);
-        } catch {}
-      };
-
-      // Use a dummy oscillator pair to satisfy the type (they produce no sound)
-      const osc1 = ctx.createOscillator();
-      const osc2 = ctx.createOscillator();
-      osc1.connect(gain);
-      osc2.connect(gain);
-      osc1.type = 'triangle';
-      osc2.type = 'triangle';
-      osc1.frequency.setValueAtTime(0, ctx.currentTime);
-      osc2.frequency.setValueAtTime(0, ctx.currentTime);
-      const silentGain = ctx.createGain();
-      silentGain.gain.setValueAtTime(0, ctx.currentTime);
-      osc1.disconnect();
-      osc2.disconnect();
-      osc1.connect(silentGain);
-      osc2.connect(silentGain);
-      silentGain.connect(ctx.destination);
-      osc1.start(ctx.currentTime);
-      osc2.start(ctx.currentTime);
-
-      this.processingLoop = { osc1, osc2, gain };
-      // Start the chime sequence after a brief initial delay
-      this.processingLoopTimer = window.setTimeout(scheduleChime, timeOffset * 1000);
-    } catch {}
-  }
-
-  /** Stop the processing loop with a gentle fade-out */
-  stopProcessingLoop() {
-    if (this.processingLoopTimer) {
-      clearTimeout(this.processingLoopTimer);
-      this.processingLoopTimer = null;
-    }
-    if (!this.processingLoop) return;
-    try {
-      const ctx = this.getContext();
-      const { osc1, osc2, gain } = this.processingLoop;
-      gain.gain.linearRampToValueAtTime(0.001, ctx.currentTime + 0.3);
-      osc1.stop(ctx.currentTime + 0.35);
-      osc2.stop(ctx.currentTime + 0.35);
-    } catch {}
-    this.processingLoop = null;
-  }
-
-  dispose() {
-    this.stopProcessingLoop();
-    if (this.processingLoopTimer) {
-      clearTimeout(this.processingLoopTimer);
-      this.processingLoopTimer = null;
-    }
-    if (this.audioContext && this.audioContext.state !== 'closed') {
-      this.audioContext.close().catch(() => {});
-    }
-    this.audioContext = null;
-  }
+  let peak = 0;
+  for (let i = 0; i < out.length; i++) peak = Math.max(peak, Math.abs(out[i]));
+  if (peak > 0) for (let i = 0; i < out.length; i++) out[i] /= peak;
+  cache.set(key, out);
+  return out;
 }

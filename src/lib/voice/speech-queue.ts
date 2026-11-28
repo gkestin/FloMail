@@ -7,6 +7,7 @@
  *
  * Pure: the TTS adapter, the playback clock and `now` are injected.
  */
+import type { Earcon, SpeakKind } from '@/lib/agent/types';
 import { ECHO_TAIL_MS, type EchoReference, type EchoWord } from './barge';
 import { SentenceChunker, toSpeech, wordEndAt, wordStartAt, words } from './text';
 import { DEFAULT_WEIGHT_RATE, UtteranceTimeline } from './timeline';
@@ -32,13 +33,53 @@ export interface SpeechQueueDeps {
   onFeed?(utteranceId: string, text: string): void;
   /** Speech is owed but nothing has been buffered or played for STARVE_FAIL_MS: the voice is not working. */
   onStall?(utteranceId: string | null): void;
+  /**
+   * A cue was reached in play order (an utterance break: the start of an ack, the
+   * silence between emails). The engine schedules it in the playback graph
+   * (earcon or zero-length marker, after `gapMs` of silence).
+   */
+  cue?(cue: SpeechCue): void;
+  /** A new TTS utterance begins; `meta` describes its first item (for boundary callbacks). */
+  utteranceBegins?(utteranceId: string, meta: SpeechMeta & { key: string }): void;
 }
 
+/** What an item of speech is (VOICE-UX §8): the engine passes it with every push. */
+export interface SpeechMeta {
+  /** `speak` kind, or 'model' for assistant_text. */
+  kind?: SpeakKind | 'model' | 'read';
+  /** The email the words are about (null = inbox level, undefined = unknown). */
+  threadId?: string | null;
+  /** Play this earcon where the item starts. */
+  earcon?: Earcon;
+}
+
+export interface SpeechCue {
+  id: string;
+  /** Caption key of the item that starts here. */
+  key: string;
+  kind?: SpeechMeta['kind'];
+  threadId?: string | null;
+  earcon?: Earcon;
+  /** Silence before it (after the end of everything scheduled earlier). */
+  gapMs: number;
+}
+
+/** Silence between emails after an action's acknowledgement (VOICE-UX §7 ITEM_GAP, §8.3). */
+export const ITEM_GAP_MS = 450;
+/** Silence between emails after a skip (no ack). */
+export const SKIP_GAP_MS = 300;
+/** A cue waits at most this long for the audio of earlier utterances to arrive (so it lands after it). */
+export const CUE_WAIT_MS = 1200;
+
+const isReadKind = (kind: SpeechMeta['kind']): boolean => kind === 'email' || kind === 'draft' || kind === 'read';
+
 export interface InterruptResult {
-  /** What the user actually heard of the reply in progress. */
+  /** What the user actually heard of the reply in progress (read-aloud excluded: it is the email, not the agent's turn). */
   spokenText: string;
-  /** Some reply text was cut off (spoken partly or not at all). */
+  /** Some of the agent's own words were cut off (spoken partly or not at all). Read-aloud never counts. */
   cut: boolean;
+  /** Read-aloud audio was cut (the reading controller keeps its place). */
+  readCut: boolean;
   /** Utterances whose audio must be discarded. */
   cancelled: string[];
 }
@@ -78,6 +119,8 @@ interface Segment {
   timeline: UtteranceTimeline | null;
   offset: number;
   fed: boolean;
+  /** An utterance break (and maybe an earcon / a silence) before the item's text. */
+  cue?: SpeechCue & { heldSince: number | null; sent: boolean };
 }
 
 interface Item {
@@ -94,6 +137,9 @@ interface Item {
   lastDeltaAt: number;
   turn: number;
   reported: string;
+  meta: SpeechMeta;
+  /** Read-aloud (the email or the draft itself): never part of what the agent "said". */
+  read: boolean;
 }
 
 export class SpeechQueue {
@@ -116,6 +162,9 @@ export class SpeechQueue {
   private nudged = false;
   private lastFlowAt = Number.NEGATIVE_INFINITY;
   private lastFeedAt = Number.NEGATIVE_INFINITY;
+  /** The group (ack or not, thread) of the last item created: an utterance breaks when it changes. */
+  private lastGroup: { ack: boolean; threadId: string | null | undefined } | null = null;
+  private cueSeq = 0;
 
   constructor(private readonly deps: SpeechQueueDeps) {}
 
@@ -132,8 +181,8 @@ export class SpeechQueue {
   }
 
   /** `assistant_text {final:false}`: more words of the model's reply. */
-  pushDelta(key: string, delta: string): void {
-    const item = this.item(key);
+  pushDelta(key: string, delta: string, meta?: SpeechMeta): void {
+    const item = this.item(key, meta);
     if (item.closed || item.interruptedAt !== null || !delta) return;
     item.text += delta;
     item.lastDeltaAt = this.deps.now();
@@ -142,8 +191,8 @@ export class SpeechQueue {
   }
 
   /** `assistant_text {final:true}`: the full text of the step — only what was not streamed is new. */
-  pushFinal(key: string, fullText: string): void {
-    const item = this.item(key);
+  pushFinal(key: string, fullText: string, meta?: SpeechMeta): void {
+    const item = this.item(key, meta);
     if (item.closed || item.interruptedAt !== null) return;
     const rest = fullText.startsWith(item.text) ? fullText.slice(item.text.length) : item.text ? '' : fullText;
     if (rest) {
@@ -155,8 +204,8 @@ export class SpeechQueue {
   }
 
   /** `speak`: complete text the model did not generate (one caption / one paragraph). */
-  pushSpeak(key: string, text: string): void {
-    const item = this.item(key);
+  pushSpeak(key: string, text: string, meta?: SpeechMeta): void {
+    const item = this.item(key, meta);
     if (item.closed || item.interruptedAt !== null) return;
     item.text = text;
     item.paragraph = true;
@@ -225,6 +274,7 @@ export class SpeechQueue {
     for (let i = firstUnplayed; i < this.next; i++) {
       const seg = this.order[i];
       seg.fed = false;
+      if (seg.cue) continue; // re-fed it breaks the utterance again; its earcon / silence is not repeated (`sent`)
       seg.timeline = null;
       // The caption goes back to the last sentence that was really spoken.
       seg.item.shown = Math.min(seg.item.shown, seg.start);
@@ -351,7 +401,7 @@ export class SpeechQueue {
   spokenSoFar(): string {
     const parts: string[] = [];
     for (const item of this.items.values()) {
-      if (item.turn !== this.turn) continue;
+      if (item.turn !== this.turn || item.read) continue;
       const text = this.heard(item);
       if (text) parts.push(text);
     }
@@ -362,6 +412,7 @@ export class SpeechQueue {
   interrupt(): InterruptResult {
     const spokenText = this.spokenSoFar();
     let cut = false;
+    let readCut = false;
     for (const item of this.items.values()) {
       if (item.interruptedAt !== null) continue;
       const heard = this.heard(item);
@@ -369,7 +420,9 @@ export class SpeechQueue {
       if (finished) continue;
       item.interruptedAt = heard.length;
       item.closed = true;
-      cut = true;
+      // Read audio never marks the agent's turn as interrupted (VOICE-UX §7.6.6).
+      if (item.read) readCut = true;
+      else cut = true;
     }
     const cancelled: string[] = [];
     for (const [id, tl] of this.timelines) {
@@ -381,20 +434,51 @@ export class SpeechQueue {
     this.next = this.order.length;
     this.current = null;
     this.turnOpen = false;
-    return { spokenText, cut, cancelled };
+    return { spokenText, cut, readCut, cancelled };
   }
 
   // ── internals ──────────────────────────────────────────────────────────────
 
-  private item(key: string): Item {
+  private item(key: string, meta: SpeechMeta = {}): Item {
     let item = this.items.get(key);
     if (!item) {
       // Text arrives in order: a new caption means the previous one is complete.
       for (const other of this.items.values()) if (!other.closed && other.interruptedAt === null) this.close(other);
-      item = { key, text: '', cut: 0, chunker: new SentenceChunker(), segments: [], closed: false, paragraph: false, shown: 0, interruptedAt: null, lastDeltaAt: this.deps.now(), turn: this.turn, reported: '' };
+      item = { key, text: '', cut: 0, chunker: new SentenceChunker(), segments: [], closed: false, paragraph: false, shown: 0, interruptedAt: null, lastDeltaAt: this.deps.now(), turn: this.turn, reported: '', meta, read: isReadKind(meta.kind) };
       this.items.set(key, item);
+      this.addCue(item);
     }
     return item;
+  }
+
+  /**
+   * Utterance break rules (VOICE-UX §8.3, VOICE-V3 §9.2): the ack and what
+   * follows are never one TTS utterance; neither are two emails. A break that
+   * leaves an ack gets ITEM_GAP of silence, a change of email without an ack
+   * (skip) SKIP_GAP; an earcon plays where its item starts.
+   */
+  private addCue(item: Item): void {
+    const ack = item.meta.kind === 'ack';
+    const threadId = item.meta.threadId;
+    const prev = this.lastGroup;
+    // Unattributed text (legacy events) inherits the email of what came before.
+    this.lastGroup = { ack, threadId: threadId === undefined ? prev?.threadId : threadId };
+    const threadChanged = !!prev && threadId !== undefined && prev.threadId !== undefined && prev.threadId !== threadId;
+    const ackChanged = !!prev && prev.ack !== ack;
+    if (!threadChanged && !ackChanged && !item.meta.earcon && !(ack && !prev)) return;
+    const gapMs = prev?.ack && !ack ? ITEM_GAP_MS : threadChanged && !ack ? SKIP_GAP_MS : 0;
+    this.cueSeq += 1;
+    const cue = { id: `c${this.cueSeq}`, key: item.key, kind: item.meta.kind, threadId, earcon: item.meta.earcon, gapMs, heldSince: null, sent: false };
+    this.order.push({ item, start: 0, end: 0, speech: '', timeline: null, offset: 0, fed: false, cue });
+  }
+
+  /** Every earlier utterance has received all of its audio (or never will): a cue scheduled now lands after it. */
+  private earlierDelivered(): boolean {
+    for (const tl of this.timelines.values()) {
+      if (tl === this.current) continue;
+      if (!(tl.done || tl.cancelled || tl.failed || tl.lostAt !== null)) return false;
+    }
+    return true;
   }
 
   private addChunks(item: Item, chunks: string[]): void {
@@ -412,7 +496,10 @@ export class SpeechQueue {
   }
 
   private hasUnfed(): boolean {
-    for (let i = this.next; i < this.order.length; i++) if (this.order[i].item.interruptedAt === null && this.order[i].speech) return true;
+    for (let i = this.next; i < this.order.length; i++) {
+      const seg = this.order[i];
+      if (seg.item.interruptedAt === null && (seg.speech || (seg.cue && !seg.cue.sent))) return true;
+    }
     return false;
   }
 
@@ -443,7 +530,15 @@ export class SpeechQueue {
   private pump(force = false): void {
     if (this.silent) {
       // Shown as text: these sentences are finished, they must not be spoken when a voice comes back.
-      for (; this.next < this.order.length; this.next++) this.order[this.next].fed = true;
+      // Cues still go out: an earcon / a card change does not need a voice.
+      for (; this.next < this.order.length; this.next++) {
+        const seg = this.order[this.next];
+        if (seg.cue && !seg.cue.sent && seg.item.interruptedAt === null) {
+          seg.cue.sent = true;
+          this.deps.cue?.(seg.cue);
+        }
+        seg.fed = true;
+      }
       return;
     }
     const tts = this.deps.tts();
@@ -451,8 +546,25 @@ export class SpeechQueue {
     const speed = this.deps.speed?.() || 1;
     while (this.next < this.order.length) {
       const seg = this.order[this.next];
-      if (seg.item.interruptedAt !== null) {
+      if (seg.item.interruptedAt !== null || (seg.cue && seg.fed)) {
         this.next += 1;
+        continue;
+      }
+      if (seg.cue) {
+        // Utterance break: what came before is one TTS utterance, what follows another.
+        if (this.current) {
+          tts.endUtterance();
+          this.current = null;
+        }
+        const now = this.deps.now();
+        seg.cue.heldSince ??= now;
+        if (!this.earlierDelivered() && now - seg.cue.heldSince < CUE_WAIT_MS) return;
+        seg.fed = true;
+        this.next += 1;
+        if (!seg.cue.sent) {
+          seg.cue.sent = true;
+          this.deps.cue?.(seg.cue);
+        }
         continue;
       }
       if (!seg.speech) {
@@ -475,6 +587,7 @@ export class SpeechQueue {
         this.seq += 1;
         this.current = new UtteranceTimeline(`u${this.seq}`, this.rate * speed, tts.hasAlignment);
         this.timelines.set(this.current.id, this.current);
+        this.deps.utteranceBegins?.(this.current.id, { ...seg.item.meta, key: seg.item.key });
         tts.beginUtterance(this.current.id);
       }
       const tl = this.current;

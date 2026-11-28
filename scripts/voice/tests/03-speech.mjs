@@ -387,7 +387,7 @@ export async function run({ test, load, assert }) {
     a.queue.beginTurn();
     a.queue.pushSpeak('c1', 'Archived — Klarna promo.');
     const r = a.queue.interrupt();
-    assert.deepEqual(r, { spokenText: '', cut: true, cancelled: ['u1'] });
+    assert.deepEqual(r, { spokenText: '', cut: true, readCut: false, cancelled: ['u1'] });
     assert.deepEqual(a.queue.revealed('c1'), { chars: 0, status: 'interrupted' });
 
     const b = rig();
@@ -397,7 +397,7 @@ export async function run({ test, load, assert }) {
     const audio = b.deliver('u1');
     b.play('u1', audio.totalMs);
     b.queue.tick();
-    assert.deepEqual(b.queue.interrupt(), { spokenText: 'Archived — Klarna promo.', cut: false, cancelled: [] });
+    assert.deepEqual(b.queue.interrupt(), { spokenText: 'Archived — Klarna promo.', cut: false, readCut: false, cancelled: [] });
     assert.equal(b.tts.calls.some((c) => c[0] === 'cancel'), false);
   });
 
@@ -719,11 +719,11 @@ export async function run({ test, load, assert }) {
     }
   });
 
-  await test('playback ledger: playback rate shortens wall time, not audio time', () => {
+  await test('playback ledger: wall time equals audio time — no client-side rate (speed is the vendor\'s, pitch-safe)', () => {
     const p = new PlaybackLedger();
-    p.setRate(1.25);
+    assert.equal(typeof p.setRate, 'undefined');
     const s = p.schedule('u1', 1000, 0);
-    assert.ok(Math.abs(p.playedMs('u1', s + 0.4) - 500) < 1e-6);
-    assert.equal(p.playedMs('u1', s + 0.8), 1000);
+    assert.ok(Math.abs(p.playedMs('u1', s + 0.4) - 400) < 1e-6);
+    assert.equal(p.playedMs('u1', s + 1), 1000);
   });
 }

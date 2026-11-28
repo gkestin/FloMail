@@ -4,15 +4,14 @@
  * useVoiceSession — the React face of the voice engine (docs/VOICE-V3.md §4).
  * Creates one VoiceEngine per mount, bridges it to the shared reducer
  * (useAgentTurn's dispatch/update), exposes the session state through
- * useSyncExternalStore, plays earcons and keeps the iOS shell awake.
+ * useSyncExternalStore and keeps the iOS shell awake. Earcons are the engine's
+ * (scheduled in its playback graph, VOICE-UX §8.2).
  */
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { useNativeVoiceSession } from '@/hooks/useNativeVoiceSession';
 import type { UIEvent } from '@/lib/agent/types';
 import { isNative } from '@/lib/native';
-import { getVoiceAudioContext } from './audio-context';
-import { VoiceSoundEffects } from './earcons';
-import { VoiceEngine, type ReducerBridge, type TurnContext, type UndoSendResult, type VoiceTransport, type VoiceView } from './engine';
+import { VoiceEngine, type ReducerBridge, type SpeechBoundary, type TurnContext, type UndoSendResult, type VoiceTransport, type VoiceView } from './engine';
 import type { VoicePrefs } from './providers';
 import type { Reveal } from './speech-queue';
 import type { RevealStore } from './store';
@@ -64,6 +63,10 @@ export interface VoiceSessionApi extends VoiceView {
   onLevel: (fn: (level: number) => void) => () => void;
   /** Dev harness: audio positions right now. */
   debug: () => ReturnType<VoiceEngine['debug']> | null;
+  /** Speech boundaries as they are heard (card swaps, T1 bars). */
+  onBoundary: (fn: (boundary: SpeechBoundary) => void) => () => void;
+  /** The engine itself (the new voice screen drives reading / card actions through it). */
+  engine: VoiceEngine | null;
 }
 
 const IDLE_VIEW: VoiceView = { state: 'idle', error: null, needsGesture: false, stt: null, tts: null, timings: null };
@@ -72,8 +75,6 @@ export function useVoiceSession(opts: UseVoiceSessionOptions): VoiceSessionApi {
   const optsRef = useRef(opts);
   optsRef.current = opts;
   const engineRef = useRef<VoiceEngine | null>(null);
-  const soundsRef = useRef<VoiceSoundEffects | null>(null);
-  const viewRef = useRef<VoiceView>(IDLE_VIEW);
 
   // One engine per mount; everything it needs is read through refs so it never goes stale.
   const engine = useMemo(() => {
@@ -90,14 +91,9 @@ export function useVoiceSession(opts: UseVoiceSessionOptions): VoiceSessionApi {
       },
       context: () => optsRef.current.getContext(),
       prefs: () => optsRef.current.prefs,
-      onEvent: (event) => {
-        const sounds = optsRef.current.sounds === false ? null : soundsRef.current;
-        if (event.type === 'tool_started') sounds?.playToolStart();
-        else if (event.type === 'draft') sounds?.playDraftReady();
-        else if (event.type === 'send_pending') sounds?.playSend();
-        else if (event.type === 'error') sounds?.playError();
-        optsRef.current.onEvent?.(event);
-      },
+      // No per-turn sounds (VOICE-UX L19): outcome earcons come with the server's `speak` events.
+      onEvent: (event) => optsRef.current.onEvent?.(event),
+      earcons: () => optsRef.current.sounds !== false,
       onUserSpeech: () => optsRef.current.onUserSpeech?.(),
       // Only when the screen can undo a send (decided at mount): without it "Stop" / "No" stay ordinary utterances.
       undoSend: opts.undoSend ? (apply) => optsRef.current.undoSend?.(apply) ?? Promise.resolve() : undefined,
@@ -113,27 +109,9 @@ export function useVoiceSession(opts: UseVoiceSessionOptions): VoiceSessionApi {
   const subscribe = useCallback((fn: () => void) => (engine ? engine.view.subscribe(fn) : () => undefined), [engine]);
   const view = useSyncExternalStore(subscribe, () => (engine ? engine.view.get() : IDLE_VIEW), () => IDLE_VIEW);
 
-  // Earcons on state changes: connected, utterance accepted, disconnected, failure.
-  useEffect(() => {
-    const previous = viewRef.current.state;
-    viewRef.current = view;
-    const sounds = optsRef.current.sounds === false ? null : soundsRef.current;
-    if (!sounds || previous === view.state) return;
-    if (previous === 'connecting' && view.state !== 'error' && view.state !== 'idle') sounds.playConnect();
-    else if (previous === 'hearing' && (view.state === 'thinking' || view.state === 'acting')) sounds.playHeard();
-    else if (view.state === 'error') sounds.playError();
-    else if ((view.state === 'paused' || view.state === 'idle') && previous !== 'connecting') sounds.playDisconnect();
-  }, [view]);
-
   useEffect(() => {
     if (!engine) return;
-    const sounds = new VoiceSoundEffects(getVoiceAudioContext);
-    soundsRef.current = sounds;
-    return () => {
-      engine.end();
-      sounds.dispose();
-      soundsRef.current = null;
-    };
+    return () => engine.end();
   }, [engine]);
 
   useEffect(() => {
@@ -171,6 +149,8 @@ export function useVoiceSession(opts: UseVoiceSessionOptions): VoiceSessionApi {
       focusChanged: () => e()?.focusChanged(),
       onLevel: (fn) => e()?.onLevel(fn) ?? (() => undefined),
       debug: () => e()?.debug() ?? null,
+      onBoundary: (fn) => e()?.onBoundary(fn) ?? (() => undefined),
+      engine,
     };
   }, [engine, view]);
 }

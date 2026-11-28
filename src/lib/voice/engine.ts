@@ -10,20 +10,21 @@
  *  - captions are driven by the playback clock; barge-in stops audio first.
  */
 import type { TurnRequest } from '@/lib/agent-client';
-import type { UIEvent } from '@/lib/agent/types';
+import type { Earcon, SpeakKind, UIEvent } from '@/lib/agent/types';
 import { commitLiveUser, dropLiveUser, setLiveUser, settleInterruptedTurn, type AgentViewState, type CaptionRef } from '@/lib/agent/view-model';
 import { profileFor } from './assembler';
 import { getVoiceAudioContext, resumeAudio } from './audio-context';
 import { MicCapture, liveMicTracks, stopAllMicTracks } from './capture';
 import type { ClientTurnMetrics, ServerTurnMetrics, SttProviderId, TtsProviderId, VoiceGrants, VoiceTokenRequest, VoiceTurnEvent } from './contract';
+import { EARCON_REPEAT_MS, type EarconName } from './earcons';
 import { IdleWatch, autoPauseNotice, type AutoPauseReason } from './idle';
 import { ProviderLinks } from './links';
 import { TurnMetricsRecorder, formatTimings } from './metrics';
 import { pcmDurationMs } from './pcm';
-import { PcmPlayback } from './playback';
+import { PcmPlayback, type OutputInterruption } from './playback';
 import { GrantBroker, type VoicePrefs } from './providers';
 import { SendGuard, UNDO_SEND_LATE_LINE, UNDO_SEND_LINE } from './send-guard';
-import { SpeechQueue } from './speech-queue';
+import { SpeechQueue, type SpeechCue, type SpeechMeta } from './speech-queue';
 import { RevealStore, Store } from './store';
 import { webSpeechSttSupported } from './stt/webspeech';
 import { noTrace, type TraceFn } from './trace';
@@ -76,8 +77,28 @@ export interface VoiceEngineOptions {
   undoSend?(apply: (result: UndoSendResult) => void): Promise<unknown>;
   /** Web only: pause after this long in a hidden tab with no conversation going on (0 / absent = never). */
   hiddenPauseMs?: number;
+  /** Earcons on (default true). */
+  earcons?: () => boolean;
   trace?: TraceFn;
   audio?: { context?: () => AudioContext; elementRoute?: boolean; workletUrl?: string };
+}
+
+/**
+ * A point in the speech that the screen follows (VOICE-UX §7, L20), delivered
+ * when it is HEARD (scheduled start + output latency + a small late bias):
+ *  - 'cue':   an utterance break was reached — the start of an ack (its earcon),
+ *             or the place after the silence between two emails;
+ *  - 'start': the first audio of a run of speech (an intro, an answer).
+ * `cut`: the audio was stopped before it could be heard (delivered at once).
+ */
+export interface SpeechBoundary {
+  type: 'cue' | 'start';
+  /** Caption key of the item that starts here. */
+  key: string;
+  kind?: SpeakKind | 'model' | 'read';
+  threadId?: string | null;
+  earcon?: Earcon;
+  cut: boolean;
 }
 
 export interface VoiceView {
@@ -138,6 +159,15 @@ export class VoiceEngine {
   /** Who answers the utterance that called a send off: still unknown / the undo's own line / the brain turn it went on to. */
   private undoReply: 'wait' | 'say' | 'turn' | null = null;
   private undoLine: string | null = null;
+  /** Speed the current voice synthesizes at (vendor-native; captions are estimated with it). */
+  private ttsSpeed = 1;
+  /** Playback track → what starts there (boundary callbacks). */
+  private trackMeta = new Map<string, Omit<SpeechBoundary, 'cut'>>();
+  private boundaryListeners = new Set<(b: SpeechBoundary) => void>();
+  private outputListeners = new Set<(why: OutputInterruption) => void>();
+  private earconSeq = 0;
+  private lastEarcon: { name: EarconName; at: number } | null = null;
+  private playbackCleanup: Array<() => void> = [];
 
   constructor(private readonly opts: VoiceEngineOptions) {
     this.trace = opts.trace ?? noTrace;
@@ -146,8 +176,10 @@ export class VoiceEngine {
       tts: () => this.links.tts,
       playedMs: (id) => Math.max(this.playback?.playedMs(id) ?? 0, this.links.tts?.clock?.playedMs(id) ?? 0),
       now,
-      speed: () => this.opts.prefs().speed,
+      speed: () => this.ttsSpeed,
       onFeed: (utteranceId, text) => this.trace('tts_feed', { utteranceId, text }),
+      cue: (cue) => this.onCue(cue),
+      utteranceBegins: (utteranceId, meta) => this.rememberTrack(utteranceId, { type: 'start', key: meta.key, kind: meta.kind, threadId: meta.threadId }),
       onStall: (utteranceId) => {
         this.trace('tts_stall', { utteranceId });
         // Text went in and nothing came out: next provider. No connection at all: open one.
@@ -215,8 +247,9 @@ export class VoiceEngine {
         ttsUtteranceDone: (id) => this.queue.onUtteranceDone(id),
         ttsLost: () => this.dropLostSpeech(this.queue.onTtsLost()),
         ttsReady: (provider, grant) => {
-          const vendorSpeed = grant.provider === 'webspeech' ? opts.prefs().speed : (grant.speed ?? 1);
-          this.playback?.setRate(opts.prefs().speed / vendorSpeed);
+          // Speed is the vendor's own (pitch-safe, VOICE-V3 §9.8): the grant says what it applies.
+          // Playback never resamples (`playbackRate` stays 1).
+          this.ttsSpeed = grant.provider === 'webspeech' ? (grant.rate ?? opts.prefs().speed) : (grant.speed ?? 1);
           if (this.view.get().tts !== provider) this.queue.resetRate();
           this.queue.setSilent(false);
           this.view.set({ tts: provider });
@@ -258,11 +291,7 @@ export class VoiceEngine {
         this.input({ type: 'end' });
         return;
       }
-      if (!this.playback) {
-        this.playback = new PcmPlayback(ctx, { elementRoute: this.opts.audio?.elementRoute });
-        this.playback.onStarted(() => this.syncSpeech());
-        this.playback.onDrained(() => this.syncSpeech());
-      }
+      if (!this.playback) this.attachPlayback(new PcmPlayback(ctx, { elementRoute: this.opts.audio?.elementRoute }));
       capture = new MicCapture(ctx, this.opts.audio?.workletUrl);
       await capture.start();
       if (stale()) {
@@ -330,8 +359,52 @@ export class VoiceEngine {
     this.greeted = false;
     this.shutdown();
     this.input({ type: 'end' });
-    this.playback?.dispose();
+    // The close earcon was just scheduled on this playback: let it be heard before the graph goes.
+    const playback = this.playback;
     this.playback = null;
+    this.playbackCleanup.splice(0).forEach((off) => off());
+    if (playback) setTimeout(() => playback.dispose(), 400);
+  }
+
+  /** Boundaries of the speech as they are heard (the choreographer swaps cards on them). */
+  onBoundary(fn: (boundary: SpeechBoundary) => void): () => void {
+    this.boundaryListeners.add(fn);
+    return () => this.boundaryListeners.delete(fn);
+  }
+
+  /** The platform took the audio away (headphones out, call, Siri): agent speech was stopped. */
+  onOutputInterrupted(fn: (why: OutputInterruption) => void): () => void {
+    this.outputListeners.add(fn);
+    return () => this.outputListeners.delete(fn);
+  }
+
+  /**
+   * Plays an earcon through the playback graph, after whatever is scheduled (it never
+   * collides with a sentence). The same earcon twice within 300 ms plays once; a
+   * different one always plays (L19).
+   */
+  earcon(name: EarconName): void {
+    const now = performance.now();
+    if (this.lastEarcon && this.lastEarcon.name === name && now - this.lastEarcon.at < EARCON_REPEAT_MS) return;
+    if (!this.playback || this.opts.earcons?.() === false) return;
+    this.lastEarcon = { name, at: now };
+    this.earconSeq += 1;
+    this.playback.cue(`e${this.earconSeq}`, { earcon: name });
+    this.trace('earcon', { name });
+  }
+
+  /** Speech volume down while the user may be starting to talk (L17); `restoreSpeech` undoes it. */
+  duckSpeech(): void {
+    this.playback?.duck();
+  }
+
+  restoreSpeech(): void {
+    this.playback?.restore();
+  }
+
+  /** Output latency the boundaries are corrected for (ms). */
+  outputLatencyMs(): number {
+    return this.playback?.latencyMs() ?? 0;
   }
 
   onLevel(fn: (level: number) => void): () => void {
@@ -460,8 +533,13 @@ export class VoiceEngine {
           // Effects of this batch may have re-entered the state machine (a turn started, audio stopped):
           // the machine's current state is the truth, not the value computed when the batch was built.
           const state = this.turns.state;
-          if (state === this.view.get().state) break;
+          const previous = this.view.get().state;
+          if (state === previous) break;
           this.view.set({ state });
+          // Session open / close earcons (L19), through the playback graph.
+          if (previous === 'connecting' && state !== 'error' && state !== 'idle' && state !== 'paused') this.earcon('open');
+          else if (state === 'error') this.earcon('error');
+          else if ((state === 'paused' || state === 'idle') && previous !== 'connecting') this.earcon('close');
           this.trace('state', { state });
           if (state === 'hearing') {
             this.opts.onUserSpeech?.();
@@ -586,17 +664,23 @@ export class VoiceEngine {
     this.lastCaption = next.lastCaption;
     this.trace('event', { event: event.type, muted, caption: caption?.key, text: 'text' in event ? event.text : undefined, final: event.type === 'assistant_text' ? event.final : undefined });
     switch (event.type) {
-      case 'assistant_text':
+      case 'assistant_text': {
         if (muted || !caption) break;
         this.metrics.firstText(now);
-        if (event.final) this.queue.pushFinal(caption.key, event.text);
-        else this.queue.pushDelta(caption.key, event.text);
+        const meta: SpeechMeta = { kind: 'model', threadId: event.threadId };
+        if (event.final) this.queue.pushFinal(caption.key, event.text, meta);
+        else this.queue.pushDelta(caption.key, event.text, meta);
         break;
-      case 'speak':
-        if (muted || !caption) break;
+      }
+      case 'speak': {
+        if (muted) break;
         this.metrics.firstText(now);
-        this.queue.pushSpeak(caption.key, event.text);
+        const meta: SpeechMeta = { kind: event.kind, threadId: event.ref?.threadId, earcon: event.earcon };
+        // An ack may be sound only ('' text): it still needs its place in the speech (earcon, card change).
+        const key = caption?.key ?? `speak-${++this.earconSeq}`;
+        if (caption || event.earcon || event.kind === 'ack') this.queue.pushSpeak(key, event.text, meta);
         break;
+      }
       case 'tool_started':
         if (!muted) this.queue.closeOpen();
         this.input({ type: 'toolStarted' });
@@ -611,6 +695,9 @@ export class VoiceEngine {
         break;
       case 'turn_done':
         if (!muted) this.queue.endTurn();
+        break;
+      case 'error':
+        this.earcon('error');
         break;
       default:
         break;
@@ -662,6 +749,56 @@ export class VoiceEngine {
     }
     this.reveals.apply(this.queue.collectReveals());
     this.syncSpeech();
+  }
+
+  // ── playback graph: boundaries, cues, interruptions ────────────────────────
+
+  private attachPlayback(playback: PcmPlayback): void {
+    this.playback = playback;
+    this.playbackCleanup.push(
+      playback.onStarted(() => this.syncSpeech()),
+      playback.onDrained(() => this.syncSpeech()),
+      playback.onTrackStart(({ trackId, cut }) => {
+        const meta = this.trackMeta.get(trackId);
+        if (!meta) return;
+        this.trackMeta.delete(trackId);
+        const boundary: SpeechBoundary = { ...meta, cut };
+        this.trace('boundary', { ...boundary });
+        this.boundaryListeners.forEach((fn) => fn(boundary));
+      }),
+      playback.onInterrupted((why) => this.handleOutputInterruption(why)),
+    );
+  }
+
+  private rememberTrack(trackId: string, meta: Omit<SpeechBoundary, 'cut'>): void {
+    this.trackMeta.set(trackId, meta);
+    if (this.trackMeta.size > 64) this.trackMeta.delete(this.trackMeta.keys().next().value as string);
+  }
+
+  /** The queue reached an utterance break: earcon / silence / marker in the playback schedule. */
+  private onCue(cue: SpeechCue): void {
+    const trackId = `cue:${cue.id}`;
+    const meta: Omit<SpeechBoundary, 'cut'> = { type: 'cue', key: cue.key, kind: cue.kind, threadId: cue.threadId, earcon: cue.earcon };
+    this.trace('cue', { ...cue });
+    if (!this.playback) {
+      // No audio graph (paused, text only): the screen still moves, now.
+      this.boundaryListeners.forEach((fn) => fn({ ...meta, cut: false }));
+      return;
+    }
+    const earcon = cue.earcon && this.opts.earcons?.() !== false ? cue.earcon : undefined;
+    if (earcon) this.lastEarcon = { name: earcon, at: performance.now() };
+    this.rememberTrack(trackId, meta);
+    this.playback.cue(trackId, { earcon, gapMs: cue.gapMs });
+  }
+
+  /**
+   * The <audio> element was paused or the context interrupted (headphones out, a
+   * call): agent speech stops as if interrupted; listeners (reading) keep their place.
+   */
+  private handleOutputInterruption(why: OutputInterruption): void {
+    this.trace('output_interrupted', { why });
+    if (this.queue.pending || this.wasAudible) this.interruptAgent('pause');
+    this.outputListeners.forEach((fn) => fn(why));
   }
 
   // ── clock ──────────────────────────────────────────────────────────────────
