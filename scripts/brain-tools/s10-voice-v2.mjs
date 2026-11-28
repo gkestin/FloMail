@@ -299,4 +299,46 @@ export async function run(h) {
     await turn({ sessionId: sid, toolset: 'v2', userText: 'Hold on.', draftPatch: { ...reported, body: `${reported.body} Thanks!` }, voice: { attention: 'screen', ui: 'v2' } });
     assert.equal(store.get(`users/u1/agentSessions/${sid}`).draft.added, undefined);
   });
+
+  // LAST in the suite: the fast-model client keeps the (fake) key once it has been made.
+  await testAsync('S10 · the intro pipeline end to end (ensureIntros → one fast-model call → the v2 record): the triage prompt, the output budget, quotes checked against the email, the summary and its one-line form stored', async () => {
+    addThread('v10g', 'Maya Chen <maya@example.edu>', 'Demo day', longBody);
+    gmail.threads.get('v10g').messages[0].labelIds = ['INBOX', 'UNREAD'];
+    const requests = [];
+    const key = process.env.ANTHROPIC_API_KEY;
+    process.env.ANTHROPIC_API_KEY = 'sk-test-local';
+    gmail.external = async (u, init) => {
+      if (!u.includes('api.anthropic.com/v1/messages')) return null;
+      requests.push(JSON.parse(init.body));
+      const input = { intros: [{ thread_id: 'v10g', sentences: [{ text: 'She needs two demo-day volunteers by the 14th.', quote: 'we need two demo-day volunteers by the 14th' }, { text: 'The run-through is Thursday at 4 pm in SC 304.', quote: 'run-through is on Friday' }], line: 'Two demo-day volunteers by the 14th', ask: 'Two demo-day volunteers by the 14th', category: 'needs_you' }] };
+      return new Response(JSON.stringify({ id: 'msg_v10g', type: 'message', role: 'assistant', model: 'claude-haiku', content: [{ type: 'tool_use', id: 'toolu_g', name: 'write_intros', input }], stop_reason: 'tool_use', stop_sequence: null, usage: { input_tokens: 600, output_tokens: 180 } }), { status: 200, headers: { 'content-type': 'application/json', 'request-id': 'r-v10g' } });
+    };
+    try {
+      const made = await intros.ensureIntros({ uid: 'u1', accessToken: 'tok', userEmail: 'greg@example.com', threadIds: ['v10g'], tz: 'America/New_York' });
+      assert.equal(requests.length, 1, 'one call');
+      const req = requests[0];
+      assert.deepEqual([req.max_tokens, req.tool_choice, req.tools[0].name], [900, { type: 'tool', name: 'write_intros' }, 'write_intros']);
+      assert.match(req.system, /LEAD with what is asked of Greg and by when/);
+      assert.match(req.system, /Copy numbers, dates, times, amounts and names exactly/);
+      assert.ok(req.system.length / 4 < 800, `fixed prompt ≈ ${Math.round(req.system.length / 4)} tokens`);
+      assert.match(req.messages[0].content, /Thread v10g\nFrom: Maya Chen <maya@example\.edu>\nSubject: Demo day\nMessages in thread: 1 · Greg has not read this thread\./);
+      assert.match(req.messages[0].content, /We need two demo-day volunteers by the 14th/);
+      const entry = made.get('v10g');
+      assert.deepEqual(entry.summary.sentences, [
+        { text: 'She needs two demo-day volunteers by the 14th.', quote: 'We need two demo-day volunteers by the 14th', messageId: 'v10g-m1' },
+        { text: 'The run-through is Thursday at 4 pm in SC 304.' },
+      ], 'a quote not in the email loses its pointer (the sentence\'s numbers are all in the email)');
+      assert.deepEqual([entry.summary.ask, entry.summary.category, entry.summary.scope, entry.readState.seen], ['Two demo-day volunteers by the 14th', 'needs_you', 'latest', false]);
+      assert.equal(entry.line, 'From Maya Chen: She needs two demo-day volunteers by the 14th. The run-through is Thursday at 4 pm in SC 304.');
+      const stored = store.get('users/u1/threadIntros/v10g');
+      assert.deepEqual([stored.v, stored.lastMessageId, stored.summary.line, stored.summary.sentences.length], [2, 'v10g-m1', 'Two demo-day volunteers by the 14th.', 2]);
+      // The next prefetch reuses the record: no second call.
+      await intros.ensureIntros({ uid: 'u1', accessToken: 'tok', userEmail: 'greg@example.com', threadIds: ['v10g'] });
+      assert.equal(requests.length, 1, 'cached');
+    } finally {
+      gmail.external = null;
+      if (key === undefined) delete process.env.ANTHROPIC_API_KEY;
+      else process.env.ANTHROPIC_API_KEY = key;
+    }
+  });
 }
