@@ -84,7 +84,7 @@ const SIMPLE: Record<string, string> = { archive: 'archive_email', move_to_inbox
 export const mailActTool: AgentTool = {
   name: 'mail_act',
   description:
-    'Act on one email at once (undoable; the app confirms it — say nothing before). archive · move_to_inbox · star · unstar · mark_read · mark_unread · label / unlabel (an EXISTING label by name; "file it under X" = label with also_archive) · snooze (until: preset, or custom + custom_date) · unsnooze · follow_up ("remind me if no reply in N days": days, or custom_date). Default thread: the email on screen. star marks this EMAIL only — to make a PERSON important ("mark Maya as important", "always show me her emails first", "she\'s a VIP") use contact set_vip instead.',
+    'Act on one email at once (undoable; the app confirms it — say nothing before). Only when the user names the action ("archive", "I\'m done with it"…); "next" / "skip" are navigate, not archive. archive · move_to_inbox · star · unstar · mark_read · mark_unread · label / unlabel (an EXISTING label by name; "file it under X" = label with also_archive) · snooze (until: preset, or custom + custom_date) · unsnooze · follow_up ("remind me if no reply in N days": days, or custom_date). Default thread: the email on screen. star marks this EMAIL only — to make a PERSON important ("mark Maya as important", "always show me her emails first", "she\'s a VIP") use contact set_vip instead.',
   input_schema: schema(
     {
       action: { type: 'string', enum: [...MAIL_ACTIONS] },
@@ -146,7 +146,7 @@ export const undoTool: AgentTool = {
 export const navigateTool: AgentTool = {
   name: 'navigate',
   description:
-    'Move on screen. next / previous (the queue or the results being walked) · inbox · back (up one level: an opened result → the results → the email the user left) · start_triage (line up the inbox, most important first) · open (target: a mail result "r2", a web source "w2", a thread id, or a URL the user said; ordinals mean the last list shown — "the second one" = open r2, or w2 after a web answer).',
+    'Move on screen — never changes mail. next ("next", "skip", "move on" — never archive for these) / previous ("the one before", "go back one"; if already at the first, still call it — the app says so) (the queue or the results being walked) · inbox · back (up one level: an opened result → the results → the email the user left; "close the search" = back) · start_triage (line up the inbox, most important first) · open (target: a mail result "r2", a web source "w2", a thread id, or a URL the user said; ordinals mean the last list shown — "the second one" = open r2, or w2 after a web answer).',
   input_schema: schema({
     action: { type: 'string', enum: ['next', 'previous', 'inbox', 'back', 'start_triage', 'open'] },
     target: { type: 'string', description: 'open: r1… / w1… / "more" (the next results) / thread id / URL.' },
