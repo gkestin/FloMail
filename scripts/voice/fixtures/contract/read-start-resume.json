@@ -1,0 +1,386 @@
+{
+  "$schema": "FloMail voice contract fixture v1 (docs/VOICE-UX.md §19 C0)",
+  "name": "read-start-resume",
+  "description": "Brief: \"Read it.\" → one `reading` event with the plan (no speak events); the client plays it. A question mid-read carries voice.reading (paused) and is answered by the model (threadId attributed); the app resumes by itself. After \"stop\" (ended, marker kept) \"Keep reading.\" resumes from the reported place with reason \"resume\".",
+  "volatile": [
+    "undoUntil",
+    "undo.id",
+    "undo.expiresAt",
+    "undoId",
+    "summary",
+    "metrics"
+  ],
+  "setup": {
+    "now": "2026-11-27T15:38:00.000Z",
+    "tz": "America/New_York",
+    "userEmail": "greg@example.com",
+    "threads": [
+      {
+        "id": "fx-parth",
+        "from": "Parth Nikumbh <parth@example.edu>",
+        "subject": "Thanks for the class",
+        "labels": [
+          "INBOX",
+          "UNREAD"
+        ],
+        "body": "Hi Greg,\n\nThanks for a great class today. Could we talk about my final project during office hours on Thursday?\n\nBest,\nParth"
+      },
+      {
+        "id": "fx-maya",
+        "from": "Maya Chen <maya@example.edu>",
+        "subject": "December lab schedule + room change",
+        "labels": [
+          "INBOX"
+        ],
+        "body": "Hi all,\n\nA few updates before the last stretch of the semester. The Thursday section moves to SC 304 starting next week, because the usual room is being renovated. Please update your calendars and let your lab partners know.\n\nWriteups for the final lab are due on December 12th. Late submissions lose ten percent per day, so plan ahead and start early.\n\nThanks,\nMaya"
+      },
+      {
+        "id": "fx-klarna",
+        "from": "Klarna <news@klarna.com>",
+        "subject": "Use Klarna everywhere",
+        "labels": [
+          "INBOX"
+        ],
+        "headers": {
+          "List-Unsubscribe": "<https://klarna.example/unsubscribe>"
+        },
+        "body": "Shop now and pay later at millions of stores. With the Klarna app you can split any purchase into four interest-free payments, track every delivery in one place, and get exclusive deals from the brands you love. This week only: earn double rewards on every order over fifty dollars. Download the app today and start saving. Questions? Visit our help center any time."
+      }
+    ],
+    "intros": {
+      "fx-maya": "From Maya: the Thursday section moves to SC 304; writeups are due December 12th."
+    }
+  },
+  "turns": [
+    {
+      "request": {
+        "sessionId": "voice:fx-read",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "event": "open",
+        "focus": {
+          "folder": "inbox",
+          "threadId": "fx-maya",
+          "queue": [
+            "fx-maya"
+          ],
+          "index": 0,
+          "queueSource": "folder"
+        },
+        "voice": {
+          "attention": "screen",
+          "turnId": "fx-read-open"
+        }
+      },
+      "events": [
+        {
+          "type": "focus",
+          "focus": {
+            "folder": "inbox",
+            "queue": [
+              "fx-maya"
+            ],
+            "index": 0,
+            "queueSource": "voice",
+            "handled": [],
+            "threadId": "fx-maya"
+          }
+        },
+        {
+          "type": "item",
+          "header": {
+            "threadId": "fx-maya",
+            "from": {
+              "name": "Maya Chen",
+              "email": "maya@example.edu"
+            },
+            "subject": "December lab schedule + room change",
+            "date": 1795793880000,
+            "snippet": "Hi all,\n\nA few updates before the last stretch of the semest",
+            "messageCount": 1,
+            "unread": false,
+            "starred": false,
+            "hasAttachments": false,
+            "latestMessageId": "fx-maya-m1",
+            "inInbox": true,
+            "wordCount": 64,
+            "hasUnsubscribe": false,
+            "hasDraft": false,
+            "imageCount": 0,
+            "position": {
+              "index": 1,
+              "total": 1
+            },
+            "gist": "the Thursday section moves to SC 304; writeups are due December 12th."
+          }
+        },
+        {
+          "type": "speak",
+          "text": "From Maya Chen — the Thursday section moves to SC 304; writeups are due December 12th.",
+          "kind": "intro",
+          "ref": {
+            "threadId": "fx-maya"
+          }
+        },
+        {
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    },
+    {
+      "request": {
+        "sessionId": "voice:fx-read",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "text": "Read it.",
+        "voice": {
+          "attention": "screen",
+          "turnId": "fx-read-1",
+          "displayedThreadId": "fx-maya"
+        }
+      },
+      "events": [
+        {
+          "type": "tool_started",
+          "name": "read_email_aloud",
+          "label": "Reading it to you…",
+          "threadId": "fx-maya"
+        },
+        {
+          "type": "reading",
+          "plan": {
+            "version": 1,
+            "threadId": "fx-maya",
+            "which": "latest",
+            "messages": [
+              {
+                "messageId": "fx-maya-m1",
+                "from": "Maya Chen",
+                "blocks": [
+                  {
+                    "kind": "paragraph",
+                    "sentences": [
+                      "Hi all,"
+                    ]
+                  },
+                  {
+                    "kind": "paragraph",
+                    "sentences": [
+                      "A few updates before the last stretch of the semester.",
+                      "The Thursday section moves to SC 304 starting next week, because the usual room is being renovated.",
+                      "Please update your calendars and let your lab partners know."
+                    ]
+                  },
+                  {
+                    "kind": "paragraph",
+                    "sentences": [
+                      "Writeups for the final lab are due on December 12th.",
+                      "Late submissions lose ten percent per day, so plan ahead and start early."
+                    ]
+                  },
+                  {
+                    "kind": "paragraph",
+                    "sentences": [
+                      "Thanks, Maya"
+                    ]
+                  }
+                ],
+                "words": 64,
+                "images": 0
+              }
+            ],
+            "words": 64,
+            "hash": "422:9163ee"
+          },
+          "startAt": {
+            "message": 0,
+            "block": 0,
+            "sentence": 0
+          },
+          "reason": "tool"
+        },
+        {
+          "type": "tool_finished",
+          "name": "read_email_aloud",
+          "label": "Reading it to you…",
+          "ok": true,
+          "summary": "volatile",
+          "threadId": "fx-maya"
+        },
+        {
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    },
+    {
+      "request": {
+        "sessionId": "voice:fx-read",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "text": "Who is Maya?",
+        "voice": {
+          "attention": "screen",
+          "turnId": "fx-read-2",
+          "displayedThreadId": "fx-maya",
+          "reading": {
+            "threadId": "fx-maya",
+            "hash": "422:9163ee",
+            "place": {
+              "message": 0,
+              "block": 1,
+              "sentence": 1
+            },
+            "state": "paused",
+            "at": 1795793900000
+          }
+        }
+      },
+      "script": [
+        {
+          "text": "She coordinates the lab sections."
+        }
+      ],
+      "events": [
+        {
+          "type": "assistant_text",
+          "text": "She coordinates the lab sections.",
+          "final": false,
+          "threadId": "fx-maya"
+        },
+        {
+          "type": "assistant_text",
+          "text": "She coordinates the lab sections.",
+          "final": true,
+          "threadId": "fx-maya"
+        },
+        {
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    },
+    {
+      "request": {
+        "sessionId": "voice:fx-read",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "text": "Keep reading.",
+        "voice": {
+          "attention": "screen",
+          "turnId": "fx-read-3",
+          "displayedThreadId": "fx-maya",
+          "reading": {
+            "threadId": "fx-maya",
+            "hash": "422:9163ee",
+            "place": {
+              "message": 0,
+              "block": 2,
+              "sentence": 0
+            },
+            "state": "ended",
+            "at": 1795793940000
+          }
+        }
+      },
+      "events": [
+        {
+          "type": "tool_started",
+          "name": "read_email_aloud",
+          "label": "Reading it to you…",
+          "threadId": "fx-maya"
+        },
+        {
+          "type": "reading",
+          "plan": {
+            "version": 1,
+            "threadId": "fx-maya",
+            "which": "latest",
+            "messages": [
+              {
+                "messageId": "fx-maya-m1",
+                "from": "Maya Chen",
+                "blocks": [
+                  {
+                    "kind": "paragraph",
+                    "sentences": [
+                      "Hi all,"
+                    ]
+                  },
+                  {
+                    "kind": "paragraph",
+                    "sentences": [
+                      "A few updates before the last stretch of the semester.",
+                      "The Thursday section moves to SC 304 starting next week, because the usual room is being renovated.",
+                      "Please update your calendars and let your lab partners know."
+                    ]
+                  },
+                  {
+                    "kind": "paragraph",
+                    "sentences": [
+                      "Writeups for the final lab are due on December 12th.",
+                      "Late submissions lose ten percent per day, so plan ahead and start early."
+                    ]
+                  },
+                  {
+                    "kind": "paragraph",
+                    "sentences": [
+                      "Thanks, Maya"
+                    ]
+                  }
+                ],
+                "words": 64,
+                "images": 0
+              }
+            ],
+            "words": 64,
+            "hash": "422:9163ee"
+          },
+          "startAt": {
+            "message": 0,
+            "block": 2,
+            "sentence": 0
+          },
+          "reason": "resume"
+        },
+        {
+          "type": "tool_finished",
+          "name": "read_email_aloud",
+          "label": "Reading it to you…",
+          "ok": true,
+          "summary": "volatile",
+          "threadId": "fx-maya"
+        },
+        {
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    }
+  ]
+}

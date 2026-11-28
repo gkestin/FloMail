@@ -4,7 +4,9 @@
  * Isomorphic: types and constants only. See docs/VOICE-V3.md.
  */
 
-import type { AttentionMode } from '@/lib/agent/types';
+import type { AttentionMode, CardActionKind } from '@/lib/agent/types';
+import type { ReadPlace } from '@/lib/agent/read-plan';
+import type { SnoozeOptionId } from '@/lib/snooze-options';
 
 export type SttProviderId = 'deepgram-flux' | 'elevenlabs-scribe' | 'webspeech';
 export type TtsProviderId = 'deepgram-aura' | 'elevenlabs' | 'webspeech';
@@ -155,9 +157,56 @@ export interface VoiceTurnExtras {
   reflex?: boolean;
   /** Client-generated id echoed back in `turn_metrics`. */
   turnId?: string;
-  /** Looking at the screen or listening only (docs/VOICE-V3.md §9.4). Default 'screen'. */
+  /**
+   * Looking at the screen ('screen' = Brief) or listening only ('eyes-free' = Full),
+   * computed by the client from interaction (docs/VOICE-UX.md §10) and sent with
+   * every turn. Absent = Full: "Full is the fallback when unsure".
+   */
   attention?: AttentionMode;
+  /** Where the client's reader is in a read of the email on screen (absent = nothing is being read). */
+  reading?: ReadingReport;
+  /** `event: 'card_action'`: the tap or key. */
+  cardAction?: CardAction;
+  /**
+   * The email whose card was on screen when the user started speaking (captured at
+   * speech onset). "It" / "this" mean this email, not a focus the screen has not
+   * shown yet (docs/VOICE-UX.md §16.6b).
+   */
+  displayedThreadId?: string;
 }
 
-/** Non-utterance turns in voice mode. */
-export type VoiceTurnEvent = 'open' | 'focus_changed';
+/**
+ * Non-utterance turns in voice mode: the session opened (the client's list becomes
+ * the server-owned voice queue), the user opened an email by hand, or a card button /
+ * key was used (`voice.cardAction`).
+ */
+export type VoiceTurnEvent = 'open' | 'focus_changed' | 'card_action';
+
+/** A tap or key on a card, run as a `card_action` event turn (docs/VOICE-UX.md §16.6a). */
+export interface CardAction {
+  kind: CardActionKind;
+  /** The card's email. Acted on even when it is no longer the focus (the speech then names it). */
+  threadId: string;
+  /** kind 'snooze': the preset (lib/snooze-options.ts); 'custom' needs `customDate`. */
+  option?: SnoozeOptionId;
+  /** ISO 8601 with offset, for option 'custom'. */
+  customDate?: string;
+  /** kind 'undo': the undo-stack entry (from `action.undo.id`); absent = the latest. */
+  undoId?: string;
+  /** A re-send of a failed card action (automatic after 3 s, or the Retry button). */
+  retry?: boolean;
+}
+
+/** The client reader's place, sent as `voice.reading` with every turn while a read of that email has a place. */
+export interface ReadingReport {
+  threadId: string;
+  /** `plan.hash` of the plan being read; a report for another hash is ignored. */
+  hash: string;
+  place: ReadPlace;
+  state: 'reading' | 'paused' | 'ended';
+  /** Epoch ms of the report (when the place was last current). */
+  at: number;
+}
+
+/** How long a receipt stays in the outcome slot (client). Voice "undo" outlives it (UNDO_STACK_MAX_AGE_MS). */
+export const RECEIPT_MS = 10_000;

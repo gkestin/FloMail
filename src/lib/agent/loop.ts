@@ -832,6 +832,7 @@ async function runReflexTurn(state: TurnState, text: string, action: ReflexActio
 const EVENT_NOTES: Record<VoiceTurnEvent, string> = {
   open: '[The user opened the voice session.]',
   focus_changed: '[The user opened this email on screen.]',
+  card_action: '[The user used a button on the card.]',
 };
 
 async function briefLine(uid: string, now: number): Promise<string> {

@@ -589,6 +589,140 @@ test('read-aloud parts: paragraphs from the source, quotes stripped, attachments
   assert.equal(readAloud.draftParts({ ...draft, type: 'new', cc: undefined, attachments: undefined }, null)[0], 'To sarah and new. Subject: Re: Budget review.');
 });
 
+// ---- read-plan.ts (isomorphic reading model shared with the client; docs/VOICE-UX.md §9) ----
+const readPlan = await jiti.import(path.join(root, 'src/lib/agent/read-plan.ts'));
+const voiceText = await jiti.import(path.join(root, 'src/lib/voice/text.ts'));
+const planThread = {
+  id: 'rp1',
+  messages: [
+    { id: 'rp-m1', from: { name: 'Ana Ruiz', email: 'ana@x.org' }, labels: ['INBOX'], body: 'First message.\n\nOn Mon, Bob wrote:\n> quoted' },
+    {
+      id: 'rp-m2', from: { email: 'dana@corp.com' }, labels: ['INBOX'],
+      body: 'Hi Greg,\n\nThe numbers are in. Revenue is up\n3.5 percent, per Dr. Smith.\n\n-- \nDana\nFinance',
+      bodyHtml: '<p>x</p><img src="https://t.example/p.gif" width="1" height="1"><img src="cid:logo"><img src="https://cdn.example/chart.png" width="600">',
+      attachments: [{ id: 'a', filename: 'q3.xlsx', mimeType: 'application/vnd.ms-excel', size: 1 }, { id: 'b', filename: 'photo.jpg', mimeType: 'image/jpeg', size: 1 }],
+    },
+    { id: 'rp-d', from: { email: me }, labels: ['DRAFT'], body: 'unsent words' },
+  ],
+};
+
+test('read plan (golden): latest message, quotes + signature stripped, attachment and image lines, drafts never read', () => {
+  const plan = readPlan.buildReadPlan(planThread);
+  assert.deepEqual(plan, {
+    version: 1,
+    threadId: 'rp1',
+    which: 'latest',
+    messages: [{
+      messageId: 'rp-m2',
+      from: 'dana',
+      blocks: [
+        { kind: 'paragraph', sentences: ['Hi Greg,'] },
+        { kind: 'paragraph', sentences: ['The numbers are in.', 'Revenue is up 3.5 percent, per Dr. Smith.'] },
+        { kind: 'attachment', sentences: ['Attachment: q3.xlsx.'] },
+        { kind: 'attachment', sentences: ['2 images.'] },
+      ],
+      words: 18,
+      images: 2,
+    }],
+    words: 18,
+    hash: readPlan.planHash(plan),
+  });
+  assert.match(plan.hash, /^\d+:[0-9a-z]+$/);
+  // the whole thread: oldest → newest, drafts skipped; one message by id; an unknown id reads nothing
+  const all = readPlan.buildReadPlan(planThread, { which: 'all' });
+  assert.deepEqual(all.messages.map((m) => [m.messageId, m.from, m.words]), [['rp-m1', 'Ana Ruiz', 2], ['rp-m2', 'dana', 18]]);
+  assert.deepEqual(all.messages[0].blocks, [{ kind: 'paragraph', sentences: ['First message.'] }]);
+  assert.equal(all.words, 20);
+  const one = readPlan.buildReadPlan(planThread, { which: 'message', messageId: 'rp-m1' });
+  assert.deepEqual([one.which, one.messages.length, one.messages[0].messageId], ['message', 1, 'rp-m1']);
+  assert.deepEqual(readPlan.buildReadPlan(planThread, { which: 'message', messageId: 'rp-d' }).messages, []);
+  // the hash identifies the text, not how it was asked for
+  assert.equal(readPlan.buildReadPlan(planThread, { which: 'message', messageId: 'rp-m2' }).hash, plan.hash);
+  assert.notEqual(all.hash, plan.hash);
+  const edited = { ...planThread, messages: planThread.messages.map((m) => (m.id === 'rp-m2' ? { ...m, body: m.body.replace('up', 'down') } : m)) };
+  assert.notEqual(readPlan.buildReadPlan(edited).hash, plan.hash);
+  assert.equal(readPlan.planHash(JSON.parse(JSON.stringify(plan))), plan.hash, 'synchronous, stable across a JSON round trip (client and server agree)');
+  // images-only message: no paragraphs, the images line only
+  const imagesOnly = readPlan.buildReadPlan({ id: 'img', messages: [{ id: 'i1', from: { email: 'a@b.c' }, labels: [], body: '', bodyHtml: '<img src="https://x/a.png"><img src="https://x/b.png"><img src="https://x/c.png">' }] });
+  assert.deepEqual(imagesOnly.messages[0].blocks, [{ kind: 'attachment', sentences: ['3 images.'] }]);
+  assert.equal(readPlan.paragraphText(imagesOnly), '');
+  assert.equal(readPlan.paragraphText(plan), 'Hi Greg, The numbers are in. Revenue is up 3.5 percent, per Dr. Smith.');
+});
+
+test('read plan: one sentence splitter (src/lib/voice/text.ts), sentences capped at 200 characters, nothing lost', () => {
+  const para = 'Mr. Lee and Dr. Ruiz met on Jan. 5 at 3 p.m. to review the plan. It went well! Did it? Yes.';
+  assert.deepEqual(readPlan.sentencesOf(para), voiceText.splitSentences(para, readPlan.MAX_SENTENCE_CHARS).map((s) => s.trim()));
+  const wall = Array.from({ length: 120 }, (_, i) => `word${i}`).join(' ');
+  const cut = readPlan.sentencesOf(wall);
+  assert.ok(cut.length >= 4 && cut.every((s) => s.length <= 200), `longest ${Math.max(...cut.map((s) => s.length))}`);
+  assert.equal(cut.join(' '), wall);
+  assert.deepEqual(readPlan.paragraphsOf('a\nb\n\n\n c  d \n\n'), ['a b', 'c d']);
+});
+
+test('read plan: step by sentence / block / message across messages, wordsFrom, invalid places', () => {
+  const plan = readPlan.buildReadPlan(planThread, { which: 'all' });
+  const P = (message, block, sentence) => ({ message, block, sentence });
+  assert.deepEqual(readPlan.firstPlace(plan), P(0, 0, 0));
+  assert.deepEqual(readPlan.step(plan, P(0, 0, 0), 'sentence', 1), P(1, 0, 0), 'crosses into the next message');
+  assert.deepEqual(readPlan.step(plan, P(1, 1, 0), 'sentence', 1), P(1, 1, 1));
+  assert.deepEqual(readPlan.step(plan, P(1, 1, 1), 'sentence', -1), P(1, 1, 0));
+  assert.deepEqual(readPlan.step(plan, P(1, 0, 0), 'sentence', -1), P(0, 0, 0));
+  assert.equal(readPlan.step(plan, P(0, 0, 0), 'sentence', -1), null);
+  assert.equal(readPlan.step(plan, P(1, 3, 0), 'sentence', 1), null, 'end of the plan');
+  assert.deepEqual(readPlan.step(plan, P(1, 1, 1), 'block', 1), P(1, 2, 0));
+  assert.deepEqual(readPlan.step(plan, P(1, 1, 1), 'block', -1), P(1, 0, 0));
+  assert.deepEqual(readPlan.step(plan, P(1, 0, 0), 'block', -1), P(0, 0, 0));
+  assert.deepEqual(readPlan.step(plan, P(0, 0, 0), 'message', 1), P(1, 0, 0));
+  assert.deepEqual(readPlan.step(plan, P(1, 2, 0), 'message', -1), P(0, 0, 0));
+  assert.equal(readPlan.step(plan, P(1, 2, 0), 'message', 1), null);
+  assert.equal(readPlan.step(plan, P(5, 0, 0), 'sentence', 1), null, 'not a place of this plan');
+  assert.equal(readPlan.step(plan, P(1, 1, 9), 'block', 1), null);
+  assert.equal(readPlan.wordsFrom(plan, P(0, 0, 0)), plan.words);
+  assert.equal(readPlan.wordsFrom(plan, P(1, 1, 1)), 12);
+  assert.equal(readPlan.wordsFrom(plan, P(1, 3, 0)), 2);
+  assert.equal(readPlan.wordsFrom(plan, P(9, 9, 9)), 0);
+  assert.equal(readPlan.sentenceAt(plan, P(1, 1, 1)), 'Revenue is up 3.5 percent, per Dr. Smith.');
+  assert.equal(readPlan.isPlace(plan, P(1, 1, 2)), false);
+  assert.equal(readPlan.firstPlace({ messages: [] }), null);
+});
+
+// ---- contract fixtures (scripts/voice/fixtures/contract): the event sequences both sides test against ----
+const fixtureDir = path.join(root, 'scripts', 'voice', 'fixtures', 'contract');
+const { readdirSync, readFileSync } = await import('node:fs');
+const contractFixtures = readdirSync(fixtureDir).filter((f) => f.endsWith('.json')).sort().map((f) => JSON.parse(readFileSync(path.join(fixtureDir, f), 'utf8')));
+const UI_EVENT_TYPES = new Set(['status', 'tool_started', 'tool_finished', 'assistant_text', 'draft', 'draft_cleared', 'send_pending', 'send_committed', 'send_cancelled', 'action', 'undone', 'navigate', 'focus', 'summary', 'brief', 'batch_preview', 'batch_done', 'batch_cancelled', 'waiting_on', 'ledger', 'notice', 'error', 'speak', 'item', 'preference_saved', 'attention', 'reading', 'turn_metrics', 'turn_done']);
+
+test('contract fixtures: the ten scenarios, well-formed, every turn ends turn_metrics → turn_done, plans are the server\'s own', () => {
+  assert.deepEqual(contractFixtures.map((f) => f.name), ['archive-intro-cached', 'archive-intro-uncached', 'archive-last-email', 'failure-retry', 'read-start-resume', 'skip', 'snooze', 'tapped-archive', 'undo-no-refocus', 'undo-refocus']);
+  for (const f of contractFixtures) {
+    assert.deepEqual(f.volatile, ['undoUntil', 'undo.id', 'undo.expiresAt', 'undoId', 'summary', 'metrics'], f.name);
+    assert.ok(f.turns.length >= 2 && f.turns[0].request.event === 'open', `${f.name} opens the session first`);
+    for (const t of f.turns) {
+      assert.equal(t.request.mode, 'voice');
+      assert.match(t.request.sessionId, /^voice:fx-/);
+      assert.ok(!!t.request.text !== !!t.request.event, 'text or event');
+      const types = t.events.map((e) => e.type);
+      assert.ok(types.every((x) => UI_EVENT_TYPES.has(x)), `${f.name}: ${types}`);
+      assert.deepEqual(types.slice(-2), ['turn_metrics', 'turn_done']);
+      for (const e of t.events) {
+        if (e.type === 'speak' && e.kind === 'ack') assert.ok(e.earcon && e.ref?.threadId, 'an ack always has its earcon and its email');
+        if (e.type === 'item') assert.ok(e.header.latestMessageId && typeof e.header.inInbox === 'boolean');
+        if (e.type === 'tool_started' || e.type === 'tool_finished') assert.ok('threadId' in e, 'tool events are attributed');
+        if (e.type === 'reading') {
+          const seeded = f.setup.threads.find((x) => x.id === e.plan.threadId);
+          assert.equal(e.plan.hash, readPlan.planHash(e.plan), 'the hash is the plan\'s own');
+          assert.ok(seeded && readPlan.isPlace(e.plan, e.startAt));
+        }
+      }
+      const order = types.filter((x) => ['tool_started', 'action', 'focus', 'navigate', 'item', 'tool_finished'].includes(x) || false);
+      if (types.includes('action') && types.includes('item')) {
+        assert.deepEqual(order, ['tool_started', 'action', 'focus', 'navigate', 'item', 'tool_finished'], `${f.name}: VOICE-UX §16.1 order`);
+        assert.equal(types[types.indexOf('action') + 1], 'speak', 'the ack follows the action at once');
+      }
+    }
+  }
+});
+
 test('recall_session ranking: term coverage over receipts and transcript chunks, optional thread filter', () => {
   const docs = [
     { at: 1, threadId: 't1', source: 'receipt', text: 'Thread t1 — Sam Lee: "Lunch on Friday"\n- 10:42 AM Queued send to sam@x.com\n  Exact text: "Friday works, see you at noon."' },

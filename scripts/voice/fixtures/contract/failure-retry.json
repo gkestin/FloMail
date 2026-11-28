@@ -1,0 +1,394 @@
+{
+  "$schema": "FloMail voice contract fixture v1 (docs/VOICE-UX.md §19 C0)",
+  "name": "failure-retry",
+  "description": "Brief: Gmail fails the archive twice, then works. A failed card-able action ends with tool_finished{ok:false, retry: <the card action to re-send>} and one spoken sentence (earcon \"error\"). The client re-sends it once automatically after 3 s and on Retry (retry: true); a failed retry says \"Still failing\"; a successful one is an ordinary archive.",
+  "volatile": [
+    "undoUntil",
+    "undo.id",
+    "undo.expiresAt",
+    "undoId",
+    "summary",
+    "metrics"
+  ],
+  "setup": {
+    "now": "2026-11-27T15:38:00.000Z",
+    "tz": "America/New_York",
+    "userEmail": "greg@example.com",
+    "threads": [
+      {
+        "id": "fx-parth",
+        "from": "Parth Nikumbh <parth@example.edu>",
+        "subject": "Thanks for the class",
+        "labels": [
+          "INBOX",
+          "UNREAD"
+        ],
+        "body": "Hi Greg,\n\nThanks for a great class today. Could we talk about my final project during office hours on Thursday?\n\nBest,\nParth"
+      },
+      {
+        "id": "fx-maya",
+        "from": "Maya Chen <maya@example.edu>",
+        "subject": "December lab schedule + room change",
+        "labels": [
+          "INBOX"
+        ],
+        "body": "Hi all,\n\nA few updates before the last stretch of the semester. The Thursday section moves to SC 304 starting next week, because the usual room is being renovated. Please update your calendars and let your lab partners know.\n\nWriteups for the final lab are due on December 12th. Late submissions lose ten percent per day, so plan ahead and start early.\n\nThanks,\nMaya"
+      },
+      {
+        "id": "fx-klarna",
+        "from": "Klarna <news@klarna.com>",
+        "subject": "Use Klarna everywhere",
+        "labels": [
+          "INBOX"
+        ],
+        "headers": {
+          "List-Unsubscribe": "<https://klarna.example/unsubscribe>"
+        },
+        "body": "Shop now and pay later at millions of stores. With the Klarna app you can split any purchase into four interest-free payments, track every delivery in one place, and get exclusive deals from the brands you love. This week only: earn double rewards on every order over fifty dollars. Download the app today and start saving. Questions? Visit our help center any time."
+      }
+    ],
+    "intros": {
+      "fx-maya": "From Maya: the Thursday section moves to SC 304; writeups are due December 12th."
+    },
+    "gmailFailures": [
+      {
+        "turn": 1,
+        "method": "POST",
+        "url": "/threads/fx-parth/modify"
+      },
+      {
+        "turn": 2,
+        "method": "POST",
+        "url": "/threads/fx-parth/modify"
+      }
+    ]
+  },
+  "turns": [
+    {
+      "request": {
+        "sessionId": "voice:fx-fail",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "event": "open",
+        "focus": {
+          "folder": "inbox",
+          "threadId": "fx-parth",
+          "queue": [
+            "fx-parth",
+            "fx-maya",
+            "fx-klarna"
+          ],
+          "index": 0,
+          "queueSource": "folder"
+        },
+        "voice": {
+          "attention": "screen",
+          "turnId": "fx-fail-open"
+        }
+      },
+      "events": [
+        {
+          "type": "focus",
+          "focus": {
+            "folder": "inbox",
+            "queue": [
+              "fx-parth",
+              "fx-maya",
+              "fx-klarna"
+            ],
+            "index": 0,
+            "queueSource": "voice",
+            "handled": [],
+            "threadId": "fx-parth"
+          }
+        },
+        {
+          "type": "item",
+          "header": {
+            "threadId": "fx-parth",
+            "from": {
+              "name": "Parth Nikumbh",
+              "email": "parth@example.edu"
+            },
+            "subject": "Thanks for the class",
+            "date": 1795793880000,
+            "snippet": "Hi Greg,\n\nThanks for a great class today. Could we talk abou",
+            "messageCount": 1,
+            "unread": true,
+            "starred": false,
+            "hasAttachments": false,
+            "latestMessageId": "fx-parth-m1",
+            "inInbox": true,
+            "wordCount": 22,
+            "hasUnsubscribe": false,
+            "hasDraft": false,
+            "imageCount": 0,
+            "position": {
+              "index": 1,
+              "total": 3
+            }
+          }
+        },
+        {
+          "type": "speak",
+          "text": "From Parth Nikumbh — Hi Greg, Thanks for a great class today. Could we talk about my final project during office hours on Thursday? Best, Parth",
+          "kind": "intro",
+          "ref": {
+            "threadId": "fx-parth"
+          }
+        },
+        {
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    },
+    {
+      "request": {
+        "sessionId": "voice:fx-fail",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "event": "card_action",
+        "voice": {
+          "attention": "screen",
+          "turnId": "fx-fail-1",
+          "displayedThreadId": "fx-parth",
+          "cardAction": {
+            "kind": "archive",
+            "threadId": "fx-parth"
+          }
+        }
+      },
+      "events": [
+        {
+          "type": "tool_started",
+          "name": "archive_email",
+          "label": "Archiving…",
+          "threadId": "fx-parth"
+        },
+        {
+          "type": "tool_finished",
+          "name": "archive_email",
+          "label": "Archiving…",
+          "ok": false,
+          "summary": "volatile",
+          "threadId": "fx-parth",
+          "retry": {
+            "kind": "archive",
+            "threadId": "fx-parth",
+            "retry": true
+          }
+        },
+        {
+          "type": "speak",
+          "text": "Couldn't archive Parth's email — I'll try again.",
+          "kind": "canned",
+          "ref": {
+            "threadId": "fx-parth"
+          },
+          "earcon": "error"
+        },
+        {
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    },
+    {
+      "request": {
+        "sessionId": "voice:fx-fail",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "event": "card_action",
+        "voice": {
+          "attention": "screen",
+          "turnId": "fx-fail-2",
+          "displayedThreadId": "fx-parth",
+          "cardAction": {
+            "kind": "archive",
+            "threadId": "fx-parth",
+            "retry": true
+          }
+        }
+      },
+      "events": [
+        {
+          "type": "tool_started",
+          "name": "archive_email",
+          "label": "Archiving…",
+          "threadId": "fx-parth"
+        },
+        {
+          "type": "tool_finished",
+          "name": "archive_email",
+          "label": "Archiving…",
+          "ok": false,
+          "summary": "volatile",
+          "threadId": "fx-parth",
+          "retry": {
+            "kind": "archive",
+            "threadId": "fx-parth",
+            "retry": true
+          }
+        },
+        {
+          "type": "speak",
+          "text": "Still failing — it's on screen.",
+          "kind": "canned",
+          "ref": {
+            "threadId": "fx-parth"
+          },
+          "earcon": "error"
+        },
+        {
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    },
+    {
+      "request": {
+        "sessionId": "voice:fx-fail",
+        "mode": "voice",
+        "tz": "America/New_York",
+        "event": "card_action",
+        "voice": {
+          "attention": "screen",
+          "turnId": "fx-fail-3",
+          "displayedThreadId": "fx-parth",
+          "cardAction": {
+            "kind": "archive",
+            "threadId": "fx-parth",
+            "retry": true
+          }
+        }
+      },
+      "events": [
+        {
+          "type": "tool_started",
+          "name": "archive_email",
+          "label": "Archiving…",
+          "threadId": "fx-parth"
+        },
+        {
+          "type": "action",
+          "action": "archive",
+          "threadIds": [
+            "fx-parth"
+          ],
+          "label": "Archived 'Thanks for the class' from Parth Nikumbh",
+          "undoUntil": 1795793885000,
+          "undo": {
+            "id": "u-volatile",
+            "expiresAt": 1795794480000
+          }
+        },
+        {
+          "type": "speak",
+          "text": "",
+          "kind": "ack",
+          "ref": {
+            "threadId": "fx-parth"
+          },
+          "earcon": "done"
+        },
+        {
+          "type": "focus",
+          "focus": {
+            "folder": "inbox",
+            "queue": [
+              "fx-parth",
+              "fx-maya",
+              "fx-klarna"
+            ],
+            "index": 1,
+            "queueSource": "voice",
+            "handled": [
+              "fx-parth"
+            ],
+            "threadId": "fx-maya"
+          }
+        },
+        {
+          "type": "navigate",
+          "target": {
+            "kind": "thread",
+            "threadId": "fx-maya"
+          }
+        },
+        {
+          "type": "item",
+          "header": {
+            "threadId": "fx-maya",
+            "from": {
+              "name": "Maya Chen",
+              "email": "maya@example.edu"
+            },
+            "subject": "December lab schedule + room change",
+            "date": 1795793880000,
+            "snippet": "Hi all,\n\nA few updates before the last stretch of the semest",
+            "messageCount": 1,
+            "unread": false,
+            "starred": false,
+            "hasAttachments": false,
+            "latestMessageId": "fx-maya-m1",
+            "inInbox": true,
+            "wordCount": 64,
+            "hasUnsubscribe": false,
+            "hasDraft": false,
+            "imageCount": 0,
+            "position": {
+              "index": 2,
+              "total": 3
+            },
+            "gist": "the Thursday section moves to SC 304; writeups are due December 12th."
+          }
+        },
+        {
+          "type": "tool_finished",
+          "name": "archive_email",
+          "label": "Archiving…",
+          "ok": true,
+          "summary": "volatile",
+          "threadId": "fx-parth"
+        },
+        {
+          "type": "speak",
+          "text": "From Maya Chen — the Thursday section moves to SC 304; writeups are due December 12th.",
+          "kind": "intro",
+          "ref": {
+            "threadId": "fx-maya"
+          }
+        },
+        {
+          "type": "turn_metrics",
+          "metrics": {
+            "path": "volatile",
+            "totalMs": 0
+          }
+        },
+        {
+          "type": "turn_done"
+        }
+      ]
+    }
+  ]
+}
