@@ -1248,12 +1248,14 @@ test('tool sets · strict schemas stay inside the API limits (live 400 on 2026-1
     for (const key of ['anyOf', 'oneOf', 'allOf']) for (const x of s[key] || []) n += optional(x);
     return n;
   };
+  process.env.TOOLS_STRICT = 'on';
   for (const mode of ['voice', 'text']) for (const set of ['v1', 'v2']) {
     const strict = toAnthropicTools(toolsForMode(mode, set)).filter((x) => x.strict);
     const total = strict.reduce((n, x) => n + optional(x.input_schema), 0);
     assert.ok(total <= 24, `${mode}/${set}: ${total} optional parameters across ${strict.length} strict tools (API limit 24)`);
     for (const x of strict) assert.equal(x.input_schema.additionalProperties, false, `${x.name}: strict needs additionalProperties:false`);
   }
+  delete process.env.TOOLS_STRICT;
 });
 
 await testAsync('loop · an unsent Gmail draft in the thread is adopted: send_email sends it as Gmail holds it; "yes" after a read-back is a reflex', async () => {

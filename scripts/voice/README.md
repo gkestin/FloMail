@@ -24,6 +24,7 @@ Two switches pick the tools the model is offered:
 | Variable | Mode | Default |
 |---|---|---|
 | `TOOLSET_VOICE=v1\|v2` | voice | **v2** in code; a deploy sets it explicitly — the gate's decision, else v1 |
+| `TOOLS_STRICT=on` | both | off — strict tool schemas measured +300 ms p50 on Haiku 5.5 (Nov 28); the tools validate their arguments |
 | `TOOLSET_TEXT=v1\|v2` | text (the thread / compose chat) | **v1** — only `TOOLSET_TEXT=v2` moves it |
 | `TOOLSET=v1\|v2` | fallback for voice when `TOOLSET_VOICE` is unset (never for text) | — |
 

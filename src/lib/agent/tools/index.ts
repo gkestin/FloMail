@@ -122,7 +122,9 @@ export interface ProviderToolSpec {
 
 /** Anthropic `tools` parameter shape (also usable for OpenAI function specs). `strict` is passed through. */
 export function toAnthropicTools(tools: AgentTool[]): ProviderToolSpec[] {
-  // TOOLS_STRICT=off drops `strict` (latency experiments; strict adds constrained decoding).
-  const strictOn = (typeof process === 'undefined' ? undefined : process.env?.TOOLS_STRICT) !== 'off';
+  // `strict` is OFF unless TOOLS_STRICT=on. Measured live on Haiku 5.5 (2026-11-28, 187-case corpus, v2):
+  // strict p50 to the first tool ≈ 850–880 ms, non-strict ≈ 550 ms, accuracy 163–164 vs 161/187 and
+  // zero wrong mutations either way. The tools validate their arguments, so voice keeps the 300 ms.
+  const strictOn = (typeof process === 'undefined' ? undefined : process.env?.TOOLS_STRICT) === 'on';
   return tools.map((t) => ({ name: t.name, description: t.description, input_schema: { ...t.input_schema }, ...(t.strict && strictOn ? { strict: true } : {}) }));
 }
