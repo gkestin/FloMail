@@ -5,7 +5,7 @@
  * ONE socket per session, one `context_id` per utterance. `auto_mode=true`:
  * send WHOLE SENTENCES only (word-by-word input doubles the audio). Server
  * messages are camelCase {audio, isFinal, alignment{chars, charStartTimesMs,
- * charDurationsMs}, contextId}; alignment times are relative to each chunk.
+ * charDurationsMs}, contextId}; alignment times are cumulative per context (measured).
  * `{"error":"payment_required"|"quota_exceeded"}` or close 1008 = unavailable.
  */
 import { TTS_SAMPLE_RATE, type TtsGrant } from '../contract';
@@ -237,8 +237,9 @@ export class ElevenLabsTts implements TtsAdapter {
       const sampleRate = this.grant?.sampleRate || TTS_SAMPLE_RATE;
       let alignment: TtsAlignment | undefined;
       if (m.alignment) {
-        const offset = ctx.receivedMs;
-        alignment = { chars: m.alignment.chars, startMs: m.alignment.startMs.map((t) => t + offset), durMs: m.alignment.durMs };
+        // LIVE-VERIFIED (scripts/voice/probe-tts-elevenlabs-align.mjs): charStartTimesMs are
+        // CUMULATIVE per context (chunk 2 starts where chunk 1's audio ended), not per chunk.
+        alignment = { chars: m.alignment.chars, startMs: m.alignment.startMs, durMs: m.alignment.durMs };
         ctx.alignedChars += nonSpace(m.alignment.chars.join(''));
       }
       ctx.receivedMs += pcmDurationMs(pcm.length, sampleRate);

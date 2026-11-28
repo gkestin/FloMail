@@ -25,10 +25,12 @@ bold "0. Preconditions"
 [ -f .env.local ] || die ".env.local missing"
 set -a; # shellcheck disable=SC1091
 source .env.local; set +a
-for v in CRON_SECRET ELEVENLABS_CUSTOM_LLM_SECRET PUBLIC_BASE_URL; do
+for v in CRON_SECRET PUBLIC_BASE_URL; do
   [ -n "${!v:-}" ] || die "$v missing from .env.local (see docs/RUNBOOK.md §5)"
 done
 ok ".env.local has the v2 secrets"
+[ -n "${DEEPGRAM_API_KEY:-}" ] && ok "DEEPGRAM_API_KEY found - live dictation + Aura voices" || warn "DEEPGRAM_API_KEY not set - voice falls back to ElevenLabs Scribe / the browser"
+[ -n "${ELEVENLABS_API_KEY:-}" ] && ok "ELEVENLABS_API_KEY found - ElevenLabs voices" || warn "ELEVENLABS_API_KEY not set - voice output uses Deepgram / the system voice"
 
 command -v gcloud >/dev/null || die "gcloud not installed: https://cloud.google.com/sdk/docs/install"
 ACCT="$(gcloud auth list --filter=status:ACTIVE --format='value(account)' 2>/dev/null | head -1)"
@@ -128,5 +130,6 @@ cat <<EOF
    1. Reload once with Agent v2 OFF — confirm read-aloud / voice settings look right.
    2. Settings → Agent v2 → ON. Try: "summarize", "reply saying I'll be there", "send it", "undo",
       "archive", "next", "what needs me?", "archive all the newsletters".
-   3. Voice mode (v2 creates its ElevenLabs agent automatically). If it misbehaves, see docs/runbook/brain.md.
+   3. Voice mode: speak and watch your words appear live. Settings -> Voice picks the recognizer and voice;
+      Settings -> Agent activity shows per-turn timings. See docs/VOICE-V3.md.
 EOF

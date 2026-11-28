@@ -4,12 +4,9 @@
  * - SseSink: every turn, text and voice (`POST /api/agent/turn`), streams
  *   `data: <json>\n\n` in emission order.
  * - CollectSink: button actions (`POST /api/agent/action`) return their events as JSON.
- * - FirestoreSink: LEGACY (v2 ElevenLabs transport, lib/agent/llm-route.ts —
- *   removed at integration). Voice v3 does not relay turn events through Firestore.
- * - MultiSink: several at once.
+ * Voice v3 does not relay turn events through Firestore (docs/VOICE-V3.md).
  */
 import 'server-only';
-import { appendEvents } from './session';
 import type { UIEvent } from './types';
 
 export interface EventSink {
@@ -62,62 +59,6 @@ export function createSseResponse(): { response: Response; sink: SseSink } {
     },
   });
   return { response, sink };
-}
-
-export class FirestoreSink implements EventSink {
-  private buffer: UIEvent[] = [];
-  private chain: Promise<void> = Promise.resolve();
-  private timer: NodeJS.Timeout | null = null;
-
-  constructor(
-    private readonly uid: string,
-    private readonly sessionId: string,
-    private readonly debounceMs: number = 40,
-  ) {}
-
-  emit(event: UIEvent): void {
-    if (event.type === 'assistant_text' && !event.final) return;
-    this.buffer.push(event);
-    if (!this.timer) this.timer = setTimeout(() => this.drain(), this.debounceMs);
-  }
-
-  private drain(): void {
-    this.timer = null;
-    const batch = this.buffer;
-    this.buffer = [];
-    if (!batch.length) return;
-    this.chain = this.chain
-      .then(() => appendEvents(this.uid, this.sessionId, batch))
-      .catch((e) => console.error('[agent/events] firestore write failed', e));
-  }
-
-  async flush(): Promise<void> {
-    if (this.timer) {
-      clearTimeout(this.timer);
-      this.drain();
-    }
-    await this.chain;
-  }
-
-  async close(): Promise<void> {
-    await this.flush();
-  }
-}
-
-export class MultiSink implements EventSink {
-  constructor(private readonly sinks: EventSink[]) {}
-
-  emit(event: UIEvent): void {
-    for (const s of this.sinks) s.emit(event);
-  }
-
-  async flush(): Promise<void> {
-    await Promise.all(this.sinks.map((s) => s.flush()));
-  }
-
-  async close(): Promise<void> {
-    await Promise.all(this.sinks.map((s) => s.close()));
-  }
 }
 
 /** Collects events in memory (used by /api/agent/action to return them as JSON). */

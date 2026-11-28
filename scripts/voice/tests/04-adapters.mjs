@@ -250,14 +250,14 @@ export async function run({ test, load, assert }) {
     tts.beginUtterance('u1');
     tts.speak('Hi yo');
     ws.message({ audio: b64pcm(480), isFinal: null, alignment: { chars: ['H', 'i', ' '], charStartTimesMs: [0, 8, 16], charDurationsMs: [8, 8, 4] }, normalizedAlignment: { chars: ['H', 'i', ' '], charStartTimesMs: [0, 8, 16], charDurationsMs: [8, 8, 4] }, contextId: 'u1' });
-    ws.message({ audio: b64pcm(240), is_final: null, alignment: { chars: ['y', 'o'], char_start_times_ms: [0, 5], char_durations_ms: [5, 5] }, context_id: 'u1' });
+    ws.message({ audio: b64pcm(240), is_final: null, alignment: { chars: ['y', 'o'], char_start_times_ms: [20, 25], char_durations_ms: [5, 5] }, context_id: 'u1' }); // cumulative per context, as the real API sends
     assert.equal(events.length, 2);
     const [first, second] = events.map((e) => e[1]);
     assert.equal(first.utteranceId, 'u1');
     assert.equal(first.sampleRate, 24000);
     assert.equal(first.pcm.length, 480);
     assert.deepEqual(first.alignment, { chars: ['H', 'i', ' '], startMs: [0, 8, 16], durMs: [8, 8, 4] });
-    assert.deepEqual(second.alignment, { chars: ['y', 'o'], startMs: [20, 25], durMs: [5, 5] }); // 480 samples @ 24 kHz = 20 ms
+    assert.deepEqual(second.alignment, { chars: ['y', 'o'], startMs: [20, 25], durMs: [5, 5] }); // passed through untouched
     tts.endUtterance(); // everything we sent has been aligned → done now, context closed
     assert.deepEqual(events.at(-1), ['utteranceDone', 'u1']);
     assert.deepEqual(ws.json().slice(-2), [{ context_id: 'u1', flush: true }, { context_id: 'u1', close_context: true }]);

@@ -219,7 +219,10 @@ export function installElevenLabsTts(page, { log, paymentRequired }) {
       ctx.busyUntil = start + timing.totalMs / 8;
       setTimeout(() => {
         if (ctx.closed) return;
-        const alignment = { chars: timing.chars, charStartTimesMs: timing.startMs, charDurationsMs: timing.durMs };
+        // Real ElevenLabs alignment times are cumulative per context (measured), not per chunk.
+        const base = ctx.audioMs || 0;
+        ctx.audioMs = base + timing.totalMs;
+        const alignment = { chars: timing.chars, charStartTimesMs: timing.startMs.map((t) => t + base), charDurationsMs: timing.durMs };
         ws.send(JSON.stringify({ audio: tonePcm(timing).toString('base64'), isFinal: null, alignment, normalizedAlignment: alignment, contextId: id }));
       }, start - Date.now());
     });

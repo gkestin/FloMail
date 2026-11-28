@@ -65,13 +65,6 @@ export function requireCronSecret(req: NextRequest): void {
   if (!expected || !got || !safeEqual(expected, got)) throw new HttpError(401, 'Bad cron secret');
 }
 
-/** ElevenLabs Custom LLM → /api/agent/llm: header `x-flomail-llm-secret` must equal ELEVENLABS_CUSTOM_LLM_SECRET. */
-export function requireCustomLlmSecret(req: NextRequest): void {
-  const expected = process.env.ELEVENLABS_CUSTOM_LLM_SECRET;
-  const got = req.headers.get('x-flomail-llm-secret') || '';
-  if (!expected || !got || !safeEqual(expected, got)) throw new HttpError(401, 'Bad custom LLM secret');
-}
-
 /** Pub/Sub push → /api/gmail/push: query `token` must equal PUBSUB_VERIFICATION_TOKEN. */
 export function requirePubSubToken(req: NextRequest): void {
   const expected = process.env.PUBSUB_VERIFICATION_TOKEN;

@@ -15,12 +15,10 @@ import { FieldValue, type DocumentReference, type Firestore } from 'firebase-adm
 import { adminDb } from '@/lib/server/firebase-admin';
 import { draftForStorage } from './draft-storage';
 import { emptySegment, migrateHistory } from './memory';
-import type { AgentMode, AgentSession, HistoryMessage, SegmentMessage, SessionFocus, SessionReceipt, SessionSegment, UIEvent } from './types';
+import type { AgentMode, AgentSession, HistoryMessage, SegmentMessage, SessionFocus, SessionReceipt, SessionSegment } from './types';
 
 /** Receipts kept in the document (the prompt shows at most 80; the session log has everything). */
 export const STORED_RECEIPTS_CAP = 300;
-export const EVENT_TTL_MS = 2 * 60 * 60 * 1000;
-const CLEANUP_INTERVAL_MS = 10 * 60 * 1000;
 
 export type SessionKind = 'thread' | 'compose' | 'voice';
 
@@ -215,59 +213,3 @@ export async function deleteSessionFields(uid: string, sessionId: string, fields
   await sessionRef(uid, sessionId).update(update);
 }
 
-// ---------------------------------------------------------------------------
-// Events subcollection — LEGACY. Voice v3 delivers every event on the SSE
-// stream of the turn; only the v2 ElevenLabs route (lib/agent/llm-route.ts,
-// removed at integration) still writes here through FirestoreSink.
-// ---------------------------------------------------------------------------
-
-const lastSeqBySession = new Map<string, number>();
-const lastCleanupBySession = new Map<string, number>();
-
-/** Monotonic per process; Date.now()-based so it stays ordered across instances. */
-export function nextSeq(key: string, now: number = Date.now()): number {
-  const prev = lastSeqBySession.get(key) ?? 0;
-  const seq = Math.max(prev + 1, now);
-  lastSeqBySession.set(key, seq);
-  return seq;
-}
-
-export interface StoredEvent {
-  event: UIEvent;
-  at: number;
-  seq: number;
-}
-
-export async function appendEvents(uid: string, sessionId: string, events: UIEvent[]): Promise<void> {
-  if (!events.length) return;
-  const key = `${uid}/${sessionId}`;
-  const col = sessionRef(uid, sessionId).collection('events');
-  const batch = adminDb().batch();
-  const at = Date.now();
-  for (const event of events) {
-    batch.set(col.doc(), { event: stripUndefined(event), at, seq: nextSeq(key, at) } satisfies StoredEvent);
-  }
-  await batch.commit();
-  void maybeCleanupEvents(uid, sessionId, key, at);
-}
-
-async function maybeCleanupEvents(uid: string, sessionId: string, key: string, now: number): Promise<void> {
-  const last = lastCleanupBySession.get(key) ?? 0;
-  if (now - last < CLEANUP_INTERVAL_MS) return;
-  lastCleanupBySession.set(key, now);
-  try {
-    await cleanupOldEvents(uid, sessionId, now);
-  } catch (e) {
-    console.warn('[agent/session] event cleanup failed', e);
-  }
-}
-
-export async function cleanupOldEvents(uid: string, sessionId: string, now: number = Date.now()): Promise<number> {
-  const col = sessionRef(uid, sessionId).collection('events');
-  const old = await col.where('at', '<', now - EVENT_TTL_MS).limit(200).get();
-  if (old.empty) return 0;
-  const batch = adminDb().batch();
-  old.docs.forEach((d) => batch.delete(d.ref));
-  await batch.commit();
-  return old.size;
-}
