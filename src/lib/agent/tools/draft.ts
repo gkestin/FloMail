@@ -16,21 +16,25 @@ import { attachRefsFromGmailDraft, draftForStorage, needsAttachmentFetch } from 
 import type { AgentContext, AgentTool, ToolResult } from '../types';
 import { describeThread, errorText, fail, ok, stringArg } from './helpers';
 
-/** Forwarded attachments reference the original message; fetch their bytes before the MIME build. */
+/**
+ * Attachments that reference a message (a forward's originals, an adopted
+ * Gmail draft's files) need their bytes before the MIME is rebuilt. If one
+ * cannot be fetched the save FAILS: rebuilding without it would silently drop
+ * the file from the draft — and from the email that is then sent.
+ */
 async function withAttachmentData(ctx: AgentContext, draft: EmailDraft): Promise<EmailDraft> {
   if (!draft.attachments?.some(needsAttachmentFetch)) return draft;
   const attachments = await Promise.all(
-    draft.attachments.map(async (a) => {
+    draft.attachments.map(async (a): Promise<DraftAttachment> => {
       if (!needsAttachmentFetch(a) || !a.messageId || !a.attachmentId) return a;
       try {
         return { ...a, data: await getAttachment(ctx.accessToken, a.messageId, a.attachmentId) };
       } catch (e) {
-        console.warn('[draft] attachment fetch failed, skipping', a.filename, errorText(e));
-        return null;
+        throw new Error(`the attachment "${a.filename}" could not be carried over (${errorText(e)})`);
       }
     }),
   );
-  return { ...draft, attachments: attachments.filter((a): a is DraftAttachment => a !== null) };
+  return { ...draft, attachments };
 }
 
 /**
@@ -126,6 +130,11 @@ function draftArgs(args: Record<string, unknown>): DraftArgs {
   };
 }
 
+/** The draft is on screen but Gmail does not have this version: it cannot be sent until a save succeeds. Never silent. */
+function notSavedNote(e: unknown): string {
+  return ` BUT it could not be saved to Gmail: ${errorText(e)}. It cannot be sent like this — tell the user exactly that.`;
+}
+
 function summarise(draft: EmailDraft): string {
   const cc = draft.cc?.length ? ` CC: ${draft.cc.join(', ')}.` : '';
   return `Draft ready (${draft.type}). To: ${draft.to.join(', ')}.${cc} Subject: ${draft.subject}. The draft card is on screen${draft.gmailDraftId ? ' and saved in Gmail' : ''}.`;
@@ -143,14 +152,16 @@ async function prepareDraft(ctx: AgentContext, args: Record<string, unknown>): P
     ctx.emit({ type: 'draft_cleared', reason: 'replaced' });
     if (previous.gmailDraftId && previous.threadId === draft.threadId) draft.gmailDraftId = previous.gmailDraftId;
   }
+  let unsaved = '';
   try {
     draft = await syncGmailDraft(ctx, draft);
   } catch (e) {
     console.warn('[prepare_draft] Gmail draft sync failed', errorText(e));
+    unsaved = notSavedNote(e);
   }
   setDraft(ctx, draft);
   ctx.log({ kind: 'draft', label: `Drafted a ${draft.type} to ${draft.to.join(', ')}${thread ? ` re ${describeThread(thread)}` : ''}`, threadId: draft.threadId });
-  return ok(summarise(draft));
+  return ok(`${summarise(draft)}${unsaved}`);
 }
 
 async function updateDraft(ctx: AgentContext, args: Record<string, unknown>): Promise<ToolResult> {
@@ -166,15 +177,17 @@ async function updateDraft(ctx: AgentContext, args: Record<string, unknown>): Pr
   if (Object.values(patch).every((v) => v === undefined)) return fail('update_draft needs at least one field (to, cc, bcc, subject, body).');
   let next = applyDraftPatch(current, patch);
   if (next.to.length === 0) return fail('A draft needs at least one recipient.');
+  let unsaved = '';
   try {
     next = await syncGmailDraft(ctx, next);
   } catch (e) {
     console.warn('[update_draft] Gmail draft sync failed', errorText(e));
+    unsaved = notSavedNote(e);
   }
   setDraft(ctx, next);
   const changed = Object.entries(patch).filter(([, v]) => v !== undefined).map(([k]) => k).join(', ');
   ctx.log({ kind: 'draft', label: `Updated the draft (${changed})`, threadId: next.threadId });
-  return ok(`Draft updated (${changed}). ${summarise(next)}`);
+  return ok(`Draft updated (${changed}). ${summarise(next)}${unsaved}`);
 }
 
 async function discardDraft(ctx: AgentContext): Promise<ToolResult> {

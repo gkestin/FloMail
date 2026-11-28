@@ -143,10 +143,32 @@ export interface SessionSegment {
   draftSig?: string;
 }
 
-/** A yes/no question the agent just asked that the reflex layer may answer without the model. */
+/**
+ * A yes/no question the APP put to the user in a fixed, literal form, which a
+ * bare "yes" may answer without the model. Only code sets it (the draft
+ * read-back's "Send it, or change something?", the send gate's "Send it to …?"),
+ * never a guess about what the model said. It stands for the very next turn
+ * only, and only if nothing changed: same thread, same draft, not interrupted,
+ * not older than a minute (loop.ts standingOffer).
+ */
 export interface LastOffer {
   kind: 'send' | 'read';
   threadId?: string;
+  /** Signature of the draft the question was about (memory.ts draftSignature). */
+  draftSig?: string;
+  /** When the user can be expected to have heard the question (epoch ms). */
+  at: number;
+  /** A "yes" before this moment cannot be an answer to the question (it was not out yet). */
+  notBefore?: number;
+}
+
+/** Where a capped read-aloud stopped, so "keep reading" can continue (tools/read-aloud.ts). */
+export interface ReadCursor {
+  threadId: string;
+  which: 'latest' | 'all' | 'first';
+  messageId?: string;
+  /** Index of the next part across the selected messages. */
+  nextPart: number;
   at: number;
 }
 
@@ -167,6 +189,13 @@ export interface AgentSession {
   /** @deprecated v2 window; migrated into `segment` on load and then always empty. */
   history: HistoryMessage[];
   lastOffer?: LastOffer;
+  readCursor?: ReadCursor;
+  /**
+   * Bumped by every end-of-request save. A save that finds a different value
+   * than it loaded knows another request wrote in between and rebases its
+   * conversation onto that newer state instead of overwriting it (loop.ts).
+   */
+  rev?: number;
   /** A batch preview awaiting confirmation (reflex commands stay off while it is open). */
   pendingBatch?: { id: string; at: number };
   incognito?: boolean;
@@ -299,6 +328,13 @@ export interface AgentContext {
   patchSession: (patch: Partial<AgentSession>) => void;
   /** Abort signal for the whole turn. */
   signal?: AbortSignal;
+  /**
+   * The SEND GATE (set by code, never by the model): true only when the user's
+   * own words in THIS turn ask to send — an explicit "send it", or "yes" to the
+   * app's literal send question — or the user pressed Send. send_email arms
+   * nothing without it.
+   */
+  sendAuthorized?: boolean;
 }
 
 export interface ToolResult {
@@ -324,6 +360,15 @@ export interface AgentTool<Args = Record<string, unknown>> {
   /** Modes in which the tool is offered (default: both). */
   modes?: AgentMode[];
   execute: (ctx: AgentContext, args: Args) => Promise<ToolResult>;
+}
+
+/**
+ * A send can be undone until a committer has claimed it. The clock is NOT the
+ * authority: the client may hold the commit past `commitAt` while the agent is
+ * still speaking, and only the commit transaction knows when it is too late.
+ */
+export function sendIsPending(pending: PendingSend | undefined | null): pending is PendingSend {
+  return !!pending && !pending.committing;
 }
 
 export const SEND_UNDO_WINDOW_MS = 5_000;

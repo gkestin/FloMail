@@ -10,7 +10,15 @@
  *   'confirm_batch'  — Confirm on the batch preview card ({ batchId, threadIds? });
  *                      runs the brain's confirm_batch tool so lastAction/undo and the ledger are set
  *   'cancel_batch'   — Cancel on the batch preview card ({ batchId })
- * Responds with { events: UIEvent[] } produced by the action (same reducer).
+ * Responds with { ok, message, events: UIEvent[], spoken? } — `events` are the
+ * action's UI events (same reducer as a turn), `spoken` one short line a voice
+ * client can say as is.
+ *
+ * 'undo_send' is the fast path the voice client takes when the user says
+ * "stop" / "wait" / "no" / "cancel" while a send is pending: one Firestore
+ * transaction, no Gmail token, no session reconcile. Idempotent — a repeat
+ * answers ok with no events and "Nothing is waiting to send." On success:
+ * events = [send_cancelled, draft], spoken = "Stopped — the draft is back."
  */
 import type { NextRequest } from 'next/server';
 import { CollectSink } from '@/lib/agent/events';
@@ -19,7 +27,8 @@ import { withAgentContext } from '@/lib/agent/loop';
 import { getTool } from '@/lib/agent/tools';
 import { undoLastAction } from '@/lib/agent/tools/actions';
 import { clearDraft, syncGmailDraft } from '@/lib/agent/tools/draft';
-import { armSend, cancelSend } from '@/lib/agent/tools/send';
+import { undoPendingSend } from '@/lib/agent/send-commit';
+import { armSend } from '@/lib/agent/tools/send';
 import { errorText } from '@/lib/agent/tools/helpers';
 import type { AgentContext, ToolResult } from '@/lib/agent/types';
 import { deleteGmailDraft } from '@/lib/gmail';
@@ -92,8 +101,6 @@ async function runAction(ctx: AgentContext, kind: ActionKind, text: string, batc
       return runTool(ctx, 'confirm_batch', { batch_id: batch.batchId, thread_ids: batch.threadIds });
     case 'cancel_batch':
       return runTool(ctx, 'cancel_batch', { batch_id: batch.batchId });
-    case 'undo_send':
-      return cancelSend(ctx);
     case 'undo_last':
       return undoLastAction(ctx);
     case 'send':
@@ -116,6 +123,11 @@ export async function POST(req: NextRequest): Promise<Response> {
     const body = await readJson(req);
     const sessionId = requireSessionId(body.sessionId);
     const kind = parseKind(body.kind);
+    if (kind === 'undo_send') {
+      const undone = await undoPendingSend(user.uid, sessionId, { userEmail: user.email });
+      const events = undone.ok ? undone.events : [...undone.events, { type: 'error' as const, text: undone.content.replace(/^ERROR:\s*/, '') }];
+      return Response.json({ ok: undone.ok, message: undone.content, events, spoken: undone.spoken, outcome: undone.outcome });
+    }
     const sink = new CollectSink();
     const result = await withAgentContext(
       {
@@ -141,7 +153,7 @@ export async function POST(req: NextRequest): Promise<Response> {
     );
     const ok = !result.content.startsWith('ERROR:');
     if (!ok && !sink.events.some((e) => e.type === 'error')) sink.events.push({ type: 'error', text: result.content.replace(/^ERROR:\s*/, '') });
-    return Response.json({ ok, message: result.content, events: sink.events });
+    return Response.json({ ok, message: result.content, events: sink.events, ...(result.spoken ? { spoken: result.spoken } : {}) });
   } catch (e) {
     return errorResponse(e);
   }

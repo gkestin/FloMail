@@ -10,6 +10,8 @@ import type { AgentContext, AgentTool, ToolResult } from '../types';
 import { fail, isToolResult, ok, requireFocusThread, stringArg, stringArrayArg } from './helpers';
 
 const MAX_READ_CHARS = 6000;
+/** One tool result never carries more than this, however many messages were asked for. */
+const MAX_RESULT_CHARS = 12_000;
 
 export function readableMessage(msg: EmailMessage): string {
   const body = stripQuotedAndSignature(messageBodyText(msg)).trim();
@@ -38,7 +40,9 @@ async function getEmailContent(ctx: AgentContext, args: Record<string, unknown>)
     const date = new Date(m.date).toDateString();
     return `From ${from}, ${date}:\n${readableMessage(m)}`;
   });
-  return ok(parts.join('\n\n---\n\n'));
+  const all = parts.join('\n\n---\n\n');
+  if (all.length <= MAX_RESULT_CHARS) return ok(all);
+  return ok(`${all.slice(0, MAX_RESULT_CHARS)}\n[… cut at ${MAX_RESULT_CHARS} characters of ${all.length}. Ask for one message at a time: message_number "1" (oldest) to "${thread.messages.length}".]`);
 }
 
 async function showSummary(ctx: AgentContext, args: Record<string, unknown>): Promise<ToolResult> {

@@ -17,7 +17,8 @@ export async function persistLastAction(ctx: AgentContext, last: LastAction | nu
 }
 
 export async function recordAction(ctx: AgentContext, action: Omit<LastAction, 'at' | 'undoUntil'>): Promise<LastAction> {
-  const now = ctx.now.getTime();
+  // The undo window starts when the action happened, not when the turn started (a slow model step must not eat it).
+  const now = Date.now();
   const last: LastAction = { ...action, at: now, undoUntil: now + ACTION_UNDO_WINDOW_MS };
   try {
     await persistLastAction(ctx, last);

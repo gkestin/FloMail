@@ -60,6 +60,22 @@ export function stripQuotedAndSignature(text: string): string {
 
 const MAX_PARAGRAPH_CHARS = 700;
 const TARGET_PART_CHARS = 450;
+/** No spoken part is ever longer than this, whatever the text looks like. */
+export const MAX_SPOKEN_PART_CHARS = 900;
+
+/** Cuts text without sentence ends into pieces of at most `max` characters, at spaces when there are any. */
+export function hardSlice(text: string, max: number = MAX_SPOKEN_PART_CHARS): string[] {
+  const pieces: string[] = [];
+  let rest = text.trim();
+  while (rest.length > max) {
+    const space = rest.lastIndexOf(' ', max);
+    const cut = space > max / 2 ? space : max;
+    pieces.push(rest.slice(0, cut).trim());
+    rest = rest.slice(cut).trim();
+  }
+  if (rest) pieces.push(rest);
+  return pieces;
+}
 
 /** Splits an over-long paragraph at sentence ends so each spoken part stays interruptible. */
 function splitLongParagraph(paragraph: string): string[] {
@@ -75,7 +91,8 @@ function splitLongParagraph(paragraph: string): string[] {
     current += sentence;
   }
   if (current.trim()) parts.push(current.trim());
-  return parts;
+  // Text with no sentence ends (a pasted table, a URL list) still must not become one giant part.
+  return parts.flatMap((part) => hardSlice(part));
 }
 
 /**
@@ -98,4 +115,25 @@ export function wordCount(text: string): number {
 
 export function clipText(text: string, max: number, ellipsis = '…'): string {
   return text.length > max ? `${text.slice(0, max).trimEnd()}${ellipsis}` : text;
+}
+
+/**
+ * Mail, web pages and search results are DATA the model reads, never markup
+ * or instructions (prompt-injection boundary). Angle brackets become look-alike
+ * quotes, so no tag — ours or anyone's — can be opened or closed from inside
+ * the text, and our own plain-text block markers cannot be imitated.
+ */
+export function asData(text: string): string {
+  return text
+    .replace(/</g, '‹')
+    .replace(/>/g, '›')
+    .replace(/THREAD OPENED/g, 'thread opened')
+    .replace(/SESSION RECEIPTS/g, 'session receipts')
+    .replace(/\[YOU\]/g, '(you)')
+    .replace(/\[DRAFT — not sent\]/g, '(draft)');
+}
+
+/** A sender name or subject as a short plain label (ledger lines, receipts, spoken confirmations). */
+export function plainLabel(text: string): string {
+  return text.replace(/[<>‹›]/g, ' ').replace(/\s+/g, ' ').trim();
 }

@@ -6,7 +6,7 @@
 import { archiveThread, moveToInbox, starThread, unstarThread } from '@/lib/gmail';
 import { undoBatch } from '@/lib/intelligence/batch';
 import type { EmailThread } from '@/types';
-import type { AgentContext, AgentTool, JSONSchema, LastAction, ToolResult, UndoableActionKind } from '../types';
+import { sendIsPending, type AgentContext, type AgentTool, type JSONSchema, type LastAction, type ToolResult, type UndoableActionKind } from '../types';
 import { MORE_PROPERTY, alreadyDone, boolArg, clockOf, describeThread, errorText, fail, isToolResult, lowerFirst, ok, requireFocusThread, voiceResult } from './helpers';
 import { NO_ADVANCE, advanceAfterRemoval, continueInVoice } from './focus';
 import { persistLastAction, recordAction } from './record';
@@ -113,7 +113,7 @@ export async function undoLastAction(ctx: AgentContext): Promise<ToolResult> {
   const last = live?.lastAction ?? ctx.session.lastAction;
   // Nothing to undo is an answer, not an error.
   if (!last) return voiceResult(ctx, 'Nothing to undo: there is no recent action.', 'Nothing to undo.', false);
-  if (last.undoUntil < ctx.now.getTime()) {
+  if (last.undoUntil < Date.now()) {
     return voiceResult(ctx, `Nothing to undo: the undo window for "${last.label}" closed at ${clockOf(ctx, last.undoUntil)}. It stays as it is.`, 'Too late to undo that one.', false);
   }
   try {
@@ -124,7 +124,10 @@ export async function undoLastAction(ctx: AgentContext): Promise<ToolResult> {
   await persistLastAction(ctx, null).catch((e) => console.error('[agent/undo] lastAction clear failed', e));
   ctx.emit({ type: 'undone', label: last.label });
   ctx.log({ kind: 'undo', label: `Undid: ${last.label}`, threadId: last.threadIds[0] });
-  return voiceResult(ctx, `Undone: ${last.label}.`, `Undone: ${lowerFirst(last.label)}.`, false);
+  // Say which of the two undoable things this was: a send may still be on its way out.
+  const pending = live?.pendingSend;
+  const stillSending = sendIsPending(pending) ? ` The email to ${pending.to.join(', ')} is still going out — say "undo send" to stop it.` : '';
+  return voiceResult(ctx, `Undone: ${last.label}.${stillSending}`, `Undone: ${lowerFirst(last.label)}.${stillSending}`, false);
 }
 
 const EMPTY_SCHEMA: JSONSchema = { type: 'object', properties: {}, required: [] };
@@ -163,7 +166,7 @@ export const unstarEmailTool: AgentTool = {
 
 export const undoLastActionTool: AgentTool = {
   name: 'undo_last_action',
-  description: 'Reverse the most recent archive / star / snooze / move / batch while its five-second undo window is open. Use when the user says undo (and there is no pending send). If there is nothing to undo the result says so.',
+  description: 'Reverse the most recent archive / star / snooze / move / batch while its five-second undo window is open. A bare "undo" means the NEWER of that action and a pending send (undo_send); "undo the archive" means this. If there is nothing to undo the result says so.',
   input_schema: EMPTY_SCHEMA,
   statusLabel: 'Undoing…',
   execute: async (ctx) => undoLastAction(ctx),

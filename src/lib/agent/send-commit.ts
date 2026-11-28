@@ -17,10 +17,10 @@
  */
 import 'server-only';
 import { FieldValue } from 'firebase-admin/firestore';
-import { sendGmailDraft, verifySentSince } from '@/lib/gmail';
+import { getDraftById, sendGmailDraft, verifySentSince } from '@/lib/gmail';
 import { adminAuth } from '@/lib/server/firebase-admin';
 import { getAccessTokenForUser } from '@/lib/server/google-tokens';
-import { deleteSessionFields, patchSessionDoc, replaceSessionFields, sessionRef } from './session';
+import { deleteSessionFields, replaceSessionFields, sessionRef } from './session';
 import type { EmailDraft } from '@/types';
 import type { LedgerEntry, PendingSend, UIEvent } from './types';
 
@@ -61,7 +61,7 @@ interface Claim {
 
 const emailCache = new Map<string, string>();
 
-async function userEmailFor(uid: string, opts: CommitOptions): Promise<string> {
+async function userEmailFor(uid: string, opts: { userEmail?: string }): Promise<string> {
   if (opts.userEmail) return opts.userEmail;
   const hit = emailCache.get(uid);
   if (hit) return hit;
@@ -117,21 +117,134 @@ async function claimPendingSend(uid: string, sessionId: string, opts: CommitOpti
   });
 }
 
-/** Transaction: remove the pendingSend unless it is gone or already being sent. */
-export async function cancelPendingSendTx(uid: string, sessionId: string, now: number = Date.now()): Promise<CancelOutcome> {
+export interface CancelResult {
+  outcome: CancelOutcome;
+  /** The send that was cancelled (or is being sent). */
+  pending?: PendingSend;
+  /** The draft stored with it, to put back on screen. */
+  draft?: EmailDraft;
+}
+
+/**
+ * Transaction: remove the pendingSend unless it is gone or already being sent.
+ * The ONLY authority on "too late" — never the clock. Appends its ledger line
+ * in the same write (arrayUnion: nothing another request logged is lost).
+ */
+export async function cancelPendingSendTx(uid: string, sessionId: string, now: number = Date.now()): Promise<CancelResult> {
   const ref = sessionRef(uid, sessionId);
-  return ref.firestore.runTransaction(async (tx) => {
+  return ref.firestore.runTransaction(async (tx): Promise<CancelResult> => {
     const snap = await tx.get(ref);
     const pending = snap.get('pendingSend') as PendingSend | undefined;
-    if (!snap.exists || !pending) return 'gone';
-    if (pending.committing && now - (pending.committingAt || 0) < CLAIM_STALE_MS) return 'committing';
-    tx.update(ref, { pendingSend: FieldValue.delete(), updatedAt: now });
-    return 'cancelled';
+    if (!snap.exists || !pending) return { outcome: 'gone' };
+    if (pending.committing && now - (pending.committingAt || 0) < CLAIM_STALE_MS) return { outcome: 'committing', pending };
+    const entry: LedgerEntry = { at: now, kind: 'send', label: `Undid the send to ${pending.to.join(', ')}`, ...(pending.threadId ? { threadId: pending.threadId } : {}) };
+    tx.update(ref, { pendingSend: FieldValue.delete(), ledger: FieldValue.arrayUnion(entry), updatedAt: now });
+    return { outcome: 'cancelled', pending, draft: snap.get('draft') as EmailDraft | undefined };
   });
 }
 
+export interface UndoSendResult {
+  /** 'sent' = there was nothing to cancel and the mail is verifiably out. */
+  outcome: CancelOutcome | 'sent';
+  ok: boolean;
+  /** For the screen, in order: `send_cancelled`, then `draft` (the draft is back). */
+  events: UIEvent[];
+  /** For the model. */
+  content: string;
+  /** One short line the voice client can say as is. */
+  spoken: string;
+  draft?: EmailDraft;
+}
+
+export interface UndoSendOptions {
+  userEmail?: string;
+  /** A send this caller knew about (used only to check Sent when the document has none any more). */
+  known?: PendingSend;
+  now?: number;
+}
+
+/** The session lost its copy of the draft (it is still in Gmail): read it back by id and store it again. */
+async function restoreDraft(uid: string, sessionId: string, pending: PendingSend): Promise<EmailDraft | undefined> {
+  try {
+    const found = await getDraftById(await getAccessTokenForUser(uid), pending.draftId);
+    if (!found) return undefined;
+    const draft: EmailDraft = {
+      threadId: found.threadId ?? pending.threadId,
+      to: found.to.length ? found.to : pending.to,
+      cc: found.cc?.length ? found.cc : undefined,
+      bcc: found.bcc?.length ? found.bcc : undefined,
+      subject: found.subject || pending.subject,
+      body: found.body,
+      type: found.type,
+      inReplyTo: found.inReplyTo,
+      references: found.references,
+      gmailDraftId: pending.draftId,
+    };
+    await replaceSessionFields(uid, sessionId, { draft });
+    return draft;
+  } catch (e) {
+    console.error('[agent/send-commit] could not reload the draft after an undo', e instanceof Error ? e.message : e);
+    return undefined;
+  }
+}
+
+async function wasSent(uid: string, known: PendingSend, opts: UndoSendOptions): Promise<boolean> {
+  try {
+    return await verifySentSince({
+      accessToken: await getAccessTokenForUser(uid),
+      threadId: known.threadId,
+      userEmail: await userEmailFor(uid, opts),
+      sinceMs: known.createdAt,
+      to: known.to,
+      subject: known.subject,
+    });
+  } catch {
+    return false;
+  }
+}
+
+const NOTHING_WAITING: Pick<UndoSendResult, 'ok' | 'events' | 'content' | 'spoken'> = {
+  ok: true,
+  events: [],
+  content: 'Nothing to undo: no send is waiting.',
+  spoken: 'Nothing is waiting to send.',
+};
+
+/**
+ * Undo-send for every caller: the undo_send tool, the reflex, and the client's
+ * direct `POST /api/agent/action {kind:'undo_send'}` (said "stop" while a send
+ * was pending). Idempotent: a second call finds nothing waiting and says so.
+ * What it reports follows the transaction's outcome only; "it went out" is
+ * claimed only when the commit is in flight or the mail is verified in Sent.
+ */
+export async function undoPendingSend(uid: string, sessionId: string, opts: UndoSendOptions = {}): Promise<UndoSendResult> {
+  const result = await cancelPendingSendTx(uid, sessionId, opts.now ?? Date.now());
+  if (result.outcome === 'committing') {
+    return { outcome: 'committing', ok: false, events: [], content: 'ERROR: Too late — that email was already being sent and has gone out. Offer to write a follow-up.', spoken: 'Too late — it already went out.' };
+  }
+  if (result.outcome === 'gone') {
+    if (opts.known && (await wasSent(uid, opts.known, opts))) {
+      return { outcome: 'sent', ok: false, events: [], content: `ERROR: Too late — the email to ${opts.known.to.join(', ')} has already gone out (it is in Sent). Offer to write a follow-up.`, spoken: 'Too late — it already went out.' };
+    }
+    return { outcome: 'gone', ...NOTHING_WAITING };
+  }
+  const pending = result.pending as PendingSend;
+  const draft = result.draft ?? (await restoreDraft(uid, sessionId, pending));
+  const events: UIEvent[] = [{ type: 'send_cancelled', draftId: pending.draftId }];
+  if (draft) events.push({ type: 'draft', draft });
+  return {
+    outcome: 'cancelled',
+    ok: true,
+    events,
+    draft,
+    content: draft ? 'Send cancelled: nothing went out. The draft is back on screen, still saved in Gmail.' : 'Send cancelled: nothing went out. The draft is still in Gmail drafts but could not be put back on screen.',
+    spoken: draft ? 'Stopped — the draft is back.' : 'Stopped — nothing was sent. The draft is in your Gmail drafts.',
+  };
+}
+
 async function markSent(uid: string, sessionId: string, claim: Claim, opts: CommitOptions, now: number): Promise<void> {
-  await patchSessionDoc(uid, sessionId, { ledger: [...claim.ledger, ledgerEntry(claim.pending, now)] });
+  // arrayUnion, not a rewrite from the claim-time snapshot: an action logged while drafts.send was in flight stays.
+  await sessionRef(uid, sessionId).update({ ledger: FieldValue.arrayUnion(ledgerEntry(claim.pending, now)), updatedAt: now });
   await deleteSessionFields(uid, sessionId, ['pendingSend', 'draft']);
   await publish(uid, sessionId, { type: 'send_committed', draftId: claim.pending.draftId, to: claim.pending.to }, opts);
   await publish(uid, sessionId, { type: 'draft_cleared', reason: 'sent' }, opts);

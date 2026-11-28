@@ -38,7 +38,10 @@ export async function PATCH(req: NextRequest): Promise<Response> {
       await createSessionDoc(session);
     }
     const focusPatch = parseFocusPatch(body.focus);
-    const draft = parseDraftPatch(body.draft);
+    // While a send is pending the client has no draft card and reports `null`; the stored draft is the
+    // email about to go out and what Undo must restore, so it is not cleared here.
+    const parsedDraft = parseDraftPatch(body.draft);
+    const draft = parsedDraft === null && session.pendingSend ? undefined : parsedDraft;
     const focus = focusPatch ? mergeFocus(session.focus || defaultFocus(sessionId), focusPatch) : undefined;
     await replaceSessionFields(user.uid, sessionId, {
       focus,

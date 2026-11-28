@@ -6,7 +6,7 @@
 import type { EmailMessage, EmailThread } from '@/types';
 import { cleanSubject, displayName, sameEmail, spokenSubject } from '@/lib/intelligence/heuristics';
 import { isDraftMessage, messageBodyText } from './prompt';
-import { clipText, stripQuotedAndSignature } from './text';
+import { clipText, plainLabel, stripQuotedAndSignature } from './text';
 import type { BriefItem } from './types';
 
 export const MAX_INTRO_WORDS = 22;
@@ -48,7 +48,7 @@ export function introRow(thread: EmailThread, userEmail: string): IntroRow | nul
   const other = fromUser ? last.to[0] || last.from : last.from;
   return {
     threadId: thread.id,
-    who: displayName(other),
+    who: plainLabel(displayName(other)) || 'someone',
     fromUser,
     fromAddress: last.from.email,
     subject: cleanSubject(thread.subject || last.subject || ''),
@@ -123,7 +123,7 @@ export function fallbackIntro(row: IntroRow): string {
  * at most 22 words, in the "From <who>: …" shape. Null when nothing usable is left.
  */
 export function cleanIntro(raw: string, row: IntroRow): string | null {
-  const oneLine = raw.replace(/\s+/g, ' ').replace(/^["'“”‘’\s]+|["'“”‘’\s]+$/g, '').trim();
+  const oneLine = plainLabel(raw).replace(/^["'“”‘’\s]+|["'“”‘’\s]+$/g, '').trim();
   const statements = (oneLine.match(/[^.!?…]+[.!?…]*/g) || []).map((s) => s.trim()).filter((s) => s && !s.endsWith('?'));
   let line = statements.join(' ').trim();
   if (!line) return null;

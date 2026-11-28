@@ -3,6 +3,7 @@
  */
 import type { EmailThread } from '@/types';
 import { formatClock } from '../memory';
+import { plainLabel } from '../text';
 import type { AgentContext, ToolResult } from '../types';
 
 export function ok(content: string, endTurn?: boolean): ToolResult {
@@ -19,11 +20,12 @@ export function errorText(e: unknown): string {
 
 export function senderName(thread: EmailThread | null | undefined): string {
   const last = thread?.messages[thread.messages.length - 1];
-  return last?.from?.name || last?.from?.email?.split('@')[0] || 'someone';
+  // Mail-derived: a plain label only (it goes into ledger lines, receipts and spoken confirmations).
+  return plainLabel(last?.from?.name || last?.from?.email?.split('@')[0] || '') || 'someone';
 }
 
 export function shortSubject(thread: EmailThread | null | undefined, max = 60): string {
-  const s = (thread?.subject || '(no subject)').replace(/^(re|fwd?|fw):\s*/gi, '').trim();
+  const s = plainLabel((thread?.subject || '(no subject)').replace(/^(re|fwd?|fw):\s*/gi, '')) || '(no subject)';
   return s.length > max ? `${s.slice(0, max - 1)}…` : s;
 }
 

@@ -159,30 +159,54 @@ export async function createSessionDoc(session: AgentSession): Promise<void> {
   await sessionRef(session.uid, session.id).set(stripUndefined(storable(session)));
 }
 
-/**
- * Saves a loaded session. `pendingSend` and `lastAction` are left untouched:
- * they are written through at the moment they change (armSend / recordAction
- * / cancelSend / commit) so an Undo or a commit that lands mid-turn can never
- * be overwritten by this turn's stale memory. Other optional fields that are
- * unset in memory (draft, incognito, lastOffer, …) and the migrated v2 `history`
- * are deleted from the document; map fields (focus, segment) are replaced
- * whole, not deep-merged.
- */
-export async function saveSession(session: AgentSession): Promise<void> {
+/** The update that writes `session` over an existing document (write-through fields untouched, unset fields deleted). */
+function updateFor(session: AgentSession): Record<string, unknown> {
   const doc: Record<string, unknown> = { ...stripUndefined(storable(session)) };
   const update: Record<string, unknown> = {};
-  const keys = new Set<string>([...Object.keys(doc), 'draft', 'incognito', 'pendingContext', 'noticesShown', 'lastOffer', 'pendingBatch', 'history']);
+  const keys = new Set<string>([...Object.keys(doc), 'draft', 'incognito', 'pendingContext', 'noticesShown', 'lastOffer', 'readCursor', 'pendingBatch', 'history']);
   for (const key of keys) {
     if (WRITE_THROUGH_FIELDS.has(key as keyof AgentSession)) continue;
     update[key] = key in doc ? doc[key] : FieldValue.delete();
   }
-  const ref = sessionRef(session.uid, session.id);
-  try {
-    await ref.update(update);
-  } catch (e) {
-    if ((e as { code?: number }).code !== 5) throw e; // 5 = NOT_FOUND: deleted meanwhile → recreate
-    await ref.set(stripUndefined(storable(session)));
-  }
+  return update;
+}
+
+/**
+ * End-of-request save, as ONE transaction: read the live document, let
+ * `merge` decide what to store given what is there now, write it.
+ *
+ * `pendingSend` and `lastAction` are never written here: they are written
+ * through the moment they change (armSend / recordAction / undo / commit), so
+ * an Undo or a commit that lands mid-turn cannot be overwritten by this
+ * request's stale memory. Optional fields unset in memory and the migrated v2
+ * `history` are deleted; map fields (focus, segment) are replaced whole.
+ *
+ * `merge` may run more than once (Firestore retries a contended transaction):
+ * it must build its result from its inputs and not mutate anything outside.
+ * `rev` is bumped only when `bumpRev` says the conversation changed, so a
+ * later save can tell that another request wrote a turn in between.
+ */
+export async function saveSessionMerged(
+  uid: string,
+  sessionId: string,
+  merge: (fresh: AgentSession | null) => AgentSession,
+  bumpRev: boolean,
+): Promise<AgentSession> {
+  const ref = sessionRef(uid, sessionId);
+  return ref.firestore.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const fresh = snap.exists ? coerceSession(uid, sessionId, snap.data() as Record<string, unknown>) : null;
+    const next = merge(fresh);
+    next.rev = (fresh?.rev ?? 0) + (bumpRev ? 1 : 0);
+    if (snap.exists) tx.update(ref, updateFor(next));
+    else tx.set(ref, stripUndefined(storable(next))); // deleted meanwhile → recreate
+    return next;
+  });
+}
+
+/** Saves a session as it is in memory (no reconciliation). */
+export async function saveSession(session: AgentSession): Promise<void> {
+  await saveSessionMerged(session.uid, session.id, () => ({ ...session }), false);
 }
 
 export async function patchSessionDoc(uid: string, sessionId: string, patch: Partial<AgentSession>): Promise<void> {

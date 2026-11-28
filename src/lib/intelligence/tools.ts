@@ -251,7 +251,7 @@ const confirmBatch: AgentTool<ConfirmArgs> = {
       const batchId = args.batch_id || (await getLatestPendingBatch(ctx.uid))?.id;
       if (!batchId) return fail(ctx, 'There is no pending batch to confirm — ask for the preview again.');
       const result = await executeBatch({ uid: ctx.uid, accessToken: ctx.accessToken, batchId, selectedThreadIds: args.thread_ids });
-      const at = ctx.now.getTime();
+      const at = Date.now(); // the undo window starts when the batch finished, not when the turn started
       const undoUntil = result.undoData ? at + ACTION_UNDO_WINDOW_MS : undefined;
       ctx.patchSession({ pendingBatch: undefined });
       ctx.emit({ type: 'batch_done', batchId, count: result.count, undoUntil });

@@ -33,24 +33,31 @@ import {
   appendAssistant,
   appendToolResults,
   appendUserBlocks,
+  appendedSince,
   applyInterruption,
   boundaryTime,
   draftSignature,
+  enforceSegmentCeiling,
   hasOpenedBlock,
   insertOpenedBlock,
+  markSegment,
   maskOldToolResults,
+  rebaseSegment,
   rollSegment,
   textBlock,
   trimSegment,
+  unionReceipts,
+  type SegmentMark,
   type ToolOutcome,
 } from './memory';
 import { resolveModel } from './models';
 import { buildStableSystem, stateBlock, threadOpenedBlock } from './prompt';
 import { getProvider, type ModelProvider, type ModelStep } from './providers';
-import { detectOffer, matchReflex, speakableFailure, type ReflexAction } from './reflex';
+import { detectReadOffer, expressesSendIntent, isAffirmative, matchReflex, speakableFailure, type ReflexAction } from './reflex';
 import type { CarriedBlock } from './request';
-import { getSession, loadOrCreateSession, saveSession } from './session';
+import { loadOrCreateSession, saveSessionMerged } from './session';
 import { appendSessionLog } from './session-log';
+import { asData, plainLabel } from './text';
 import { takeWarmThread } from './thread-cache';
 import { getTool, statusLabelFor, toolsForMode } from './tools';
 import type {
@@ -66,6 +73,7 @@ import type {
   ToolResult,
   UIEvent,
 } from './types';
+import { sendIsPending } from './types';
 
 export const MAX_ITERATIONS = 8;
 const MAX_TOKENS = 2000;
@@ -74,8 +82,24 @@ const TOOL_SUMMARY_CHARS = 160;
 const BATCH_PENDING_MS = 10 * 60_000;
 /** An inbox brief older than this is not read out as the greeting. */
 const BRIEF_FRESH_MS = 2 * 60 * 60_000;
-/** How long a turn waits for the previous turn of the same session to finish saving. */
-const SESSION_LOCK_WAIT_MS = 8_000;
+/**
+ * How long a turn waits for the previous turn of the same session (it may be in
+ * the middle of a slow tool). After that it does NOT run on stale state: it
+ * says so and leaves the session alone.
+ */
+const SESSION_LOCK_WAIT_MS = 45_000;
+export const STILL_WORKING_LINE = "I'm still working on the previous request — give me a moment.";
+/** An offer stands this long after the user can have heard it. */
+const OFFER_TTL_MS = 60_000;
+/** No tool result is stored or sent beyond this. */
+const MAX_TOOL_RESULT_CHARS = 16_000;
+const NOT_RUN_MOVED = 'Not run: the email on screen changed after the previous action in this same step, so this call would have acted on a different email than the user meant. Nothing was done for it. Do not repeat it on the new email unless the user asks again.';
+const NOT_RUN_ENDED = 'Not run: the previous action already finished this turn.';
+const NOT_RUN_INTERRUPTED = 'Not run: interrupted by the user before it started. Nothing was changed by it.';
+/** Tools that neither change anything nor depend on which email is on screen: they may still run after the focus moved. */
+const FOCUS_INDEPENDENT_TOOLS = new Set(['web_search', 'browse_url', 'search_emails', 'recall_session', 'get_session_ledger', 'get_inbox_brief', 'list_waiting_on', 'recall_contact', 'get_contact_history']);
+/** Tools whose result carries mail, search hits or web pages: wrapped as untrusted data for the model. */
+const UNTRUSTED_RESULT_TOOLS = new Set(['get_email_content', 'search_emails', 'web_search', 'browse_url', 'get_inbox_brief', 'start_triage', 'list_waiting_on', 'batch_action', 'recall_session', 'recall_contact', 'get_contact_history', 'get_draft_content']);
 export const READY_LINE = 'Ready when you are.';
 const SORRY_LINE = 'Sorry, something went wrong on my side.';
 const CARRIED_NOTE = '[This email came on screen after the previous action.]';
@@ -107,6 +131,8 @@ export interface RunTurnParams extends ContextParams {
   startedAt?: number;
   /** Replaces the model provider (scripts/test-brain.mjs drives the loop with a scripted one). */
   provider?: ModelProvider;
+  /** Overrides how long this turn waits for the previous one (tests). */
+  lockWaitMs?: number;
   /** @deprecated v2 ElevenLabs transport: receives the model's text deltas. */
   onSpokenDelta?: (delta: string) => void;
 }
@@ -123,6 +149,10 @@ interface LiveContext {
   dirty: Set<keyof AgentSession>;
   /** Context notes already shown to the model this turn (dropped at save). */
   consumedContext: string[];
+  /** `rev` of the document this request loaded. */
+  loadedRev: number;
+  /** A turn: how much of the segment existed before it appended anything (for a rebase). */
+  mark?: SegmentMark;
 }
 
 // ---------------------------------------------------------------------------
@@ -158,6 +188,9 @@ function applyFocusPatch(session: AgentSession, patch: Partial<SessionFocus> | u
 
 function applyDraftPatch(session: AgentSession, patch: EmailDraft | null | undefined, dirty: Set<keyof AgentSession>): void {
   if (patch === undefined) return;
+  // While a send is pending the screen shows no draft card, so the client reports `null` — but the
+  // stored draft IS the email about to go out, and what Undo must put back. Never drop it here.
+  if (patch === null && session.pendingSend) return;
   session.draft = patch ?? undefined;
   dirty.add('draft');
 }
@@ -201,39 +234,54 @@ function buildContext(params: ContextParams, session: AgentSession, accessToken:
     },
     signal: params.signal,
   };
-  return { ctx, dirty, consumedContext: [] };
+  return { ctx, dirty, consumedContext: [], loadedRev: session.rev ?? 0 };
 }
 
 /** Fields another request may have changed meanwhile: the document wins unless this request set them. */
-const DOC_WINS_UNLESS_DIRTY = ['draft', 'focus', 'segment', 'receipts', 'lastOffer', 'pendingBatch'] as const;
+const DOC_WINS_UNLESS_DIRTY = ['draft', 'focus', 'segment', 'receipts', 'lastOffer', 'readCursor', 'pendingBatch'] as const;
 
 /**
- * End-of-turn persistence. The live document wins for everything another
- * request may have changed meanwhile:
+ * What to store, given this request's session (`mine`) and the document as it
+ * is right now (`fresh`). Pure — it may run more than once. The live document
+ * wins for everything another request may have changed meanwhile:
  * - `pendingSend` / `lastAction` are ALWAYS taken from the document: they are
- *   written through the moment they change (armSend, recordAction, cancel,
+ *   written through the moment they change (armSend, recordAction, undo,
  *   commit), so memory can only be stale (an Undo may have landed mid-turn).
- * - `draft` / `focus` / `segment` / `receipts` / `lastOffer` / `pendingBatch`
- *   are taken from the document unless this request set them (a button action
- *   never touches the conversation, so it can never overwrite a turn's).
+ * - `draft` / `focus` / `segment` / `receipts` / `lastOffer` / `readCursor` /
+ *   `pendingBatch` are taken from the document unless this request set them
+ *   (a button action never touches the conversation).
  * - `pendingContext` = notes added elsewhere (minus the ones this turn showed
  *   the model) ∪ notes this turn added (inject_context).
  * - `ledger` is the union (a commit-send may have appended a 'Sent' line).
+ * - If another TURN saved the conversation since this one loaded (`rev`
+ *   differs: a second server instance, or a turn that outlived the lock),
+ *   this turn's additions are rebased onto that newer conversation instead of
+ *   replacing it.
  */
+export function mergeForSave(mine: AgentSession, fresh: AgentSession | null, live: Pick<LiveContext, 'dirty' | 'consumedContext' | 'loadedRev' | 'mark'>): AgentSession {
+  const next: AgentSession = { ...mine };
+  if (!fresh) return next;
+  const { dirty } = live;
+  next.pendingSend = fresh.pendingSend;
+  next.lastAction = fresh.lastAction;
+  const target = next as unknown as Record<string, unknown>;
+  const source = fresh as unknown as Record<string, unknown>;
+  for (const key of DOC_WINS_UNLESS_DIRTY) if (!dirty.has(key)) target[key] = source[key];
+  next.pendingContext = mergePendingContext(fresh.pendingContext || [], live.consumedContext, dirty.has('pendingContext') ? mine.pendingContext || [] : []);
+  next.ledger = mergeLedger(mine.ledger, fresh.ledger);
+  if (dirty.has('segment') && live.mark && (fresh.rev ?? 0) !== live.loadedRev) {
+    console.warn('[agent/loop] another turn saved this session meanwhile; rebasing', mine.id);
+    next.segment = rebaseSegment(fresh.segment, appendedSince(mine.segment, live.mark), mine.segment);
+    next.receipts = unionReceipts(fresh.receipts, mine.receipts);
+  }
+  return next;
+}
+
 async function reconcileAndSave(live: LiveContext): Promise<void> {
   const { session } = live.ctx;
-  const { dirty } = live;
-  const fresh = await getSession(session.uid, session.id).catch(() => null);
-  if (fresh) {
-    session.pendingSend = fresh.pendingSend;
-    session.lastAction = fresh.lastAction;
-    const target = session as unknown as Record<string, unknown>;
-    const source = fresh as unknown as Record<string, unknown>;
-    for (const key of DOC_WINS_UNLESS_DIRTY) if (!dirty.has(key)) target[key] = source[key];
-    session.pendingContext = mergePendingContext(fresh.pendingContext || [], live.consumedContext, dirty.has('pendingContext') ? session.pendingContext || [] : []);
-    session.ledger = mergeLedger(session.ledger, fresh.ledger);
-  }
-  await saveSession(session);
+  const mine: AgentSession = { ...session };
+  const saved = await saveSessionMerged(session.uid, session.id, (fresh) => mergeForSave(mine, fresh, live), live.dirty.has('segment'));
+  Object.assign(session, saved);
 }
 
 /** Pure: notes from the document minus the consumed ones, plus notes added by this request (deduped, capped). */
@@ -354,17 +402,26 @@ const sessionTails = new Map<string, Promise<void>>();
  * the other's conversation. Button actions do not take this lock (an Undo tap
  * must never wait for a model).
  */
-async function acquireSessionLock(key: string): Promise<() => void> {
+async function acquireSessionLock(key: string, waitMs: number): Promise<{ acquired: boolean; release: () => void }> {
   const previous = sessionTails.get(key);
+  if (previous) {
+    const timedOut = Symbol('timeout');
+    const winner = await Promise.race([previous, new Promise<symbol>((resolve) => setTimeout(() => resolve(timedOut), waitMs))]);
+    // The earlier turn is still running: do not start on state it is about to change. The caller answers "still working".
+    if (winner === timedOut) return { acquired: false, release: () => undefined };
+    if (sessionTails.has(key) && sessionTails.get(key) !== previous) return acquireSessionLock(key, waitMs); // someone else got in first
+  }
   let release: () => void = () => undefined;
   const mine = new Promise<void>((resolve) => {
     release = resolve;
   });
   sessionTails.set(key, mine);
-  if (previous) await Promise.race([previous, new Promise<void>((resolve) => setTimeout(resolve, SESSION_LOCK_WAIT_MS))]);
-  return () => {
-    release();
-    if (sessionTails.get(key) === mine) sessionTails.delete(key);
+  return {
+    acquired: true,
+    release: () => {
+      release();
+      if (sessionTails.get(key) === mine) sessionTails.delete(key);
+    },
   };
 }
 
@@ -372,9 +429,22 @@ function isFailure(result: ToolResult): boolean {
   return result.content.startsWith('ERROR:');
 }
 
+/**
+ * What the model (and the stored conversation) gets back from a tool. Tool
+ * results mix our own sentences with mail, search hits and web pages, so every
+ * result is neutralised (no markup survives) and capped; results that are
+ * mostly other people's text are fenced as untrusted data.
+ */
+export function sealToolResult(name: string, content: string): string {
+  if (content.startsWith('ERROR:')) return asData(content).slice(0, MAX_TOOL_RESULT_CHARS);
+  const cut = content.length > MAX_TOOL_RESULT_CHARS ? `${content.slice(0, MAX_TOOL_RESULT_CHARS)}\n[… cut at ${MAX_TOOL_RESULT_CHARS} characters; ask for a narrower result]` : content;
+  const safe = asData(cut);
+  return UNTRUSTED_RESULT_TOOLS.has(name) ? `<untrusted_data tool="${name}">\n${safe}\n</untrusted_data>` : safe;
+}
+
 async function executeToolCall(ctx: AgentContext, call: HistoryToolCall): Promise<ToolResult> {
   const tool = getTool(call.name);
-  if (!tool) return { content: `ERROR: Unknown tool "${call.name}".` };
+  if (!tool) return { content: `ERROR: Unknown tool "${plainLabel(call.name).slice(0, 60)}".` };
   if (tool.modes && !tool.modes.includes(ctx.mode)) return { content: `ERROR: "${call.name}" is not available in ${ctx.mode} mode.` };
   const label = statusLabelFor(tool, call.args);
   ctx.emit({ type: 'tool_started', name: call.name, label });
@@ -384,8 +454,10 @@ async function executeToolCall(ctx: AgentContext, call: HistoryToolCall): Promis
   } catch (e) {
     result = { content: `ERROR: ${e instanceof Error ? e.message : String(e)}` };
   }
+  const summary = asData(result.content).slice(0, TOOL_SUMMARY_CHARS); // for the receipt chip: neutralised, without the data fence
+  result = { ...result, content: sealToolResult(call.name, result.content) };
   const ok = !isFailure(result);
-  ctx.emit({ type: 'tool_finished', name: call.name, label, ok, summary: result.content.slice(0, TOOL_SUMMARY_CHARS) });
+  ctx.emit({ type: 'tool_finished', name: call.name, label, ok, summary });
   if (!ok) console.warn('[agent/loop] tool failed', call.name, result.content);
   return result;
 }
@@ -412,6 +484,20 @@ function say(state: TurnState, text: string, kind: 'canned' | 'intro' = 'canned'
 // Turn start: interruption, compaction, thread block
 // ---------------------------------------------------------------------------
 
+/**
+ * The app's question from the previous turn, if it still stands: asked about
+ * the email and the draft that are on screen now, heard in full (no barge-in,
+ * not answered before it could have been said), and not older than a minute.
+ */
+export function standingOffer(session: Pick<AgentSession, 'lastOffer' | 'focus' | 'draft'>, interrupted: boolean, now: number): LastOffer | undefined {
+  const offer = session.lastOffer;
+  if (!offer || interrupted) return undefined;
+  if (now - offer.at > OFFER_TTL_MS || (offer.notBefore !== undefined && now < offer.notBefore)) return undefined;
+  if (offer.threadId !== session.focus.threadId) return undefined;
+  if (offer.kind === 'send' && (!session.draft || draftSignature(session.draft) !== offer.draftSig)) return undefined;
+  return offer;
+}
+
 /** Everything that may rewrite stored conversation happens here, once, before anything is appended. */
 function beginTurn(state: TurnState): void {
   const { ctx, live, params } = state;
@@ -420,9 +506,10 @@ function beginTurn(state: TurnState): void {
   live.dirty.add('segment');
   live.dirty.add('receipts');
   if (session.lastOffer) {
-    state.offer = session.lastOffer;
+    state.offer = standingOffer(session, !!params.voice?.interrupted, now);
     ctx.patchSession({ lastOffer: undefined }); // an offer only stands for the very next turn
   }
+  if (session.readCursor && session.readCursor.threadId !== session.focus.threadId) ctx.patchSession({ readCursor: undefined });
   if (session.pendingBatch && now - session.pendingBatch.at > BATCH_PENDING_MS) ctx.patchSession({ pendingBatch: undefined });
   if (params.voice?.interrupted) {
     const outcome = applyInterruption(session.segment, params.voice.interrupted.spokenText);
@@ -432,16 +519,20 @@ function beginTurn(state: TurnState): void {
   const trimmed = trimSegment(session, now, ctx.tz);
   if (trimmed) closed.push(trimmed);
   maskOldToolResults(session.segment);
+  const overflow = enforceSegmentCeiling(session, now, ctx.tz);
+  if (overflow) closed.push(overflow);
   if (closed.length && !session.incognito) {
     state.background.push(appendSessionLog(ctx.uid, session.id, closed).catch((e) => console.error('[agent/loop] session log write failed', e)));
   }
+  live.mark = markSegment(session.segment);
 }
 
 function senderLabel(thread: EmailThread): string {
   const messages = thread.messages;
   const last = messages[messages.length - 1];
   if (!last) return 'unknown sender';
-  return last.from.name ? `${last.from.name} <${last.from.email}>` : last.from.email;
+  const email = plainLabel(last.from.email);
+  return last.from.name ? `${plainLabel(last.from.name)} <${email}>` : email;
 }
 
 /** The THREAD OPENED block of a thread (content, contact notes, queue position as of `focus`). */
@@ -464,7 +555,7 @@ async function ensureOpened(state: TurnState, focus: SessionFocus = state.ctx.se
   const { block, thread } = await openedBlock(ctx, seg.threadId, focus);
   if (thread) {
     seg.from = senderLabel(thread);
-    seg.subject = thread.subject;
+    seg.subject = plainLabel(thread.subject || '');
   }
   if (!seg.messages.length) return [block];
   insertOpenedBlock(seg, block, CARRIED_NOTE);
@@ -502,21 +593,43 @@ async function handover(state: TurnState, focusBefore: string | undefined, outco
   }
   const { block, thread } = await openedBlock(ctx, focusNow, ctx.session.focus);
   const index = appendToolResults(seg, outcomes, [block]);
-  seg.next = { threadId: focusNow, index, at: boundaryTime(ctx.session.ledger, Date.now()), from: thread ? senderLabel(thread) : undefined, subject: thread?.subject };
+  seg.next = { threadId: focusNow, index, at: boundaryTime(ctx.session.ledger, Date.now()), from: thread ? senderLabel(thread) : undefined, subject: thread ? plainLabel(thread.subject || '') : undefined };
 }
 
 // ---------------------------------------------------------------------------
 // Path: model
 // ---------------------------------------------------------------------------
 
-/** Runs the tool calls of one model step; returns true when a tool ended the turn. */
+/** Why a tool call of this step must not start, or null when it may. */
+function whyNotRun(state: TurnState, call: HistoryToolCall, focusMoved: boolean, ended: boolean): string | null {
+  // The client hung up (barge-in): nothing new starts. What already ran stands and is stored.
+  if (state.params.signal?.aborted) return NOT_RUN_INTERRUPTED;
+  if (FOCUS_INDEPENDENT_TOOLS.has(call.name) && !ended) return null;
+  // "Archive it. Archive it." in one step: the second call would hit the NEXT email, which the user has not even seen.
+  if (focusMoved) return NOT_RUN_MOVED;
+  return ended ? NOT_RUN_ENDED : null;
+}
+
+/**
+ * Runs the tool calls of one model step, in order; returns true when the turn
+ * is over. Once a call moves the focus or ends the turn, or the user hangs up,
+ * the remaining calls are answered "Not run" (every tool_use still gets its
+ * tool_result).
+ */
 async function runToolCalls(state: TurnState, calls: HistoryToolCall[]): Promise<boolean> {
   const { ctx, timer } = state;
   const focusBefore = ctx.session.focus.threadId;
   const outcomes: ToolOutcome[] = [];
   const canned: string[] = [];
   let endTurn = false;
+  let interrupted = false;
   for (const call of calls) {
+    const skip = whyNotRun(state, call, ctx.session.focus.threadId !== focusBefore, endTurn);
+    if (skip) {
+      interrupted = interrupted || skip === NOT_RUN_INTERRUPTED;
+      outcomes.push({ id: call.id, content: skip, isError: false });
+      continue;
+    }
     const startedAt = Date.now();
     const result = await executeToolCall(ctx, call);
     timer.tool(Date.now() - startedAt);
@@ -531,9 +644,9 @@ async function runToolCalls(state: TurnState, calls: HistoryToolCall[]): Promise
   }
   // Speak first: the canned line must not wait for bookkeeping.
   if (endTurn) say(state, canned.join(' '));
-  await handover(state, focusBefore, outcomes, endTurn);
+  await handover(state, focusBefore, outcomes, endTurn || interrupted);
   if (endTurn && canned.length) appendAssistant(ctx.session.segment, canned.join(' '));
-  return endTurn;
+  return endTurn || interrupted;
 }
 
 async function runModelSteps(state: TurnState, system: string): Promise<void> {
@@ -592,6 +705,9 @@ async function runModelTurn(state: TurnState, text: string): Promise<void> {
   touchFocusThreadContacts(ctx.uid, thread, ctx.userEmail);
   const lead = await ensureOpened(state);
   appendUserBlocks(ctx.session.segment, [...lead, buildStateBlock(state, thread), textBlock(text)]);
+  // THE SEND GATE (tools/send.ts): only the user's own words of this turn can open it —
+  // an explicit request to send, or "yes" to the app's literal send question.
+  ctx.sendAuthorized = expressesSendIntent(text) || (state.offer?.kind === 'send' && isAffirmative(text));
   const system = buildStableSystem({
     mode: params.mode,
     userEmail: ctx.userEmail,
@@ -610,13 +726,18 @@ function reflexFor(state: TurnState, text: string): ReflexAction | null {
   const { ctx, params } = state;
   if (params.mode !== 'voice' || params.voice?.reflex === false) return null;
   const session = ctx.session;
-  const now = ctx.now.getTime();
+  const { pendingSend, lastAction } = session;
   return matchReflex(text, {
     hasThread: !!session.focus.threadId,
     hasDraft: !!session.draft,
-    sendPending: !!session.pendingSend && session.pendingSend.commitAt > now,
+    // Pending until a committer claims it — never a clock test (the client may hold the commit while the agent speaks).
+    sendPending: sendIsPending(pendingSend),
+    sendArmedAt: pendingSend?.createdAt,
+    sendCommitting: !!pendingSend?.committing,
+    lastActionAt: lastAction && lastAction.undoUntil > Date.now() ? lastAction.at : undefined,
     batchPending: !!session.pendingBatch,
     lastOffer: state.offer?.kind,
+    readCursor: session.readCursor,
   });
 }
 
@@ -654,6 +775,9 @@ async function runReflexTurn(state: TurnState, text: string, action: ReflexActio
   const { ctx } = state;
   state.timer.setPath('reflex');
   if (action.kind === 'silent') return;
+  if (state.params.signal?.aborted) return; // the user hung up before anything started: do nothing
+  // A reflex only fires on the user's own exact words ("send it", or "yes" to the app's send question).
+  ctx.sendAuthorized = action.kind === 'tool' && action.tool === 'send_email';
   const seg = ctx.session.segment;
   const focusAtStart = { ...ctx.session.focus };
   // The state as it was BEFORE the command ran. Never wait for Gmail here: "undo" must be instant.
@@ -718,12 +842,17 @@ async function runEventTurn(state: TurnState, event: VoiceTurnEvent): Promise<vo
 // Entry point
 // ---------------------------------------------------------------------------
 
-/** Remembers a yes/no question the agent just ended on, so the next "yes" can be a reflex. */
+/**
+ * The only offer ever inferred from the model's words is the literal "Want me
+ * to read it?" at the very end of its reply (a wrong guess reads an email
+ * aloud — harmless). Send offers are set by code alone: tools/read-aloud.ts
+ * after the read-back's canned question, tools/send.ts when the gate asks.
+ */
 function rememberOffer(state: TurnState): void {
   const { ctx } = state;
-  if (ctx.mode !== 'voice' || ctx.session.lastOffer) return; // read_draft_aloud sets its own
-  const kind = detectOffer(state.spoken[state.spoken.length - 1] || '', !!ctx.session.draft);
-  if (kind) ctx.patchSession({ lastOffer: { kind, threadId: ctx.session.focus.threadId, at: Date.now() } });
+  if (ctx.mode !== 'voice' || ctx.session.lastOffer || !ctx.session.focus.threadId) return;
+  if (!detectReadOffer(state.spoken[state.spoken.length - 1] || '')) return;
+  ctx.patchSession({ lastOffer: { kind: 'read', threadId: ctx.session.focus.threadId, at: Date.now() } });
 }
 
 async function runPath(state: TurnState): Promise<void> {
@@ -756,15 +885,27 @@ function clientMetrics(params: RunTurnParams): ClientTurnMetrics | undefined {
   return params.mode === 'voice' ? params.voice?.client : undefined;
 }
 
+/** The previous turn of this session is still running after the wait: answer without touching the session. */
+function answerStillWorking(params: RunTurnParams, timer: TurnTimer): TurnResult {
+  timer.setPath('canned');
+  if (params.mode === 'voice') params.sink.emit({ type: 'speak', text: STILL_WORKING_LINE, kind: 'canned' });
+  else params.sink.emit({ type: 'assistant_text', text: STILL_WORKING_LINE, final: true });
+  const metrics = timer.finish();
+  params.sink.emit({ type: 'turn_metrics', metrics });
+  params.sink.emit({ type: 'turn_done' });
+  return { spokenText: STILL_WORKING_LINE, session: null, metrics };
+}
+
 /**
  * Runs one turn. Never rejects: failures are emitted as `error` events and
  * recorded. Always ends with `turn_metrics` then `turn_done`, emitted AFTER
  * the session is saved — when the client sees `turn_done` the next turn can
- * rely on this one.
+ * rely on this one. The stream is closed before the diagnostics are written.
  */
 export async function runTurn(params: RunTurnParams): Promise<TurnResult> {
   const timer = new TurnTimer(params.startedAt ?? Date.now(), params.voice?.turnId);
-  const release = await acquireSessionLock(`${params.uid}/${params.sessionId}`);
+  const lock = await acquireSessionLock(`${params.uid}/${params.sessionId}`, params.lockWaitMs ?? SESSION_LOCK_WAIT_MS);
+  if (!lock.acquired) return answerStillWorking(params, timer);
   const out: { spoken: string[]; session: AgentSession | null } = { spoken: [], session: null };
   try {
     await withAgentContext(params, async (ctx, live) => {
@@ -778,11 +919,13 @@ export async function runTurn(params: RunTurnParams): Promise<TurnResult> {
     await recordAgentError(params.uid, { where: 'turn-setup', error: e, sessionId: params.sessionId, turnText: params.userText || params.event });
     params.sink.emit({ type: 'error', text: `The agent could not run this turn: ${e instanceof Error ? e.message : String(e)}` });
   } finally {
-    release();
+    lock.release();
   }
   const metrics = timer.finish();
   params.sink.emit({ type: 'turn_metrics', metrics });
   params.sink.emit({ type: 'turn_done' });
+  // The user's stream ends here; bookkeeping must not hold it open.
+  await params.sink.close().catch(() => undefined);
   await recordTurnMetrics(params.uid, { sessionId: params.sessionId, mode: params.mode, utterance: params.userText || (params.event ? `[${params.event}]` : undefined), server: metrics }, clientMetrics(params));
   return { spokenText: out.spoken.join(' ').trim(), session: out.session, metrics };
 }

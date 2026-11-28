@@ -1256,6 +1256,37 @@ export interface FullGmailDraft {
   references?: string;
 }
 
+/** One draft by its id (null when Gmail no longer has it — sent or deleted). Addresses come back bare. */
+export async function getDraftById(accessToken: string, draftId: string): Promise<FullGmailDraft | null> {
+  const response = await fetch(`${GMAIL_API_BASE}/drafts/${encodeURIComponent(draftId)}?format=full`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error(`Failed to read draft ${draftId} (${response.status})`);
+  const data = (await response.json()) as { message?: { threadId?: string; payload?: { headers?: { name: string; value: string }[] } } };
+  const payload = data.message?.payload;
+  const headers = payload?.headers || [];
+  const addresses = (name: string): string[] =>
+    getHeader(headers, name).split(',').map((a) => (/<([^>]+)>/.exec(a)?.[1] || a).trim()).filter(Boolean);
+  const { text, html } = extractBody(payload);
+  const subject = getHeader(headers, 'Subject');
+  const inReplyTo = getHeader(headers, 'In-Reply-To');
+  const references = getHeader(headers, 'References');
+  const type: FullGmailDraft['type'] = inReplyTo || references ? 'reply' : /^fwd?:/i.test(subject) ? 'forward' : 'new';
+  return {
+    id: draftId,
+    threadId: type === 'new' ? undefined : data.message?.threadId,
+    subject,
+    to: addresses('To'),
+    cc: addresses('Cc'),
+    bcc: addresses('Bcc'),
+    body: (text || html.replace(/<[^>]*>/g, ' ')).trim(),
+    type,
+    inReplyTo: inReplyTo || undefined,
+    references: references || undefined,
+  };
+}
+
 // Get full draft details for a specific thread (including body for editing)
 // Optimized: First find draft by threadId using minimal format, then fetch full details only for matching draft
 export async function getDraftForThread(accessToken: string, threadId: string): Promise<FullGmailDraft | null> {

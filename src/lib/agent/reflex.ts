@@ -10,7 +10,7 @@
  * "archive it and snooze the next" — goes to the model.
  */
 import type { SnoozeOptionId } from '@/lib/snooze-options';
-import type { LastOffer } from './types';
+import type { LastOffer, ReadCursor } from './types';
 
 export type ReflexAction =
   | { kind: 'tool'; tool: string; args: Record<string, unknown> }
@@ -22,11 +22,20 @@ export type ReflexAction =
 export interface ReflexState {
   hasThread: boolean;
   hasDraft: boolean;
-  /** A send is inside its undo window. */
+  /** A send has not been claimed by a committer yet (types.ts sendIsPending); never a clock test. */
   sendPending: boolean;
+  /** When that send was armed. */
+  sendArmedAt?: number;
+  /** A committer has claimed the send: "undo" still goes to undo_send, which answers truthfully ("too late"). */
+  sendCommitting?: boolean;
+  /** When the last undoable action happened — only while its undo window is still open. */
+  lastActionAt?: number;
   /** A batch preview is waiting for confirmation: every word must reach the model. */
   batchPending: boolean;
+  /** The app's literal question that still stands for this turn (loop.ts standingOffer), if any. */
   lastOffer?: LastOffer['kind'];
+  /** Where a capped read-aloud of the email on screen stopped. */
+  readCursor?: Pick<ReadCursor, 'which' | 'messageId' | 'nextPart'>;
 }
 
 export const MAX_REFLEX_WORDS = 6;
@@ -46,11 +55,14 @@ export function normalizeUtterance(text: string): string {
 const ARCHIVE = /^archive( (it|this|that)( (one|email|message))?| (the|this|that) (email|message))?$/;
 const NEXT = /^(skip|skip (it|this|that)( one)?|move on|(go to |move to |on to )?(the )?next( (one|email|message))?)$/;
 const PREVIOUS = /^(back|go back|(go )?back one|(go to |go back to )?(the )?previous( (one|email|message))?)$/;
-const UNDO = /^(undo|undo (it|that|this)|undo (the )?send|unsend( it)?|take (it|that) back)$/;
+const UNDO = /^(undo|undo (it|that|this)|take (it|that) back)$/;
+const UNDO_SEND = /^(undo (the |that )?send|unsend( it| that)?|dont send( it| that)?|do not send( it| that)?)$/;
+const UNDO_ACTION = /^undo (the |that )?(archive|archiving|snooze|star|move|last one|last action)$/;
+const KEEP_READING = /^(keep reading|keep going|continue|continue reading|go on|read on|read the rest|read more)$/;
 const READ = /^read (it|this|that|this one|the email|the message)( (to me|out loud|aloud))?$/;
 const READ_DRAFT = /^(read (it|that|the draft|my draft) back( to me)?|read (the|my) draft( (to me|out loud|aloud))?)$/;
 const SEND = /^((yes |yeah |yep )?(go ahead and )?send( (it|that|this))?( off| now)?|send the (email|reply|draft))$/;
-const YES = /^(yes|yeah|yep|yup|sure|go ahead|do it|go for it|sounds good|yes do it)$/;
+const YES = /^(yes|yeah|yep|yup|sure|go ahead|do it|go for it|sounds good|looks good|yes do it|yes go ahead)$/;
 const NO = /^(no|nope|nah|not now|not yet|no thanks|dont)$/;
 const STOP = /^(stop|stop talking|cancel|never mind|nevermind|wait|hold on|pause|quiet|be quiet)$/;
 const SNOOZE = /^snooze( (it|this|that))?( (until|till|til|to|for))? (.+)$/;
@@ -83,13 +95,25 @@ function answerToOffer(yes: boolean, state: ReflexState): ReflexAction | null {
   return state.hasThread ? tool('read_email_aloud', { which: 'latest' }) : null;
 }
 
+/**
+ * "stop" / "wait" / "cancel". While a send is pending the voice client handles
+ * these itself (it calls POST /api/agent/action {kind:'undo_send'} without a
+ * turn); this branch is for a typed turn, or a client that did not.
+ */
 function stopAction(utterance: string, state: ReflexState): ReflexAction | null {
-  // Right after a send, "stop" / "wait" / "cancel" means: do not send it.
   if (state.sendPending) return tool('undo_send');
   // With a draft on screen "cancel" may mean "discard it": the model decides.
   if (state.hasDraft && /^(cancel|never ?mind)$/.test(utterance)) return null;
   if (state.lastOffer) return null;
   return { kind: 'silent' };
+}
+
+/** A bare "undo" reverses the NEWER of a pending send and the last action still inside its window. */
+function undoAction(state: ReflexState): ReflexAction {
+  if (state.sendCommitting && state.lastActionAt === undefined) return tool('undo_send');
+  const sendAt = state.sendPending ? state.sendArmedAt ?? 0 : -1;
+  const actionAt = state.lastActionAt ?? -1;
+  return tool(sendAt >= 0 && sendAt >= actionAt ? 'undo_send' : 'undo_last_action');
 }
 
 function threadAction(utterance: string, state: ReflexState): ReflexAction | null {
@@ -99,6 +123,10 @@ function threadAction(utterance: string, state: ReflexState): ReflexAction | nul
   if (PREVIOUS.test(utterance)) return tool('go_to_previous_email');
   // With a draft on screen "read it" is ambiguous (the email or the draft): the model decides.
   if (READ.test(utterance)) return state.hasDraft ? null : tool('read_email_aloud', { which: 'latest' });
+  if (KEEP_READING.test(utterance) && state.readCursor) {
+    const { which, messageId, nextPart } = state.readCursor;
+    return tool('read_email_aloud', { which, ...(messageId ? { message_id: messageId } : {}), from_part: nextPart });
+  }
   const snooze = SNOOZE.exec(utterance);
   const preset = snooze ? snoozePreset(snooze[snooze.length - 1]) : null;
   return preset ? tool('snooze_email', { snooze_until: preset }) : null;
@@ -110,25 +138,52 @@ export function matchReflex(text: string, state: ReflexState): ReflexAction | nu
   const utterance = normalizeUtterance(text);
   if (!utterance || utterance.split(' ').length > MAX_REFLEX_WORDS) return null;
   if (STOP.test(utterance)) return stopAction(utterance, state);
-  if (UNDO.test(utterance)) return tool(state.sendPending ? 'undo_send' : 'undo_last_action');
+  if (UNDO_SEND.test(utterance)) return tool('undo_send');
+  if (UNDO_ACTION.test(utterance)) return tool('undo_last_action');
+  if (UNDO.test(utterance)) return undoAction(state);
   if (state.lastOffer && (YES.test(utterance) || NO.test(utterance))) return answerToOffer(YES.test(utterance), state);
   if (SEND.test(utterance)) return state.hasDraft && !state.sendPending ? tool('send_email', { confirm: 'confirmed' }) : null;
   if (READ_DRAFT.test(utterance)) return state.hasDraft ? tool('read_draft_aloud') : null;
   return threadAction(utterance, state);
 }
 
+const READ_OFFER = /^(want|would you like) me to read (it|this|that)( to you| out loud| aloud)?\?$/i;
+
 /**
- * Did the agent just end on a yes/no question the reflex layer can answer?
- * 'send' after a draft read-back ("Send it, or change something?"), 'read'
- * after an offer to read. Checked on the last sentence only.
+ * Did the agent's reply END with the literal offer to read the email? (The
+ * 'send' offer is never inferred from what the model said: only the app's own
+ * canned questions set it — tools/read-aloud.ts, tools/send.ts.)
  */
-export function detectOffer(spoken: string, hasDraft: boolean): LastOffer['kind'] | undefined {
+export function detectReadOffer(spoken: string): boolean {
   const sentences = spoken.trim().match(/[^.!?]+[.!?]+/g) || [];
-  const last = (sentences[sentences.length - 1] || '').trim();
-  if (!last.endsWith('?')) return undefined;
-  if (hasDraft && /\bsend\b/i.test(last)) return 'send';
-  if (/\bread (it|this|that|the (email|message|whole thing))\b/i.test(last)) return 'read';
-  return undefined;
+  return READ_OFFER.test((sentences[sentences.length - 1] || '').trim());
+}
+
+const AFFIRMATIVE = /^(yes|yeah|yep|yup|sure|go ahead|do it|go for it|sounds good|looks good|yes do it|yes go ahead|correct|thats right)$/;
+const NEGATED = /\b(dont|do not|not|never|wait|hold|stop|cancel|shouldnt|cant|cannot)\b/;
+const SEND_VERB = '(send|ship|fire)( (it|that|this|them|the (email|reply|draft|message|response)|my (reply|draft|email|message)))?( (off|out|now|then|right away|right now))*';
+const SEND_COMMAND = new RegExp(`^((yes|yeah|yep|sure|great|perfect|good|fine|looks good|sounds good|thats (good|fine|great|perfect)|go ahead( and)?|and|now|then) )*${SEND_VERB}$`);
+const SEND_AT_END = new RegExp(`\\b(and|then) ${SEND_VERB}$`);
+const MAX_SEND_COMMAND_WORDS = 40;
+
+/** "yes", "go ahead", "looks good" — an answer that only means something next to the question it answers. */
+export function isAffirmative(text: string): boolean {
+  return AFFIRMATIVE.test(normalizeUtterance(text));
+}
+
+/**
+ * THE SEND GATE's test of the user's own words (tools/send.ts): did THIS
+ * utterance ask to send? A command ("send it", "yes send it", "looks good,
+ * send it off") or a request that ends in one ("reply that I'm in and send
+ * it"). Questions about sending and anything negated ("don't send it yet") do
+ * not count. Deliberately narrow: a miss costs one "Send it to …?" question,
+ * a false hit sends mail.
+ */
+export function expressesSendIntent(text: string): boolean {
+  const utterance = normalizeUtterance(text);
+  if (!utterance || utterance.split(' ').length > MAX_SEND_COMMAND_WORDS || NEGATED.test(utterance)) return false;
+  if (/\?\s*$/.test(text.trim())) return false;
+  return SEND_COMMAND.test(utterance) || SEND_AT_END.test(utterance);
 }
 
 /**

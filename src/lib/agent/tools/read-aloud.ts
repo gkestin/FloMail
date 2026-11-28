@@ -12,21 +12,20 @@ import type { EmailDraft, EmailMessage, EmailThread } from '@/types';
 import { displayName } from '@/lib/intelligence/heuristics';
 import { sentMessages } from '../intro-text';
 import { messageBodyText } from '../prompt';
-import { splitParagraphs, stripQuotedAndSignature, wordCount } from '../text';
-import type { AgentContext, AgentTool, SpeakKind, ToolResult } from '../types';
+import { draftSignature } from '../memory';
+import { plainLabel, splitParagraphs, stripQuotedAndSignature, wordCount } from '../text';
+import type { AgentContext, AgentTool, ToolResult } from '../types';
 import { currentDraft } from './draft';
 import { describeThread, fail, isToolResult, requireFocusThread, stringArg } from './helpers';
 
-/** Hard stop for one read-aloud (≈ 12 minutes of speech); the rest stays on screen. */
-const MAX_READ_CHARS = 12_000;
+/** At most this many spoken parts per call (each ≤ 900 characters); "keep reading" continues from there. */
+export const MAX_PARTS_PER_READ = 40;
 export const SEND_OR_CHANGE = 'Send it, or change something?';
+export const KEEP_READING_LINE = "That's the first part — say 'keep reading' for the rest.";
+/** ~ speaking rate, to estimate when a read-back's closing question is heard. */
+const MS_PER_WORD = 330;
 
-export interface SpokenPart {
-  text: string;
-  kind: SpeakKind;
-}
-
-/** Pure: what is spoken for one message — its paragraphs, then one line per attachment. */
+/** Pure: what is spoken for one message — its paragraphs (never longer than 900 characters), then one line per attachment. */
 export function messageParts(message: Pick<EmailMessage, 'body' | 'bodyHtml' | 'attachments'>): string[] {
   const body = stripQuotedAndSignature(messageBodyText(message as EmailMessage)).trim();
   const attachments = (message.attachments || []).map((a) => `Attachment: ${a.filename}.`);
@@ -51,32 +50,52 @@ function parseWhich(value: string | undefined): Which {
   return value === 'all' || value === 'first' ? value : 'latest';
 }
 
-interface ReadTotals {
-  words: number;
+export interface ReadPart {
+  text: string;
+  message: EmailMessage;
+  /** Index within its message, and that message's total. */
+  part: number;
   parts: number;
-  truncated: boolean;
 }
 
-/** Emits the parts of one message as `speak {kind:'email'}` events; returns false once the size cap is hit. */
-function speakMessage(ctx: AgentContext, thread: EmailThread, message: EmailMessage, totals: ReadTotals, budget: { chars: number }, label?: string): boolean {
-  const parts = messageParts(message);
-  for (let i = 0; i < parts.length; i++) {
-    if (budget.chars - parts[i].length < 0 && totals.parts > 0) {
-      totals.truncated = true;
-      return false;
-    }
-    budget.chars -= parts[i].length;
+/** Pure: every part of the selected messages, in reading order. */
+export function readPlan(messages: EmailMessage[]): ReadPart[] {
+  return messages.flatMap((message) => {
+    const texts = messageParts(message);
+    return texts.map((text, part) => ({ text, message, part, parts: texts.length }));
+  });
+}
+
+/** Pure: the slice one call speaks — at most 40 parts from `fromPart` — and where the next call resumes. */
+export function readWindow(plan: ReadPart[], fromPart: number): { window: ReadPart[]; nextPart: number | null } {
+  const start = Math.min(Math.max(0, Math.floor(fromPart) || 0), plan.length);
+  const window = plan.slice(start, start + MAX_PARTS_PER_READ);
+  const end = start + window.length;
+  return { window, nextPart: end < plan.length ? end : null };
+}
+
+function fromPartArg(args: Record<string, unknown>): number {
+  const value = typeof args.from_part === 'string' ? Number.parseInt(args.from_part, 10) : args.from_part;
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+}
+
+function speakWindow(ctx: AgentContext, thread: EmailThread, window: ReadPart[], several: boolean): number {
+  let words = 0;
+  window.forEach((item, i) => {
+    const who = displayName(item.message.from);
+    const newMessage = i === 0 || window[i - 1].message.id !== item.message.id;
+    // Several messages: say whose turn it is. One message: the intro already did.
+    if (several && newMessage) ctx.emit({ type: 'speak', text: `From ${who}:`, kind: 'canned' });
     ctx.emit({
       type: 'speak',
-      text: parts[i],
+      text: item.text,
       kind: 'email',
-      ref: { threadId: thread.id, messageId: message.id, part: i, parts: parts.length },
-      ...(i === 0 && label ? { label } : {}),
+      ref: { threadId: thread.id, messageId: item.message.id, part: item.part, parts: item.parts },
+      ...(i === 0 ? { label: `Reading ${who}'s message` } : {}),
     });
-    totals.words += wordCount(parts[i]);
-    totals.parts += 1;
-  }
-  return true;
+    words += wordCount(item.text);
+  });
+  return words;
 }
 
 async function readEmailAloud(ctx: AgentContext, args: Record<string, unknown>): Promise<ToolResult> {
@@ -86,23 +105,23 @@ async function readEmailAloud(ctx: AgentContext, args: Record<string, unknown>):
   const messageId = stringArg(args, 'message_id');
   const picked = pickMessages(thread, which, messageId);
   if (!picked.length) return fail(messageId ? `No message ${messageId} in this thread.` : 'This thread has no messages to read.');
-  const totals: ReadTotals = { words: 0, parts: 0, truncated: false };
-  const budget = { chars: MAX_READ_CHARS };
-  for (const message of picked) {
-    const who = displayName(message.from);
-    // Several messages: say whose turn it is. One message: the intro already did.
-    if (picked.length > 1) ctx.emit({ type: 'speak', text: `From ${who}:`, kind: 'canned' });
-    if (!speakMessage(ctx, thread, message, totals, budget, `Reading ${who}'s message`)) break;
-  }
-  if (!totals.parts) {
+  const plan = readPlan(picked);
+  if (!plan.length) {
     return { content: 'The message has no readable text (it may be images only). Told the user.', endTurn: true, spoken: 'There is no readable text in this one — it may be all images.' };
   }
-  if (totals.truncated) ctx.emit({ type: 'speak', text: 'That is the first part of a long message; the rest is on screen.', kind: 'canned' });
+  const fromPart = fromPartArg(args);
+  const { window, nextPart } = readWindow(plan, fromPart);
+  if (!window.length) return { content: 'Nothing left to read: that was the end of the message.', endTurn: true, spoken: 'That was the end of it.' };
+  const words = speakWindow(ctx, thread, window, picked.length > 1);
+  // Where "keep reading" resumes; cleared when the whole text has been handed to the speaker.
+  ctx.patchSession({ readCursor: nextPart === null ? undefined : { threadId: thread.id, which, messageId, nextPart, at: Date.now() } });
   const scope = picked.length > 1 ? `${picked.length} messages` : which === 'first' ? 'the first message' : 'the latest message';
-  ctx.log({ kind: 'read', label: `Read ${scope} of ${describeThread(thread)} aloud (${totals.words} words)`, threadId: thread.id });
+  ctx.log({ kind: 'read', label: `Read ${fromPart ? 'more of ' : ''}${scope} of ${describeThread(thread)} aloud (${words} words)`, threadId: thread.id });
+  const more = nextPart === null ? '' : ` Stopped at part ${nextPart} of ${plan.length}; "keep reading" (read_email_aloud with from_part=${nextPart}) continues.`;
   return {
-    content: `Reading ${totals.words} words aloud (${scope}, word for word from the source${totals.truncated ? '; cut at the length limit' : ''}); the user can interrupt.`,
+    content: `Reading ${words} words aloud (${scope}, word for word from the source); the user can interrupt.${more}`,
     endTurn: true,
+    ...(nextPart === null ? {} : { spoken: KEEP_READING_LINE }),
   };
 }
 
@@ -119,10 +138,15 @@ function joinNames(names: string[]): string {
   return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 }
 
+/** "Sarah Chen and bob" — how a list of recipient addresses is said. */
+export function spokenRecipients(addresses: string[], thread: EmailThread | null): string {
+  return joinNames(addresses.map((a) => plainLabel(nameFor(a, thread))));
+}
+
 /** Pure: what is spoken for a draft — who it goes to (the safety check before a send), then the body. */
 export function draftParts(draft: EmailDraft, thread: EmailThread | null): string[] {
-  const to = joinNames(draft.to.map((a) => nameFor(a, thread)));
-  const cc = draft.cc?.length ? `, copying ${joinNames(draft.cc.map((a) => nameFor(a, thread)))}` : '';
+  const to = spokenRecipients(draft.to, thread);
+  const cc = draft.cc?.length ? `, copying ${spokenRecipients(draft.cc, thread)}` : '';
   const subject = draft.type === 'reply' ? '' : ` Subject: ${draft.subject}.`;
   const attachments = (draft.attachments || []).map((a) => `Attachment: ${a.filename}.`);
   return [`To ${to}${cc}.${subject}`, ...splitParagraphs((draft.body || '').trim()), ...attachments];
@@ -132,18 +156,23 @@ async function readDraftAloud(ctx: AgentContext): Promise<ToolResult> {
   const current = await currentDraft(ctx);
   if (!current) return fail('There is no draft right now. Call prepare_draft first.');
   const thread = ctx.session.focus.threadId ? await ctx.getFocusThread() : null;
-  const parts = draftParts(current.draft, thread);
+  const all = draftParts(current.draft, thread);
+  const parts = all.slice(0, MAX_PARTS_PER_READ);
   parts.forEach((text, i) => {
     ctx.emit({
       type: 'speak',
       text,
       kind: 'draft',
-      ref: { threadId: current.draft.threadId, part: i, parts: parts.length },
+      ref: { threadId: current.draft.threadId, part: i, parts: all.length },
       ...(i === 0 ? { label: 'Reading your draft' } : {}),
     });
   });
+  if (all.length > parts.length) ctx.emit({ type: 'speak', text: 'The rest of the draft is on screen.', kind: 'canned' });
   const words = parts.reduce((n, p) => n + wordCount(p), 0);
-  ctx.patchSession({ lastOffer: { kind: 'send', threadId: current.draft.threadId, at: ctx.now.getTime() } });
+  // The app's own literal question, about exactly this draft: the only way a bare "yes" may send (types.ts LastOffer).
+  const heardInMs = words * MS_PER_WORD;
+  const now = Date.now();
+  ctx.patchSession({ lastOffer: { kind: 'send', threadId: ctx.session.focus.threadId, draftSig: draftSignature(current.draft), at: now + heardInMs, notBefore: now + heardInMs / 2 } });
   return {
     content: `Reading the draft aloud (${words} words, word for word), then asking "${SEND_OR_CHANGE}". The user can interrupt.`,
     endTurn: true,
@@ -160,6 +189,7 @@ export const readEmailAloudTool: AgentTool = {
     properties: {
       which: { type: 'string', enum: ['latest', 'all', 'first'], description: 'Which message(s): the latest (default), all in order, or the first.' },
       message_id: { type: 'string', description: 'A specific message id from the thread block (overrides `which`).' },
+      from_part: { type: 'integer', minimum: 0, description: 'Continue a long read from this part (the previous result names it). Use for "keep reading" / "go on".' },
     },
     required: [],
   },
