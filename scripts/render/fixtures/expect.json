@@ -303,5 +303,16 @@
       "receiving this"
     ],
     "attachments": []
+  },
+  "23-link-before-slow-image": {
+    "style": "conversational",
+    "speak": [
+      "Your parcel could not be delivered."
+    ],
+    "mute": [
+      "evil.example/reschedule",
+      "https://"
+    ],
+    "attachments": []
   }
 }

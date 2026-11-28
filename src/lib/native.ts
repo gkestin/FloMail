@@ -29,12 +29,28 @@ export function nativePlatform(): NativePlatform {
   return p === 'ios' || p === 'android' ? p : 'web';
 }
 
+/** What openExternal opens (mail hands it URLs; a javascript: or data: URL is never navigated to). */
+const EXTERNAL_SCHEMES = new Set(['http:', 'https:', 'mailto:', 'tel:', 'sms:']);
+
+function externalScheme(url: string): boolean {
+  try {
+    return EXTERNAL_SCHEMES.has(new URL(url, typeof window !== 'undefined' ? window.location.href : 'https://localhost/').protocol);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Open a URL outside the web view. Native: SFSafariViewController / system
  * browser (required for Google OAuth, which refuses embedded web views).
  * Web: same-tab navigation when `sameTabOnWeb` is set, otherwise a new tab.
+ * Only http(s), mailto, tel and sms URLs are opened.
  */
 export async function openExternal(url: string, opts: { sameTabOnWeb?: boolean } = {}): Promise<void> {
+  if (!externalScheme(url)) {
+    console.warn('[native] openExternal refused a URL scheme');
+    return;
+  }
   if (isNative()) {
     try {
       const { Browser } = await import('@capacitor/browser');

@@ -54,7 +54,8 @@ function EmailBodyContent({ message, loadAttachment, directImages, theme, onVert
     <div className="fm-body" data-style={doc.style}>
       {event && <CalendarCard event={event} />}
       {analysis ? (
-        <EmailFrame message={message} analysis={analysis} loadAttachment={loadAttachment} directImages={directImages} theme={theme} onVerticalScroll={onVerticalScroll} />
+        // keyed by message: a frame's state (theme choice, image consent, height, cid: blobs) is one message's
+        <EmailFrame key={message.id} message={message} analysis={analysis} loadAttachment={loadAttachment} directImages={directImages} theme={theme} onVerticalScroll={onVerticalScroll} />
       ) : (
         <PlainBody doc={doc} />
       )}

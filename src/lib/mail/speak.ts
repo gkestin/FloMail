@@ -111,15 +111,22 @@ function shortZone(tz: string): string {
 
 const BOILERPLATE_LINE = /^(join|meeting id|passcode|password|dial|tap to join|one tap mobile|find your local number|-+|_+|=+|.*:~:~.*|invitation from|view your event|reply for|learn more|more options|you are receiving|to stop receiving|forwarding this invitation|.*google calendar.*|microsoft teams meeting|join on your computer|meeting options|need help\?)/i;
 
-export function spokenBlocks(doc: MailDoc, opts: { attachments?: { filename: string; mimeType: string }[]; calendar?: CalendarEvent | null; tz?: string; fromName?: string; fromEmail?: string; toName?: string; subject?: string } = {}): { blocks: SpokenBlock[]; images: number } {
-  const norm = (t: string): string => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-  const subject = norm((opts.subject || '').replace(/^\s*((re|fwd?|fw|aw|tr|wg)\s*:\s*)+/i, ''));
-  let subjectSkipped = false;
-  const sender = (opts.fromName || '').toLowerCase().replace(/[^\p{L}\p{N} ]/gu, '').trim();
-  const isSenderAlt = (alt: string): boolean => {
-    const a = alt.toLowerCase().replace(/[^\p{L}\p{N} ]/gu, '').trim();
-    return !!sender && !!a && (a === sender || sender.includes(a) || a.includes(sender)) && a.length <= sender.length + 12;
-  };
+export interface SpokenOptions {
+  attachments?: { filename: string; mimeType: string }[];
+  calendar?: CalendarEvent | null;
+  /**
+   * The event came as an .ics file (its part has no iTIP `method` parameter — an attached invite.ics, a
+   * booking's calendar file), not as an invitation: a note, then the body as usual.
+   */
+  calendarAttached?: boolean;
+  tz?: string;
+  fromName?: string;
+  fromEmail?: string;
+  toName?: string;
+  subject?: string;
+}
+
+export function spokenBlocks(doc: MailDoc, opts: SpokenOptions = {}): { blocks: SpokenBlock[]; images: number } {
   if (doc.reaction) return { blocks: [{ kind: 'paragraph', text: `Reacted with ${doc.reaction}.` }], images: 0 };
   const out: SpokenBlock[] = [];
   let images = 0;
@@ -133,73 +140,136 @@ export function spokenBlocks(doc: MailDoc, opts: { attachments?: { filename: str
     const desc = (ev.description || '')
       .split(/\n+/)
       .map((l) => l.trim())
-      .filter((l) => l && !BOILERPLATE_LINE.test(l) && !/https?:\/\//.test(l) && !(l.length <= 60 && /^\+?\d[\d\s,#*-]{6,}$/.test(l)) && !contactOnly(l));
-    for (const p of desc.slice(0, 6)) out.push({ kind: 'paragraph', text: p });
-    // The invitation's HTML body repeats the event; only attachments are added below.
-  } else {
-    const buttons = doc.blocks.filter((b) => b.kind === 'button' && SPOKEN_ZONES.has(b.zone)).length;
-    let lastHeading = '';
-    for (const b of doc.blocks) {
-      if (!SPOKEN_ZONES.has(b.zone)) continue;
-      switch (b.kind) {
-        case 'paragraph': {
-          // punctuation-only lines ("·", "|") are layout; a line that is only contact details (an
-          // address, "Name <address>", a phone number) is something to look at, not to hear
-          const t = b.text.replace(/\bmailto:/gi, '');
-          if (!/[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(t) || contactOnly(t)) break;
-          // the reader's own name and postal address (a receipt's "Ship to"), and fields with no value
-          if (isOwnDetails(t, opts.toName) || NO_VALUE.test(t.trim())) break;
-          out.push({ kind: 'paragraph', text: teaser(t), source: b });
-          warnLinks(b, out, opts.fromEmail);
-          break;
-        }
-        case 'heading':
-          lastHeading = b.text;
-          // The first heading that repeats the subject: the card already shows it and the intro says it.
-          if (!subjectSkipped && subject && sameTitle(norm(b.text), subject)) {
-            subjectSkipped = true;
-            break;
-          }
-          if (b.text.trim()) out.push({ kind: 'heading', text: b.text, source: b });
-          break;
-        case 'list_item':
-          if (b.text.trim()) out.push({ kind: 'list_item', text: b.text, source: b });
-          warnLinks(b, out, opts.fromEmail);
-          break;
-        case 'table': {
-          const t = tableSentences(b);
-          if (t) out.push({ kind: 'table', text: t, source: b });
-          break;
-        }
-        case 'image':
-          if (b.alt && !isMeaninglessAlt(b.alt) && b.alt !== lastHeading && !isSenderAlt(b.alt) && !/\b(logo|icon)$/i.test(b.alt)) out.push({ kind: 'image', text: `Image: ${b.alt.replace(/[.!]$/, '')}.`, source: b });
-          else if ((b.width ?? 100) >= 48 || b.width === undefined) images++;
-          break;
-        case 'button':
-          if (buttons <= 3 && b.text.trim() && b.text.length <= 50) out.push({ kind: 'note', text: `Button: ${b.text.replace(/[.!]$/, '')}.`, source: b });
-          break;
-        case 'forward_header': {
-          const who = b.meta?.fromName || b.meta?.from;
-          const when = friendlyDate(b.meta?.date);
-          const subj = b.meta?.subject;
-          out.push({ kind: 'note', text: `Forwarded message${who ? ` from ${who}` : ''}${when ? `, sent ${when}` : ''}${subj ? `: ${subj.replace(/[.!]$/, '')}` : ''}.`, source: b });
-          break;
-        }
-        case 'code': {
-          const n = b.text.split('\n').length;
-          out.push({ kind: 'note', text: `A preformatted block, ${n} ${n === 1 ? 'line' : 'lines'}.`, source: b });
-          break;
-        }
-        default:
-          break;
-      }
+      .filter((l) => l && !BOILERPLATE_LINE.test(l) && !/https?:\/\//.test(l) && !(l.length <= 60 && /^\+?\d[\d\s,#*-]{6,}$/.test(l)) && !contactOnly(l))
+      .slice(0, 6);
+    const body = bodyBlocks(doc, opts);
+    // A real invitation's body repeats the event (Google / Outlook write its When, Where, Guests and
+    // description again): the note and the description are what is read. Anything else — a published event
+    // (bookings, tickets), an .ics attached to a note, a body that says more than the event — is read after
+    // the note, with the description lines the body does not already hold.
+    if (!opts.calendarAttached && INVITATION_METHODS.has(ev.method || '') && bodyCovered(body.blocks, ev, opts.tz)) {
+      for (const p of desc) out.push({ kind: 'paragraph', text: p });
+    } else {
+      const said = normWords(body.blocks.map((b) => b.text).join(' '));
+      for (const p of desc) if (!said.includes(normWords(p))) out.push({ kind: 'paragraph', text: p });
+      out.push(...body.blocks);
+      images = body.images;
     }
+  } else {
+    const body = bodyBlocks(doc, opts);
+    out.push(...body.blocks);
+    images = body.images;
   }
   const tidied = tidy(out);
   // Mail that is only pictures: its preview text (the preheader) is the one line that says what it is.
   // (Only when nothing else has words — alt texts that say what the pictures are win.)
   if (doc.preheader && !tidied.some((b) => b.kind !== 'note') && doc.preheader.length <= 200) tidied.unshift({ kind: 'paragraph', text: doc.preheader });
   return { blocks: tidied, images };
+}
+
+/** iTIP methods of an invitation (an update is a REQUEST with a higher SEQUENCE). */
+const INVITATION_METHODS = new Set(['REQUEST', 'CANCEL', 'ADD']);
+
+const normWords = (t: string): string => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+
+/** An invitation's own vocabulary: dates, zones, the card's labels, RSVP rows, function words. */
+const INVITE_WORDS = new Set(
+  (
+    'january february march april may june july august september october november december jan feb mar apr jun jul aug sep sept oct nov dec ' +
+    'monday tuesday wednesday thursday friday saturday sunday mon tue tues wed thu thur thurs fri sat sun today tomorrow ' +
+    'time zone eastern central mountain pacific atlantic alaska hawaii standard daylight gmt utc est edt cst cdt mst mdt pst pdt bst cet cest ' +
+    'when where who what location place room guests guest organizer organiser attendees attendee optional required calendar event events meeting ' +
+    'invitation invitations invited invite invites updated update changed canceled cancelled cancellation removed rescheduled ' +
+    'join view details more options reply rsvp yes maybe accept accepted decline declined tentative going all day ' +
+    'the and for with from has have been this that you your are was will its'
+  ).split(' '),
+);
+
+const wordsOf = (t: string): string[] => t.slice(0, 20_000).toLowerCase().match(/\p{L}{3,}/gu) || [];
+
+/** An invitation's body says nothing the event does not (its When / Where / Guests / description, the invite's own words). */
+function bodyCovered(body: SpokenBlock[], ev: CalendarEvent, tz?: string): boolean {
+  const known = new Set(wordsOf([ev.summary, ev.description, ev.location, ev.organizer?.name, ev.organizer?.email, ev.recurrence, ev.tzid, tz, ...ev.attendees.flatMap((a) => [a.name, a.email])].filter(Boolean).join(' ')));
+  let total = 0;
+  let novel = 0;
+  for (const b of body)
+    for (const w of wordsOf(b.text)) {
+      total++;
+      if (!known.has(w) && !INVITE_WORDS.has(w)) novel++;
+    }
+  return novel <= 3 || novel <= total * 0.2;
+}
+
+/** The sender's own blocks (body and forwards) as spoken, and the pictures that have no words. */
+function bodyBlocks(doc: MailDoc, opts: SpokenOptions): { blocks: SpokenBlock[]; images: number } {
+  const subject = normWords((opts.subject || '').replace(/^\s*((re|fwd?|fw|aw|tr|wg)\s*:\s*)+/i, ''));
+  let subjectSkipped = false;
+  const sender = (opts.fromName || '').toLowerCase().replace(/[^\p{L}\p{N} ]/gu, '').trim();
+  const isSenderAlt = (alt: string): boolean => {
+    const a = alt.toLowerCase().replace(/[^\p{L}\p{N} ]/gu, '').trim();
+    return !!sender && !!a && (a === sender || sender.includes(a) || a.includes(sender)) && a.length <= sender.length + 12;
+  };
+  const out: SpokenBlock[] = [];
+  let images = 0;
+  const buttons = doc.blocks.filter((b) => b.kind === 'button' && SPOKEN_ZONES.has(b.zone)).length;
+  let lastHeading = '';
+  for (let i = 0; i < doc.blocks.length; i++) {
+    const b = doc.blocks[i];
+    if (!SPOKEN_ZONES.has(b.zone)) continue;
+    switch (b.kind) {
+      case 'paragraph': {
+        // punctuation-only lines ("·", "|") are layout; a line that is only contact details (an
+        // address, "Name <address>", a phone number) is something to look at, not to hear
+        const t = b.text.replace(/\bmailto:/gi, '');
+        if (!/[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(t) || contactOnly(t)) break;
+        // the reader's own name and postal address (a receipt's "Ship to"), and fields with no value
+        if (isOwnDetails(t, opts.toName) || NO_VALUE.test(t.trim())) break;
+        out.push({ kind: 'paragraph', text: doc.style === 'designed' ? teaser(t, b, doc.blocks[i + 1]) : t, source: b });
+        warnLinks(b, out, opts.fromEmail);
+        break;
+      }
+      case 'heading':
+        lastHeading = b.text;
+        // The first heading that repeats the subject: the card already shows it and the intro says it.
+        if (!subjectSkipped && subject && sameTitle(normWords(b.text), subject)) {
+          subjectSkipped = true;
+          break;
+        }
+        if (b.text.trim()) out.push({ kind: 'heading', text: b.text, source: b });
+        break;
+      case 'list_item':
+        if (b.text.trim()) out.push({ kind: 'list_item', text: b.text, source: b });
+        warnLinks(b, out, opts.fromEmail);
+        break;
+      case 'table': {
+        const t = tableSentences(b);
+        if (t) out.push({ kind: 'table', text: t, source: b });
+        break;
+      }
+      case 'image':
+        if (b.alt && !isMeaninglessAlt(b.alt) && b.alt !== lastHeading && !isSenderAlt(b.alt) && !/\b(logo|icon)$/i.test(b.alt)) out.push({ kind: 'image', text: `Image: ${b.alt.replace(/[.!]$/, '')}.`, source: b });
+        else if ((b.width ?? 100) >= 48 || b.width === undefined) images++;
+        break;
+      case 'button':
+        if (buttons <= 3 && b.text.trim() && b.text.length <= 50) out.push({ kind: 'note', text: `Button: ${b.text.replace(/[.!]$/, '')}.`, source: b });
+        break;
+      case 'forward_header': {
+        const who = b.meta?.fromName || b.meta?.from;
+        const when = friendlyDate(b.meta?.date);
+        const subj = b.meta?.subject;
+        out.push({ kind: 'note', text: `Forwarded message${who ? ` from ${who}` : ''}${when ? `, sent ${when}` : ''}${subj ? `: ${subj.replace(/[.!]$/, '')}` : ''}.`, source: b });
+        break;
+      }
+      case 'code': {
+        const n = b.text.split('\n').length;
+        out.push({ kind: 'note', text: `A preformatted block, ${n} ${n === 1 ? 'line' : 'lines'}.`, source: b });
+        break;
+      }
+      default:
+        break;
+    }
+  }
+  return { blocks: out, images };
 }
 
 /**
@@ -236,14 +306,37 @@ function isOwnDetails(t0: string, toName?: string): boolean {
   return low === name || (low.startsWith(`${name} `) && low.length <= name.length + 30);
 }
 
-/** A digest's teaser cut mid-word ("…He's a big vo..."): end it at its last full sentence, or drop the fragment. */
-function teaser(t: string): string {
-  const m = /\s(\S{1,15})(\.{3}|…)\s*$/.exec(t.slice(-40));
-  if (!m) return t;
-  const body = t.slice(0, t.length - (t.slice(-40).length - m.index));
+/**
+ * A digest's teaser cut off ("…He's a big vo...", then "Read more"): end it at its last full sentence, or
+ * drop the fragment. Called for designed mail only, and it trims only a real teaser — the paragraph carries
+ * a link or is followed by one, or the fragment is not a whole word. "Not sure about catering yet..." in a
+ * note is how people write, and is read as written.
+ */
+function teaser(t: string, b: MailBlock, next: MailBlock | undefined): string {
+  const tail = t.slice(-40);
+  const m = /\s(\S{1,15})(\.{3}|…)\s*$/.exec(tail);
+  // a fragment that ends a sentence ("…for over a decade....") is a whole sentence
+  if (!m || /[.!?]$/.test(m[1])) return t;
+  if (!(b.links?.length || linkLike(next) || partialWord(m[1]) || DANGLING.has(m[1].toLowerCase()))) return t;
+  const body = t.slice(0, t.length - (tail.length - m.index));
   const lastStop = Math.max(body.lastIndexOf('. '), body.lastIndexOf('! '), body.lastIndexOf('? '));
   if (lastStop > body.length * 0.4) return body.slice(0, lastStop + 1);
   return `${body.trimEnd()}…`;
+}
+
+/** What follows a teaser: a button, a linked image, a short line that is a link, or navigation ("Read more", "2 comments"). */
+function linkLike(b: MailBlock | undefined): boolean {
+  return !!b && (b.kind === 'button' || !!b.href || b.zone === 'nav' || (!!b.links?.length && b.text.length <= 60));
+}
+
+/** Short words a sentence can end on before "..." (anything else of 1–3 letters is a word cut short: "a big vo..."). */
+const SHORT_WORDS = new Set('a i an as at be by do go he hi if in is it me my no of oh ok on or so to up us we yes yet you too two one now new how who why all any and are but can did for get got had has her him his its let may not our out own say see she the try use was way'.split(' '));
+
+/** Words no sentence ends on: "Print and attach the label to the..." in a digest is cut off mid-sentence. */
+const DANGLING = new Set('the a an to of and or but nor with for in on at by from into onto about over under than as what which whose that this these those your our their his her its my is are was were will would can could should has have had'.split(' '));
+
+function partialWord(w: string): boolean {
+  return /^\p{L}{1,3}$/u.test(w) && !SHORT_WORDS.has(w.toLowerCase());
 }
 
 /** Near-equal titles ("Your Peacock sign-in" vs "A new device signed in to Peacock"): most words shared. */

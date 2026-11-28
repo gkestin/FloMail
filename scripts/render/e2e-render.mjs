@@ -156,6 +156,27 @@ console.log('▶ fixed-width promo zooms to fit (fx:16)');
   await ctx.close();
 }
 
+console.log('▶ links are checked before the images finish loading (fx:23)');
+{
+  // the map image is never answered: the frame's load event never fires, as on a slow proxy
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  await ctx.route(/slow-map/, () => {});
+  const page = await ctx.newPage();
+  await page.goto(`${server.url}/dev/render-lab?id=${encodeURIComponent('fx:23-link-before-slow-image')}&solo=thread&w=390&token=${token}`);
+  await page.waitForFunction(() => window.__fmLab?.ready === true, null, { timeout: 180_000 });
+  await page.waitForSelector('iframe[data-testid="fm-email-frame"]', { timeout: 30_000 });
+  const f = await (await page.$('iframe[data-testid="fm-email-frame"]')).contentFrame();
+  const a = await f.waitForSelector('a[data-fm-suspicious]', { timeout: 30_000 });
+  await page.waitForTimeout(300);
+  const state = await f.evaluate(() => document.readyState);
+  check('the frame is still waiting for its image (no load event yet)', state !== 'complete', state);
+  check('its clicks are already wired', await f.evaluate(() => document.documentElement.hasAttribute('data-fm-wired')));
+  await a.click();
+  await page.waitForTimeout(300);
+  check('a mismatched link is checked before the frame has loaded', !!(await page.$('[role="dialog"][aria-label="Check this link"]')));
+  await ctx.close();
+}
+
 console.log('▶ links (fx:13)');
 {
   const { ctx, page } = await open('fx:13-link-mismatch');

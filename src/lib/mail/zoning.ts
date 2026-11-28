@@ -385,7 +385,7 @@ function finePrint(blocks: MailBlock[], run: number[]): void {
     const t = b.text.trim();
     const hits = (t.slice(0, 4000).match(OFFER_TERMS) || []).length;
     const footnote = /^([*†‡§¶]+|\d{1,2}(?=[A-Z])|\(\d{1,2}\))\s*/.test(t);
-    if (hits >= 2 || (hits >= 1 && (footnote || b.small || (t.length > 160 && (t.match(new RegExp(LEGAL.source, 'gi')) || []).length >= 2)))) b.zone = 'footer';
+    if (hits >= 2 || (hits >= 1 && (footnote || b.small || (t.length > 160 && (t.match(LEGAL_ALL) || []).length >= 2)))) b.zone = 'footer';
   }
 }
 
@@ -470,6 +470,8 @@ function footer(blocks: MailBlock[], run: number[], designed: boolean): void {
 const STRONG = /©|\bcopyright\b|\ball rights reserved\b|\btrademarks? (of|are)\b|\bor its affiliates\b|\bmember fdic\b|\bis not a bank\b|\ba subsidiary of\b|\bis a service provider (of|for)\b|\bsubject to credit approval\b|\bunsubscribe\b|\bp\.?o\.? box \d/i;
 /** Legal register: offers' fine print, card and bank disclosures, sales tax, eligibility. */
 const LEGAL = /\b(llc|inc\.|ltd|n\.a\.|bank|terms|conditions|subject to|eligib\w*|offer (is |valid|ends|expires)|apr\b|credit|issued by|services? provided by|affiliates?|trademarks?|sales tax|restrictions|void where|not valid|may (vary|change|be withdrawn)|at (its|our) (sole )?discretion|privacy|consent|regulat\w+|license[ds]?|disclosure)\b/i;
+/** LEGAL for counting (String.match with a global regex restarts at 0 each time: safe to share). */
+const LEGAL_ALL = new RegExp(LEGAL.source, 'gi');
 
 /**
  * Designed mail often ends in pages of legal text with a few plain sentences mixed in, which the
@@ -481,24 +483,29 @@ function legalTail(blocks: MailBlock[], run: number[]): void {
   const live = run.filter((i) => AUTHOR.has(blocks[i].zone) || blocks[i].zone === 'footer' || blocks[i].zone === 'nav');
   const total = live.reduce((n, i) => n + blocks[i].text.length, 0);
   if (total < 200) return;
+  // structureFrom[k]: a heading, table or button of the author's at or after k (one pass, not one per anchor)
+  const structureFrom: boolean[] = new Array(live.length + 1).fill(false);
+  for (let k = live.length - 1; k >= 0; k--) {
+    const x = blocks[live[k]];
+    structureFrom[k] = structureFrom[k + 1] || ((x.kind === 'heading' || x.kind === 'table' || x.kind === 'button') && AUTHOR.has(x.zone));
+  }
   let seen = 0;
   for (let k = 0; k < live.length; k++) {
     const b = blocks[live[k]];
     const start = seen;
     seen += b.text.length;
-    if ((start < total * 0.4 && k < live.length * 0.5) || !AUTHOR.has(b.zone) || !STRONG.test(b.text)) continue;
+    if ((start < total * 0.4 && k < live.length * 0.5) || !AUTHOR.has(b.zone) || structureFrom[k] || !STRONG.test(b.text)) continue;
     // the anchor itself must look like a footer, not an article that mentions "unsubscribe"
     const unsubOnly = !STRONG.test(b.text.replace(/\bunsubscribe\b/gi, ''));
     if (unsubOnly ? !(b.small || footerScore(b.text) >= 2 || b.text.length <= 120) : !(b.text.length <= 400 || b.small || footerScore(b.text) >= 2)) continue;
     const rest = live.slice(k);
-    if (rest.some((i) => ['heading', 'table', 'button'].includes(blocks[i].kind) && AUTHOR.has(blocks[i].zone))) continue;
     let legal = 0;
     let all = 0;
     for (const i of rest) {
       const x = blocks[i];
       const t = x.text;
       all += t.length;
-      const legalWords = (t.match(new RegExp(LEGAL.source, 'gi')) || []).length;
+      const legalWords = (t.slice(0, 4000).match(LEGAL_ALL) || []).length;
       if (x.zone !== 'body' && x.zone !== 'forward') legal += t.length;
       else if (x.small || ((footerScore(t) > 0 || STRONG.test(t)) && t.length <= 300) || legalWords >= 3 || (legalWords >= 1 && t.length <= 120)) legal += t.length;
     }

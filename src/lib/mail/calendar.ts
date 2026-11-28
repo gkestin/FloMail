@@ -187,6 +187,37 @@ function rruleText(rule: string): string | undefined {
 
 const JOIN_RE = /https:\/\/(?:[\w-]+\.)?(?:zoom\.us\/j\/[^\s<>"]+|meet\.google\.com\/[a-z-]+|teams\.microsoft\.com\/l\/meetup-join\/[^\s<>"]+|teams\.live\.com\/meet\/[^\s<>"]+|[\w-]+\.webex\.com\/[^\s<>"]+|whereby\.com\/[^\s<>"]+|around\.co\/[^\s<>"]+)/i;
 
+/**
+ * A conference X-property's value as a Join link only when it is an https: link to a known meeting host
+ * (JOIN_RE, from its first character). The sender writes it, and the card's Join button opens it.
+ */
+function meetingUrl(raw: string): string | undefined {
+  const u = raw.trim();
+  let url: URL;
+  try {
+    url = new URL(u);
+  } catch {
+    return undefined;
+  }
+  if (url.protocol !== 'https:' || url.username || url.password) return undefined;
+  const m = JOIN_RE.exec(u);
+  if (!m || m.index !== 0) return undefined;
+  try {
+    return new URL(m[0]).host === url.host ? url.href : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The host a Join link goes to ("zoom.us", "meet.google.com"), shown on the button. */
+export function joinHost(joinUrl: string): string {
+  try {
+    return new URL(joinUrl).host.replace(/^www\./, '');
+  } catch {
+    return '';
+  }
+}
+
 export function parseCalendar(ics: string | undefined, method?: string): CalendarEvent | null {
   if (!ics || !/BEGIN:VEVENT/i.test(ics)) return null;
   const lines = unfold(ics);
@@ -225,7 +256,7 @@ export function parseCalendar(ics: string | undefined, method?: string): Calenda
   const description = get('DESCRIPTION') ? unescape(get('DESCRIPTION')!.value) : undefined;
   const location = get('LOCATION') ? unescape(get('LOCATION')!.value) : undefined;
   const xJoin = props.find((p) => /^X-(GOOGLE-CONFERENCE|MICROSOFT-SKYPETEAMSMEETINGURL|MICROSOFT-ONLINEMEETINGCONFLINK)$/.test(p.name))?.value;
-  const joinUrl = xJoin || (location && JOIN_RE.exec(location)?.[0]) || (description && JOIN_RE.exec(description)?.[0]) || undefined;
+  const joinUrl = (xJoin && meetingUrl(xJoin)) || (location && JOIN_RE.exec(location)?.[0]) || (description && JOIN_RE.exec(description)?.[0]) || undefined;
   const rrule = get('RRULE')?.value;
   return {
     method: (method || cal || '').toUpperCase() || undefined,

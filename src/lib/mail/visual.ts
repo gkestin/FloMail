@@ -40,7 +40,7 @@ export interface VisualOptions {
 }
 
 /** The only data-fm-* attributes that may enter the frame: the analyzer's (senders' are stripped in clean()). */
-const ANALYZER_ATTRS = new Set(['data-fm-zone', 'data-fm-body', 'data-fm-mixed']);
+const ANALYZER_ATTRS = new Set(['data-fm-zone', 'data-fm-body']);
 /** Set by the hooks below, never taken from the input. */
 const HOOK_ATTRS = ['data-fm-suspicious', 'data-fm-blocked', 'data-fm-cid'];
 

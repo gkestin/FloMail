@@ -13,7 +13,7 @@ import type { BatchPreviewItem, InboxBrief } from '@/lib/agent/types';
 import { FLASH_MS, visibleNotes, type VoiceCard, type VoiceNote } from '@/lib/agent/view-model';
 import type { RevealStore } from '@/lib/voice/store';
 import { useReveal } from '@/lib/voice/session';
-import { messageView, type MessageView } from '@/lib/agent/read-plan';
+import { introText, messageView, type MessageView } from '@/lib/agent/read-plan';
 import { ReaderBlocks, useAttachmentLoader } from '@/components/mail/ReaderBlocks';
 import { EmailBody } from '@/components/mail/EmailBody';
 import { useModalSheet } from '@/components/mail/EmailFrame';
@@ -318,13 +318,8 @@ export const EmailCardContent = memo(function EmailCardContent({ model, card, dr
   useEffect(() => {
     const el = previewRef.current;
     if (!paragraphs || !introKey || !el) return;
-    const flat = paragraphs.flat();
-    const starts: number[] = [];
-    let at = 0;
-    for (const sentence of flat) {
-      starts.push(at);
-      at += sentence.length + 1;
-    }
+    // where each lit sentence starts in the intro's text (the same join as paragraphText: ". " / ", " / " ")
+    const { starts } = introText(planBlocks ?? []);
     let lit = -1;
     const apply = (): void => {
       const r = reveals.get(introKey);

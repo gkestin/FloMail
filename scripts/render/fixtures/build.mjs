@@ -482,5 +482,15 @@ add(
   ),
 );
 
+// 23 — A mismatched link above a remote image that is slow to load: the frame's load event waits for the
+// image, but the link must already go through the check (e2e-render stalls the image to prove it).
+add(
+  '23-link-before-slow-image',
+  message(
+    base('Parcel Desk <notice@parcel-desk.example>', 'greg@example.com', 'Your parcel is waiting', 'Sat, 28 Nov 2026 09:30:00 +0000', 'slow23'),
+    leaf('text/html', `<p>Hello,</p><p>Your parcel could not be delivered. Reschedule at <a href="https://evil.example/reschedule">www.parcel-desk.example/reschedule</a> today.</p><p><img src="https://img.parcel-desk.example/slow-map.png" width="320" height="180" alt="Map of the depot"></p><p>Thank you.</p>`),
+  ),
+);
+
 for (const [name, text] of Object.entries(fixtures)) fs.writeFileSync(path.join(out, `${name}.eml`), text);
 console.log(`wrote ${Object.keys(fixtures).length} fixtures to ${path.relative(process.cwd(), out)}`);

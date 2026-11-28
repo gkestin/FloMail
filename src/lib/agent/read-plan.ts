@@ -31,7 +31,12 @@ import type { MailBlock, MailDoc } from '@/lib/mail/types';
 import { sentMessages } from './text';
 
 export const READ_PLAN_VERSION = 1 as const;
-/** No sentence of a plan is longer than this (long text without punctuation is cut at a clause or a space). */
+/**
+ * The splitter's soft cap for plan sentences (src/lib/voice/text.ts SentenceChunker): text that reaches no
+ * sentence end within 4× this is cut at a clause or a space before it. It is not a hard maximum — a
+ * sentence that does end within 4× the cap is kept whole, and so is the text's last sentence up to 2× the
+ * cap when it ends in terminal punctuation.
+ */
 export const MAX_SENTENCE_CHARS = 200;
 
 export interface ReadBlock {
@@ -219,7 +224,9 @@ function countedImages(doc: MailDoc, message: PlanMessage): { body: MailBlock[];
 export function messageBlocks(message: PlanMessage, options: MessageBlockOptions = {}): { blocks: ReadBlock[]; images: number } {
   const doc = analyzeMessage(message);
   const calendar = message.calendar ? parseCalendar(message.calendar, message.calendarMethod) : null;
-  const spoken = spokenBlocks(doc, { calendar, tz: options.tz, fromName: message.from?.name, fromEmail: message.from?.email, toName: message.to?.[0]?.name, subject: message.subject });
+  // An invitation's part carries its iTIP method (RFC 6047); an .ics file attached to a message does not.
+  const calendarAttached = !!calendar && !message.calendarMethod;
+  const spoken = spokenBlocks(doc, { calendar, calendarAttached, tz: options.tz, fromName: message.from?.name, fromEmail: message.from?.email, toName: message.to?.[0]?.name, subject: message.subject });
   const blocks: ReadBlock[] = [];
   for (const b of spoken.blocks) {
     const rb = toReadBlock(b);
@@ -430,12 +437,44 @@ export function wordsFrom(plan: Pick<ReadPlan, 'messages'>, place: ReadPlace): n
   return all.slice(at).reduce((n, p) => n + countWords(sentenceAt(plan, p) || ''), 0);
 }
 
-/** The text of the plan's paragraphs (with headings and list items), joined with single spaces (what an intro reads "verbatim"). */
+/** The text of the plan's paragraphs, headings and list items as one text (what an intro reads "verbatim"; see introText). */
 export function paragraphText(plan: Pick<ReadPlan, 'messages'>, message = 0): string {
-  const m = plan.messages[message];
-  if (!m) return '';
-  return m.blocks
-    .filter((b) => b.kind === 'paragraph' || b.kind === 'heading' || b.kind === 'list_item')
-    .flatMap((b) => b.sentences)
-    .join(' ');
+  return introText(plan.messages[message]?.blocks ?? []).text;
+}
+
+const INTRO_KINDS = new Set<ReadBlock['kind']>(['paragraph', 'heading', 'list_item']);
+
+/** Ends in . ! ? … : ; or , (before any closing quotes or brackets): the next piece follows with a space. */
+function endsClause(s: string): boolean {
+  let i = s.length - 1;
+  while (i >= 0 && `"'”’)]`.includes(s[i])) i--;
+  return i >= 0 && '.!?…:;,'.includes(s[i]);
+}
+
+/**
+ * The sentences an intro reads verbatim (paragraphs, headings and list items, in order) joined into one
+ * text, with each sentence's start offset in it — the voice card lights the sentence being heard from the
+ * audio clock's character count. A piece without closing punctuation (a heading, a list item, "Hi Greg") is
+ * followed by ". " — ", " between list items — so TTS does not run it into the next sentence; inside a block,
+ * a piece followed by a lower-case one is a long sentence the splitter cut, and is joined with a space.
+ */
+export function introText(blocks: Pick<ReadBlock, 'kind' | 'sentences'>[]): { text: string; starts: number[] } {
+  let text = '';
+  let last = '';
+  const starts: number[] = [];
+  let prevKind: ReadBlock['kind'] | null = null;
+  for (const b of blocks) {
+    if (!INTRO_KINDS.has(b.kind)) continue;
+    b.sentences.forEach((s, si) => {
+      if (text) {
+        if (endsClause(last) || (si > 0 && /^\p{Ll}/u.test(s))) text += ' ';
+        else text += si === 0 && b.kind === 'list_item' && prevKind === 'list_item' ? ', ' : '. ';
+      }
+      starts.push(text.length);
+      text += s;
+      last = s;
+    });
+    if (b.sentences.length) prevKind = b.kind;
+  }
+  return { text, starts };
 }

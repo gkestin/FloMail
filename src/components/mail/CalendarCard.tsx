@@ -4,11 +4,12 @@
  * An invitation as a card above the email (Gmail / Outlook style, docs/RENDERING.md §8): title,
  * when (absolute times in the viewer's zone, with the organizer's when it differs; all-day and
  * floating times as written, in no zone — whenText handles both), where / join link, organizer,
- * guests, recurrence, and Updated / Canceled states. Display only — answering an invitation is an
+ * guests, recurrence, and Updated / Canceled states. The Join button names the host it opens (calendar.ts
+ * accepts only https: links to known meeting hosts). Display only — answering an invitation is an
  * action and lives elsewhere. CalendarSummary is its compact form for the voice card and reading view.
  */
 import type { CalendarEvent } from '@/lib/mail/calendar';
-import { whenText } from '@/lib/mail/calendar';
+import { joinHost, whenText } from '@/lib/mail/calendar';
 import { openExternal } from '@/lib/native';
 
 /** "America/New_York" → "Eastern Time" (falls back to the city). */
@@ -70,12 +71,13 @@ export function CalendarSummary({ event }: { event: CalendarEvent }) {
         <button
           type="button"
           className="fm-rcal-join"
+          title={event.joinUrl}
           onClick={(e) => {
             e.stopPropagation(); // the card's body tap opens the reading view
             void openExternal(event.joinUrl!);
           }}
         >
-          Join
+          Join <span style={{ opacity: 0.7 }}>{joinHost(event.joinUrl)}</span>
         </button>
       )}
     </span>
@@ -106,8 +108,8 @@ export function CalendarCard({ event }: { event: CalendarEvent }) {
         {event.organizer && <span>Organizer: {event.organizer.name || event.organizer.email}</span>}
         {guests > 0 && <span>{guests} {guests === 1 ? 'guest' : 'guests'}</span>}
         {event.joinUrl && (
-          <button type="button" onClick={() => void openExternal(event.joinUrl!)} className="ml-auto px-3 py-1 rounded-md" style={{ background: 'rgba(124,180,255,.18)', color: '#a9cdff' }}>
-            Join
+          <button type="button" title={event.joinUrl} onClick={() => void openExternal(event.joinUrl!)} className="ml-auto px-3 py-1 rounded-md" style={{ background: 'rgba(124,180,255,.18)', color: '#a9cdff' }}>
+            Join <span style={{ opacity: 0.7 }}>{joinHost(event.joinUrl)}</span>
           </button>
         )}
       </div>

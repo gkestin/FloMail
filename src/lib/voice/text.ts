@@ -3,6 +3,7 @@
  * finished", the streaming sentence chunker and the speech-only sanitizer
  * (docs/UX-INTENT.md "Reading rules": no markdown, no URLs read out).
  */
+import { URL_IN_TEXT } from '../mail/patterns';
 
 /** Normalized word tokens: lower-case, punctuation stripped, apostrophes kept inside words. */
 export function words(text: string): string[] {
@@ -651,7 +652,7 @@ export function normalizeForSpeech(text: string): string {
 
 // Links. A URL standing alone is "there's a link"; inside a sentence it is "a link to mybank.example" (its site),
 // or "a link" for shorteners, click trackers and raw IPs ("verify your account at a link to mybank.example within 24 hours").
-const URL_IN_TEXT = /<?(?:https?:\/\/|www\.)[^\s<>()]*[^\s<>().,!?;:'"]>?/gi;
+// URL_IN_TEXT (src/lib/mail/patterns.ts) is shared with the reader's host chips, so what is shown and said agree.
 const LINK_OPEN = '';
 const LINK_CLOSE = '';
 const LINK_SLOT = /([^]*)/g;

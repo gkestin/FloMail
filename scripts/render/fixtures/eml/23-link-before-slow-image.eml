@@ -1,0 +1,13 @@
+MIME-Version: 1.0
+From: Parcel Desk <notice@parcel-desk.example>
+To: greg@example.com
+Subject: Your parcel is waiting
+Date: Sat, 28 Nov 2026 09:30:00 +0000
+Message-ID: <slow23@fixtures.flomail.test>
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+<p>Hello,</p><p>Your parcel could not be delivered. Reschedule at <a href=
+=3D"https://evil.example/reschedule">www.parcel-desk.example/reschedule</a>=
+ today.</p><p><img src=3D"https://img.parcel-desk.example/slow-map.png" wid=
+th=3D"320" height=3D"180" alt=3D"Map of the depot"></p><p>Thank you.</p>

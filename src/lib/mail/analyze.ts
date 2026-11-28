@@ -8,19 +8,20 @@ import { footerScore, isForwardLine, isHeaderCluster, isAttribution } from './le
 import { analyzePlain } from './plain';
 import type { MailBlock, MailDoc } from './types';
 
-export type AnalyzableMessage = Pick<EmailMessage, 'body' | 'bodyHtml'> & Partial<Pick<EmailMessage, 'id' | 'subject' | 'from' | 'listUnsubscribe' | 'reaction'>>;
+export type AnalyzableMessage = Pick<EmailMessage, 'body' | 'bodyHtml'> & Partial<Pick<EmailMessage, 'id' | 'subject' | 'from' | 'listUnsubscribe' | 'reaction' | 'bodyFromHtml'>>;
 
 const CACHE = new Map<string, { doc: MailDoc & { html?: HtmlAnalysis }; bytes: number }>();
 const CACHE_MAX = 64;
 /** The memo is bounded by size too: a few multi-megabyte newsletters must not fill a 512 MiB instance. */
 const CACHE_MAX_BYTES = 12_000_000;
-const CACHE_SKIP_BYTES = 600_000;
+const CACHE_SKIP_BYTES = 1_200_000;
 let cacheBytes = 0;
 /**
- * HTML beyond this is not analyzed (Gmail clips messages over 102 KB; real mail rarely passes 300 KB).
- * parse5 closes whatever the cut leaves open.
+ * HTML beyond this is not analyzed (Gmail clips messages over 102 KB; the real corpus peaks at 242 KB).
+ * parse5 closes whatever the cut leaves open. Analysis is linear: ≈ 1 s here for the worst shapes,
+ * and every input this size is memoized (CACHE_SKIP_BYTES is above it), so it is paid once.
  */
-export const MAX_HTML_CHARS = 1_500_000;
+export const MAX_HTML_CHARS = 600_000;
 const MAX_TEXT_CHARS = 500_000;
 const SERVER = typeof window === 'undefined';
 
@@ -89,15 +90,17 @@ function structure(blocks: MailBlock[]): MailBlock[] {
 
 /** Responsive mail often ships the same section twice (desktop + mobile): a run that repeats the run right before it is dropped. */
 function dedupeRuns(blocks: MailBlock[]): MailBlock[] {
-  const key = (b: MailBlock): string => `${b.zone}|${b.kind}|${b.text}`;
+  const keys = blocks.map((b) => `${b.zone}|${b.kind}|${b.text}`);
   const out: MailBlock[] = [];
+  const outKeys: string[] = [];
   for (let i = 0; i < blocks.length; ) {
     let skipped = false;
-    for (let len = Math.min(20, Math.floor(out.length)); len >= 3; len--) {
+    for (let len = Math.min(20, outKeys.length); len >= 3; len--) {
       if (i + len > blocks.length) continue;
+      const base = outKeys.length - len;
       let same = true;
       for (let k = 0; k < len; k++) {
-        if (key(out[out.length - len + k]) !== key(blocks[i + k])) {
+        if (outKeys[base + k] !== keys[i + k]) {
           same = false;
           break;
         }
@@ -108,7 +111,10 @@ function dedupeRuns(blocks: MailBlock[]): MailBlock[] {
         break;
       }
     }
-    if (!skipped) out.push(blocks[i++]);
+    if (!skipped) {
+      out.push(blocks[i]);
+      outKeys.push(keys[i++]);
+    }
   }
   return out;
 }
@@ -150,7 +156,7 @@ function technicalBounceSections(blocks: MailBlock[], subject?: string, fromEmai
 export function analyzeMessage(message: AnalyzableMessage): MailDoc & { html?: HtmlAnalysis } {
   const fullHtml = message.bodyHtml && message.bodyHtml.trim() ? message.bodyHtml : '';
   const fullText = message.body || '';
-  const key = `${message.id ?? ''}|${fullHtml.length}:${djb2(fullHtml)}|${fullText.length}:${djb2(fullText)}|${message.subject ?? ''}|${message.reaction ?? ''}`;
+  const key = `${message.id ?? ''}|${fullHtml.length}:${djb2(fullHtml)}|${fullText.length}:${djb2(fullText)}|${message.subject ?? ''}|${message.reaction ?? ''}|${message.from?.email ?? ''}|${message.from?.name ?? ''}|${message.listUnsubscribe ? 1 : 0}|${message.bodyFromHtml ? 1 : 0}`;
   const hit = CACHE.get(key);
   if (hit) {
     // most recently used last
@@ -167,7 +173,8 @@ export function analyzeMessage(message: AnalyzableMessage): MailDoc & { html?: H
   }
   let doc: MailDoc & { html?: HtmlAnalysis };
   try {
-    doc = analyze(message, fullHtml.slice(0, MAX_HTML_CHARS), fullText.slice(0, MAX_TEXT_CHARS));
+    // a body derived from the HTML is not a plain alternative: it holds exactly what the HTML hides
+    doc = analyze(message, fullHtml.slice(0, MAX_HTML_CHARS), fullHtml && message.bodyFromHtml ? '' : fullText.slice(0, MAX_TEXT_CHARS));
     if (fullHtml.length > MAX_HTML_CHARS || fullText.length > MAX_TEXT_CHARS) doc.clipped = true;
   } catch (e) {
     // Never let one hostile or broken email take the screen (or the server's read plan) down: read it
@@ -207,6 +214,28 @@ function stripTags(html: string): string {
   return out.replace(/<[^<>]*>/g, ' ');
 }
 
+export const UNVERIFIED_NOTE = "This email is built in a way FloMail can't check for hidden text, so it isn't read aloud. Open the original to see it.";
+
+/**
+ * The text/plain alternative as blocks, when it is a real one: not HTML, not CSS that leaked into it,
+ * and with prose of its own (ESPs generate a text part for image-only mail that is just its links).
+ */
+function plainAlternative(text: string, ctx: { subject?: string; fromName?: string }): MailBlock[] | null {
+  if (text.trim().length < 50) return null;
+  // anything tag-like ("<x … >", the old /<[a-z][\s\S]*>/ test) — as a linear scan
+  const lt = text.search(/<[a-z]/i);
+  if (lt >= 0 && text.indexOf('>', lt) > 0) return null;
+  // CSS leaked into the text part. Linear: no overlapping whitespace quantifiers, first 20 KB only.
+  if (/[{;]\s*[a-z-]+\s*:\s*[^;{}\s][^;{}]*;|@media|@font-face/i.test(text.slice(0, 20_000))) return null;
+  const plainBlocks = structure(analyzePlain(text, ctx));
+  const prose = plainBlocks
+    .filter((b) => (b.zone === 'body' || b.zone === 'forward') && footerScore(b.text) === 0)
+    .map((b) => b.text.replace(/\(https?:[^)\s]*\)|<https?:[^>\s]*>|\bhttps?:\/\/\S+/g, ''))
+    .join('')
+    .replace(/[^\p{L}]+/gu, '');
+  return prose.length >= 30 ? plainBlocks : null;
+}
+
 function analyze(message: AnalyzableMessage, html: string, text: string): MailDoc & { html?: HtmlAnalysis } {
   const fromName = message.from?.name || message.from?.email?.split('@')[0];
   const ctx = { subject: message.subject, fromName, fromEmail: message.from?.email, hasUnsubscribe: !!message.listUnsubscribe };
@@ -215,20 +244,19 @@ function analyze(message: AnalyzableMessage, html: string, text: string): MailDo
     const a = analyzeHtml(html, ctx);
     let blocks = structure(dedupeRuns(reflowPre(a.blocks, fromName)));
     // An HTML part with (almost) no text next to a real plain-text part: read the plain text, show the HTML.
-    // CSS leaked into the text part. Linear: no overlapping whitespace quantifiers, first 20 KB only.
-    const junkText = /[{;]\s*[a-z-]+\s*:\s*[^;{}\s][^;{}]*;|@media|@font-face/i.test(text.slice(0, 20_000));
-    if (authorChars(blocks) < 20 && text.trim().length >= 50 && !/<[a-z][\s\S]*>/i.test(text) && !junkText) {
-      const plainBlocks = structure(analyzePlain(text, ctx));
-      // ESPs generate a text part for image-only mail that is just its links: not worth reading.
-      const prose = plainBlocks
-        .filter((b) => (b.zone === 'body' || b.zone === 'forward') && footerScore(b.text) === 0)
-        .map((b) => b.text.replace(/\(https?:[^)\s]*\)|<https?:[^>\s]*>|\bhttps?:\/\/\S+/g, ''))
-        .join('')
-        .replace(/[^\p{L}]+/gu, '');
-      if (prose.length >= 30) {
-        const images = blocks.filter((b) => b.kind === 'image' && (b.zone === 'body' || b.zone === 'forward'));
-        blocks = [...plainBlocks, ...images];
+    // And when the HTML's hiding couldn't be fully checked, what it calls visible may not be: the plain
+    // text is what a plain client shows; without one, nothing of the HTML is read (fail closed).
+    const images = (): MailBlock[] => blocks.filter((b) => b.kind === 'image' && (b.zone === 'body' || b.zone === 'forward'));
+    if (a.unverified) {
+      const plain = plainAlternative(text, ctx);
+      if (plain) blocks = plain; // not even the HTML's images: their alt text is unverified too
+      else {
+        for (const b of blocks) if (b.zone === 'body' || b.zone === 'forward') b.zone = 'technical';
+        blocks = [{ kind: 'paragraph', zone: 'body', text: UNVERIFIED_NOTE }, ...blocks];
       }
+    } else if (authorChars(blocks) < 20) {
+      const plain = plainAlternative(text, ctx);
+      if (plain) blocks = [...plain, ...images()];
     }
     doc = {
       style: a.style,
@@ -241,6 +269,8 @@ function analyze(message: AnalyzableMessage, html: string, text: string): MailDo
       remoteImages: a.remoteImages,
       quoteMessages: a.quoteMessages,
       suspiciousLinks: 0,
+      ...(a.unverified ? { unverified: true } : {}),
+      ...(a.clipped ? { clipped: true } : {}),
       html: a,
     };
   } else {

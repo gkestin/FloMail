@@ -28,6 +28,7 @@ import {
   hasClass,
   head as headOf,
   isElement,
+  isFlattened,
   isText,
   parseHtml,
   remove,
@@ -41,8 +42,12 @@ import {
   type PElement,
   type PNode,
   type PParent,
+  type PText,
 } from './html-tree';
-import { isAttribution, isForwardLine, isHeaderCluster, isMuaLine, isOriginalMessageLine, isTrackerUrl, UNDERSCORE_SEPARATOR_RE } from './lexicon';
+import { FROM_LINE_RE, HEADER_KEY_ALT, headerField, isAttribution, isForwardLine, isHeaderCluster, isMuaLine, isOriginalMessageLine, isTrackerUrl, SENT_LINE_RE, UNDERSCORE_SEPARATOR_RE } from './lexicon';
+
+/** "From:" anywhere in a text (Outlook's bordered header div), any language. */
+const FROM_INLINE_RE = new RegExp(`\\b(${HEADER_KEY_ALT.from})\\s*:`, 'i');
 import { zoneTextBlocks } from './zoning';
 import type { InlineLink, MailBlock, RenderStyle, Zone } from './types';
 
@@ -59,6 +64,9 @@ export interface HtmlAnalysis {
   remoteImages: number;
   quoteMessages: number;
   css: string[];
+  /** The hiding cascade could not be fully evaluated (caps, unreadable selectors, budget): fail closed. */
+  unverified?: boolean;  /** More blocks than the semantic pass reads (MAX_BLOCKS): only the start is read. */
+  clipped?: boolean;
 }
 
 export interface HtmlContext {
@@ -66,6 +74,9 @@ export interface HtmlContext {
   fromName?: string;
   fromEmail?: string;
 }
+
+/** Blocks the semantic pass keeps (≈ 60 printed pages; real mail peaks in the hundreds). */
+const MAX_BLOCKS = 4000;
 
 const DROP_TAGS = new Set(['script', 'iframe', 'frame', 'frameset', 'object', 'embed', 'applet', 'svg', 'math', 'canvas', 'template', 'audio', 'video', 'source', 'track', 'input', 'select', 'textarea', 'option', 'optgroup', 'datalist', 'meter', 'progress', 'base', 'link', 'meta', 'title', 'portal', 'dialog', 'noembed', 'noframes', 'noscript', 'param', 'xml']);
 const UNWRAP_TAGS = new Set(['form', 'button', 'label', 'fieldset', 'legend', 'output', 'font-face', 'blink', 'marquee', 'nobr']);
@@ -79,12 +90,16 @@ function badUrl(v: string): boolean {
 /**
  * Hidden from the eye — by the `hidden` attribute, or by its own styles (the email's sheet at phone
  * width + the style attribute, cascaded: docs/RENDERING.md §5.1): display/visibility/opacity, clipped
- * zero boxes, off-screen positions, clip/clip-path/scale(0), transparent text. Tiny type hides only a
- * leaf: font-size:0 on a wrapper is a whitespace trick whose children set their own size.
+ * zero boxes, off-screen positions, clip/clip-path/scale(0), transparent text, text the colour of its
+ * background, type too small to read. Tiny type hides an element only when nothing inside it sets a
+ * readable size again (font-size:0 on a wrapper is a whitespace trick); text directly in a tiny
+ * element is dropped where it is read (`tinyText`). Once the matching budget is spent, everything
+ * not yet judged counts as hidden (fail closed) and the sheet is flagged unverified.
  */
 function hiddenEl(el: PElement, sheet?: HideSheet): boolean {
   if (el.attrs.some((a) => a.name === 'hidden')) return true;
-  const st = computedHiding(el, sheet);
+  const st = computed(el, sheet);
+  if (sheet?.budget.exhausted) return true;
   if (hidesElement(st)) return true;
   // text the colour of what's behind it (white on white) — compared with the nearest painted background
   const color = parseColor(st.get('color'));
@@ -93,17 +108,17 @@ function hiddenEl(el: PElement, sheet?: HideSheet): boolean {
     let picture = false;
     let a: PElement | null = el;
     for (let k = 0; a && k < 12 && !bg && !picture; k++) {
-      const s2 = k === 0 ? st : computedHiding(a, sheet);
+      const s2 = k === 0 ? st : computed(a, sheet);
       // text over a picture: we can't know what's behind it — never call it hidden
       if (attr(a, 'background') || /url\(|gradient/i.test(`${s2.get('background') || ''} ${s2.get('background-image') || ''}`)) picture = true;
       bg = parseColor(attr(a, 'bgcolor')) || parseColor(s2.get('background-color')) || parseColor((s2.get('background') || '').split(/\s+/)[0]);
       a = isElement(a.parentNode) ? (a.parentNode as PElement) : null;
     }
+    if (sheet?.budget.exhausted) return true;
     const behind = bg || { r: 255, g: 255, b: 255, a: 1 };
     if (!picture && Math.abs(color.r - behind.r) + Math.abs(color.g - behind.g) + Math.abs(color.b - behind.b) < 24 && (color.a ?? 1) > 0.5) return true;
   }
-  const fs = toPx(st.get('font-size'));
-  if (fs < 4 && el.tagName !== 'img' && !el.attrs.some((a) => a.name === 'width') && !find(el, (e) => e !== el && (toPx(styleOf(e).get('font-size')) >= 4 || !!attr(e, 'size') || e.tagName === 'img'))) return true;
+  if (el.tagName !== 'img' && !el.attrs.some((a) => a.name === 'width') && effFont(el, sheet) < 4 && !readableBelow(el, sheet)) return true;
   return false;
 }
 
@@ -120,6 +135,119 @@ function inlineHidden(el: PElement): boolean {
 /** The sheet of the analysis in progress (analysis is synchronous) and its per-element verdicts. */
 let activeSheet: HideSheet | undefined;
 let hiddenMemo = new WeakMap<PElement, boolean>();
+
+/** Per-element results, one set for the active sheet and one for inline styles only; reset per analysis. */
+interface Memos {
+  style: WeakMap<PElement, Map<string, string>>;
+  font: WeakMap<PElement, number>;
+  readable: WeakMap<PElement, boolean>;
+}
+const freshMemos = (): Memos => ({ style: new WeakMap(), font: new WeakMap(), readable: new WeakMap() });
+let sheetMemos = freshMemos();
+let inlineMemos = freshMemos();
+
+function resetMemos(sheet: HideSheet | undefined): void {
+  activeSheet = sheet;
+  hiddenMemo = new WeakMap();
+  sheetMemos = freshMemos();
+  inlineMemos = freshMemos();
+}
+
+function memosFor(sheet: HideSheet | undefined): Memos | null {
+  if (!sheet) return inlineMemos;
+  return sheet === activeSheet ? sheetMemos : null;
+}
+
+/** The cascaded hiding properties of an element — memoized (sheet and inline-only separately). */
+function computed(el: PElement, sheet: HideSheet | undefined): Map<string, string> {
+  const m = memosFor(sheet);
+  const hit = m?.style.get(el);
+  if (hit) return hit;
+  const st = computedHiding(el, sheet);
+  m?.style.set(el, st);
+  return st;
+}
+
+const FONT_KEYWORDS: Record<string, number> = { 'xx-small': 9, 'x-small': 10, small: 13, medium: 16, large: 18, 'x-large': 24, 'xx-large': 32, 'xxx-large': 48 };
+const HEADING_EM: Record<string, number> = { h1: 2, h2: 1.5, h3: 1.17, h4: 1, h5: 0.83, h6: 0.67 };
+
+/** A font-size value in px, given the parent's size; NaN when we can't tell (calc(), var()…) — then it inherits. */
+function fontValue(v: string | undefined, parent: number): number {
+  if (!v) return NaN;
+  const t = v.replace(/!important/g, '').trim().toLowerCase();
+  if (t in FONT_KEYWORDS) return FONT_KEYWORDS[t];
+  if (t === 'smaller') return parent / 1.2;
+  if (t === 'larger') return parent * 1.2;
+  if (t === 'inherit' || t === 'unset' || t === 'initial' || t === 'revert') return t === 'initial' ? 16 : parent;
+  const m = /^(-?[\d.]+)(px|pt|em|rem|%|ex|ch|vw|vh|vmin|vmax)?$/.exec(t.length > 32 ? '' : t);
+  if (!m) return NaN;
+  const n = parseFloat(m[1]);
+  if (!Number.isFinite(n)) return NaN;
+  switch (m[2] || 'px') {
+    case 'px': return n;
+    case 'pt': return (n * 4) / 3;
+    case 'em': return n * parent;
+    case 'rem': return n * 16;
+    case '%': return (n / 100) * parent;
+    case 'ex':
+    case 'ch': return n * parent * 0.5;
+    case 'vw':
+    case 'vmin': return (n * 390) / 100;
+    default: return (n * 844) / 100;
+  }
+}
+
+/** The size token of a `font` shorthand ("0/0 a", "bold 12px/1.4 Arial"). */
+function fontShorthandSize(v: string | undefined): string | undefined {
+  if (!v) return undefined;
+  const m = /(?:^|\s)(-?[\d.]+(?:px|pt|em|rem|%)?|xx-small|x-small|small|medium|large|x-large|xx-large)(?:\/\S+)?\s+\S/i.exec(v.slice(0, 200));
+  return m ? m[1] : undefined;
+}
+
+/** The size text is drawn at: the element's own size (sheet, style, <font size>, <small>, headings), else its parent's. */
+function effFont(el: PElement, sheet: HideSheet | undefined = activeSheet): number {
+  const m = memosFor(sheet);
+  const hit = m?.font.get(el);
+  if (hit !== undefined) return hit;
+  const parent = isElement(el.parentNode) ? effFont(el.parentNode as PElement, sheet) : 16;
+  const st = computed(el, sheet);
+  let px = fontValue(st.get('font-size') ?? fontShorthandSize(st.get('font')), parent);
+  if (!Number.isFinite(px)) {
+    const tag = el.tagName;
+    const size = tag === 'font' ? parseInt(attr(el, 'size') || '', 10) : NaN;
+    if (Number.isFinite(size)) px = [0, 10, 13, 16, 18, 24, 32, 48][Math.max(1, Math.min(7, size))];
+    else if (tag === 'small') px = parent * 0.83;
+    else if (tag === 'big') px = parent * 1.2;
+    else if (tag in HEADING_EM) px = parent * HEADING_EM[tag];
+    else px = parent;
+  }
+  px = Math.max(0, px);
+  m?.font.set(el, px);
+  return px;
+}
+
+/** Something inside sets a readable size again (or is an image): the tiny wrapper is only whitespace control. */
+function readableBelow(el: PElement, sheet: HideSheet | undefined = activeSheet): boolean {
+  const m = memosFor(sheet);
+  const hit = m?.readable.get(el);
+  if (hit !== undefined) return hit;
+  let r = false;
+  for (const c of el.childNodes) {
+    if (!isElement(c)) continue;
+    if (c.tagName === 'img' || effFont(c, sheet) >= 4 || readableBelow(c, sheet)) {
+      r = true;
+      break;
+    }
+  }
+  m?.readable.set(el, r);
+  return r;
+}
+
+/** Text drawn too small to read (inside a font-size:0 wrapper, next to the children that reset it). */
+function tinyText(n: PText): boolean {
+  const p = n.parentNode;
+  return isElement(p) && !!n.value.trim() && effFont(p as PElement) < 4;
+}
 
 function isHiddenEl(el: PElement, sheet: HideSheet | undefined = activeSheet): boolean {
   const hit = hiddenMemo.get(el);
@@ -280,7 +408,7 @@ function linesOfUncached(el: PNode): string[] {
   let cur = '';
   const rec = (n: PNode): void => {
     if (isText(n)) {
-      cur += n.value;
+      if (!tinyText(n)) cur += n.value;
       return;
     }
     if (!isElement(n)) return;
@@ -315,15 +443,15 @@ function firstLines(el: PNode, n: number): string[] {
 export function parseHeaderLines(lines: string[]): { from?: string; fromName?: string; date?: string; subject?: string; to?: string } {
   const meta: { from?: string; fromName?: string; date?: string; subject?: string; to?: string } = {};
   for (const line of lines) {
-    const m = /^\s*\*?([A-Za-zÀ-ÿ-]+)\s*:\*?\s*(.*)$/.exec(line);
+    const m = /^\s*\*?([\p{L}-]+)\s*:\*?\s*(.*)$/u.exec(line);
     if (!m) continue;
-    const key = m[1].toLowerCase();
+    const field = headerField(m[1]);
     const value = m[2].trim();
-    if (!value) continue;
-    if (/^(from|von|de|da|van|från|od|от)$/.test(key) && !meta.from) meta.from = value;
-    else if (/^(date|sent|datum|fecha|data|gesendet|envoyé|enviado|inviato|verzonden)$/.test(key) && !meta.date) meta.date = value;
-    else if (/^(subject|betreff|objet|asunto|oggetto|assunto|onderwerp|ämne)$/.test(key) && !meta.subject) meta.subject = value;
-    else if (/^(to|an|à|para|aan|till|do)$/.test(key) && !meta.to) meta.to = value;
+    if (!value || !field) continue;
+    if (field === 'from' && !meta.from) meta.from = value;
+    else if (field === 'sent' && !meta.date) meta.date = value;
+    else if (field === 'subject' && !meta.subject) meta.subject = value;
+    else if (field === 'to' && !meta.to) meta.to = value;
   }
   if (meta.from) {
     const name = meta.from.replace(/<[^<>]*>|\[mailto:[^\]]*\]|"/g, '').replace(/\s+/g, ' ').trim();
@@ -379,7 +507,7 @@ function zone(doc: PDocument, root: PElement, ctx: HtmlContext): number {
     const id = attr(e, 'id') || '';
     if (/^(x_)?divRplyFwdMsg$/i.test(id) || /^(x_)?appendonsend$/i.test(id) || /^OLK_SRC_BODY_SECTION$/i.test(id) || id === 'mail-editor-reference-message-container') return true;
     if (e.tagName === 'hr' && attr(e, 'data-marker') === '__DIVIDER__') return true;
-    if (e.tagName === 'div' && /border-top\s*:\s*solid\s*#(e1e1e1|b5c4df|e5e5e5)/i.test(attr(e, 'style') || '') && /\b(from|von|de)\s*:/i.test(textContent(e))) return true;
+    if (e.tagName === 'div' && /border-top\s*:\s*solid\s*#(e1e1e1|b5c4df|e5e5e5)/i.test(attr(e, 'style') || '') && FROM_INLINE_RE.test(textContent(e))) return true;
     if (classList(e).includes('OutlookMessageHeader')) return true;
     return false;
   });
@@ -396,7 +524,7 @@ function zone(doc: PDocument, root: PElement, ctx: HtmlContext): number {
   }
   // Text markers inside the HTML: "-----Original Message-----", "---------- Forwarded message ---------",
   // "Begin forwarded message:", an underscore rule + From:/Sent:, an attribution line before a blockquote.
-  const MARKER_START = /^[\s*]*(-{2,}|_{10,}|from|von|de|da|van|från|od|от|begin|anfang|début)/i;
+  const MARKER_START = new RegExp(`^[\\s*]*(-{2,}|_{10,}|${HEADER_KEY_ALT.from}|begin|anfang|début)`, 'i');
   const blocks = findAll(root, (e) => /^(div|p|span|font|td|b|strong)$/.test(e.tagName) && MARKER_START.test(firstText(e)) && elementChildren(e).every((c) => !/^(div|p|table|blockquote)$/.test(c.tagName)));
   for (const el of blocks) {
     if (zoneOf(el)) continue;
@@ -459,7 +587,7 @@ function hasHeaderAfter(el: PElement): boolean {
     first = false;
     node = isElement(parent) && parent.tagName !== 'body' ? (parent as unknown as PNode) : null;
   }
-  return lines.slice(0, 10).some((l) => /^\s*\*?(from|von|de|da|van|från|od|от|sent|date)\s*:/i.test(l));
+  return lines.slice(0, 10).some((l) => FROM_LINE_RE.test(l) || SENT_LINE_RE.test(l));
 }
 
 function prevElementSibling(el: PElement): PElement | null {
@@ -659,7 +787,8 @@ class BlockBuilder {
   }
 
   text(s: string, zone: Zone, strong: boolean, rtl: boolean, pre = false): void {
-    const t = pre ? s.replace(/\r/g, '') : s.replace(/[\s ]+/g, (m) => (m.includes(' ') && !/\s/.test(m.replace(/ /g, '')) ? ' ' : ' '));
+    // whitespace runs (NBSP included: \s covers it) collapse to one space, as layout does
+    const t = pre ? s.replace(/\r/g, '') : s.replace(/\s+/g, ' ');
     if (!t) return;
     const p = this.para && this.para.zone !== zone ? (this.flush(), this.ensure(zone, rtl)) : this.ensure(zone, rtl);
     if (this.pendingBreak && p.text && !p.text.endsWith('\n')) p.text += '\n';
@@ -720,29 +849,16 @@ function walkBlocks(root: PElement, rules: HideSheet): MailBlock[] {
   const bb = new BlockBuilder(rules);
   const listStack: { ordered: boolean; n: number }[] = [];
 
-  const fontStack: number[] = [16];
   const visit = (node: PNode, zone: Zone, strong: boolean, pre: boolean): void => {
     if (isText(node)) {
-      bb.fontPx = fontStack[fontStack.length - 1];
-      bb.text(node.value, zone, strong, isElement(node.parentNode) ? isRtl(node.parentNode as PElement) : false, pre);
+      if (tinyText(node)) return;
+      const parent = isElement(node.parentNode) ? (node.parentNode as PElement) : null;
+      bb.fontPx = parent ? effFont(parent) : 16;
+      bb.text(node.value, zone, strong, parent ? isRtl(parent) : false, pre);
       return;
     }
     if (!isElement(node)) return;
-    const el = node;
-    const tag = el.tagName;
-    const fsz = toPx(styleOf(el).get('font-size'));
-    const fontAttr = tag === 'font' ? parseInt(attr(el, 'size') || '', 10) : NaN;
-    const px = Number.isFinite(fsz) && fsz > 1 ? fsz : tag === 'small' ? fontStack[fontStack.length - 1] * 0.83 : Number.isFinite(fontAttr) ? [0, 10, 13, 16, 18, 24, 32, 48][Math.max(1, Math.min(7, fontAttr))] : NaN;
-    if (Number.isFinite(px)) {
-      fontStack.push(px);
-      try {
-        visitEl(el, tag, zone, strong, pre);
-      } finally {
-        fontStack.pop();
-      }
-      return;
-    }
-    visitEl(el, tag, zone, strong, pre);
+    visitEl(node, node.tagName, zone, strong, pre);
   };
   const visitEl = (el: PElement, tag: string, zone: Zone, strong: boolean, pre: boolean): void => {
     if (tag === 'head' || tag === 'style' || tag === 'script' || tag === 'title') return;
@@ -956,35 +1072,39 @@ function classify(root: PElement, css: string[], hasUnsubscribe: boolean): 'desi
   return score >= 3 ? 'designed' : 'conversational';
 }
 
-/** Bare URLs in text become links, as Gmail does (never inside an existing link). */
+/** Bare URLs in text become links, as Gmail does (never inside an existing link). Each parent's children are rebuilt once. */
 function linkify(root: PElement): void {
   const URL_RE = /\bhttps?:\/\/[^\s<>"'()]+[^\s<>"'().,;:!?]/g;
+  const SKIP_TAGS = new Set(['a', 'style', 'script', 'textarea', 'title']);
   const visit = (n: PParent): void => {
-    for (const c of [...n.childNodes]) {
+    let next: PNode[] | null = null;
+    for (let k = 0; k < n.childNodes.length; k++) {
+      const c = n.childNodes[k];
       if (isElement(c)) {
-        if (c.tagName === 'a' || c.tagName === 'style' || c.tagName === 'script' || c.tagName === 'textarea' || c.tagName === 'title') continue;
-        visit(c);
+        if (!SKIP_TAGS.has(c.tagName)) visit(c);
+        next?.push(c);
         continue;
       }
-      if (!isText(c) || !c.value.includes('http')) continue;
-      const v = c.value;
+      const v = isText(c) ? c.value : '';
       URL_RE.lastIndex = 0;
-      if (!URL_RE.test(v)) continue;
+      if (!v.includes('http') || !URL_RE.test(v)) {
+        next?.push(c);
+        continue;
+      }
+      if (!next) next = n.childNodes.slice(0, k);
       URL_RE.lastIndex = 0;
-      const parts: PNode[] = [];
       let last = 0;
       let m: RegExpExecArray | null;
       while ((m = URL_RE.exec(v))) {
-        if (m.index > last) parts.push({ nodeName: '#text', value: v.slice(last, m.index), parentNode: n } as PNode);
+        if (m.index > last) next.push({ nodeName: '#text', value: v.slice(last, m.index), parentNode: n } as PNode);
         const a = { nodeName: 'a', tagName: 'a', attrs: [{ name: 'href', value: m[0] }], namespaceURI: root.namespaceURI, childNodes: [] as PNode[], parentNode: n } as unknown as PElement;
         a.childNodes.push({ nodeName: '#text', value: m[0], parentNode: a } as unknown as PNode);
-        parts.push(a as unknown as PNode);
+        next.push(a as unknown as PNode);
         last = m.index + m[0].length;
       }
-      if (last < v.length) parts.push({ nodeName: '#text', value: v.slice(last), parentNode: n } as PNode);
-      const i = n.childNodes.indexOf(c);
-      n.childNodes = n.childNodes.slice(0, i).concat(parts, n.childNodes.slice(i + 1));
+      if (last < v.length) next.push({ nodeName: '#text', value: v.slice(last), parentNode: n } as PNode);
     }
+    if (next) n.childNodes = next as PParent['childNodes'];
   };
   visit(root);
 }
@@ -1025,13 +1145,36 @@ export function analyzeHtml(html: string, ctx: HtmlContext & { hasUnsubscribe?: 
   const lang = (htmlEl && attr(htmlEl, 'lang')) || attr(root, 'lang') || undefined;
   const dirAttr = ((htmlEl && attr(htmlEl, 'dir')) || attr(root, 'dir') || '').toLowerCase();
   const { css, colorScheme, trackers } = clean(doc);
+  // what sat below the depth limit is shown but never read: its visibility can't be judged
+  let flattened = false;
+  for (const el of walkElements(root)) {
+    if (!isFlattened(el)) continue;
+    setAttr(el, ZONE, 'technical');
+    flattened = true;
+  }
   if (headEl) {
     // Nothing in <head> is content once styles and metas are read.
     for (const c of [...headEl.childNodes]) remove(c);
   }
-  const rules = hideSheet(css);
-  activeSheet = rules;
-  hiddenMemo = new WeakMap();
+  // the classes and ids the email uses: rules naming others can't match and cost nothing
+  const present = new Set<string>();
+  for (const el of walkElements(root)) {
+    const id = attr(el, 'id');
+    if (id) present.add(`#${id}`);
+    for (const c of classList(el)) present.add(`.${c}`);
+  }
+  const rules = hideSheet(css, present);
+  if (flattened) rules.unverified = true;
+  resetMemos(rules);
+  try {
+    return analyzeTree(doc, root, ctx, { css, colorScheme, trackers, lang, dirAttr, rules });
+  } finally {
+    resetMemos(undefined);
+  }
+}
+
+function analyzeTree(doc: PDocument, root: PElement, ctx: HtmlContext & { hasUnsubscribe?: boolean }, a: { css: string[]; colorScheme: string | undefined; trackers: number; lang: string | undefined; dirAttr: string; rules: HideSheet }): HtmlAnalysis {
+  const { css, colorScheme, trackers, lang, dirAttr, rules } = a;
   const quoteMessages = zone(doc, root, ctx);
 
   // Preheader: hidden text before the first visible text.
@@ -1049,6 +1192,9 @@ export function analyzeHtml(html: string, ctx: HtmlContext & { hasUnsubscribe?: 
   }
 
   let blocks = walkBlocks(root, rules);
+  // the semantic pass is bounded on its own (the visual keeps everything): heuristics stay fast on any input
+  const clipped = blocks.length > MAX_BLOCKS;
+  if (clipped) blocks = blocks.slice(0, MAX_BLOCKS);
   // Nothing outside the quote: it is not history, it is the message (a redirect, a list re-send, a forward
   // with no note). Talon's rule — keep the quote when the reply would be empty.
   const authorChars = blocks.filter((b) => b.zone === 'body').reduce((n, b) => n + b.text.replace(/\s+/g, '').length, 0);
@@ -1063,7 +1209,6 @@ export function analyzeHtml(html: string, ctx: HtmlContext & { hasUnsubscribe?: 
   const remoteImages = findAll(root, (e) => e.tagName === 'img' && /^https?:/i.test(attr(e, 'src') || '')).length;
   linkify(root);
   wrapBody(root);
-  activeSheet = undefined;
   return {
     annotatedHtml: serialize(doc),
     blocks,
@@ -1076,6 +1221,8 @@ export function analyzeHtml(html: string, ctx: HtmlContext & { hasUnsubscribe?: 
     remoteImages,
     quoteMessages,
     css,
+    ...(rules.unverified ? { unverified: true } : {}),
+    ...(clipped ? { clipped: true } : {}),
   };
 }
 

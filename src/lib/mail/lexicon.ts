@@ -5,9 +5,23 @@
  * plain-text zoners so both decide the same way.
  */
 
-/** "On Tue, Nov 3, 2026 at 9:00 AM Dana <d@x> wrote:" and its translations. Tested on one line of text. */
+/**
+ * English "On <when>, <who> wrote:" (Gmail, Apple Mail, Outlook mobile, Thunderbird). Judged by
+ * onAttribution: prose starts with "On …" too ("On Tuesday the board said", "On the call the client said:").
+ */
+const ON_WROTE_RE = /^on\b(.{4,300})\b(wrote|writes|said)\s*(:?)\s*$/i;
+/** A date or a time: a digit, an English weekday or month name, or an abbreviated one ("Tue,", "Nov."). */
+const DATE_TOKEN_RE = /\d|\b(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day|january|february|march|april|june|july|august|september|october|november|december|(?:mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)[.,])/i;
+const ADDRESS_RE = /[\w.+-]@[\w-]+\.\w/;
+
+/** "On <date> … wrote" — and "said" only as "On <date>, Name <address> said:" (a few mail apps write that). */
+function onAttribution(middle: string, verb: string, colon: string): boolean {
+  if (!DATE_TOKEN_RE.test(middle)) return false;
+  return verb.toLowerCase() !== 'said' || (colon === ':' && ADDRESS_RE.test(middle));
+}
+
+/** Translations and other orders of "On … wrote:" ("Le … a écrit :", "Am … schrieb …:", "X wrote on …:"). Tested on one line of text. */
 export const ATTRIBUTION_RES: RegExp[] = [
-  /^on\b.{4,300}\b(wrote|writes|said)\s*:?\s*$/i,
   /^.{0,200}\b(wrote|writes) on .{4,120}:\s*$/i,
   /^(le|el|il|em|op|am|den|dne|w dniu|on|в|у)\b.{4,300}\b(a écrit|escribió|ha scritto|escreveu|schreef|schrieb|skrev|napsal|napisał|написал\(а\)|написал|написала|kirjoitti|írta|yazdı|scrise)\s*:?\s*$/i,
   /^.{4,200}\s(a écrit|escribió|ha scritto|escreveu|schreef|schrieb|skrev)\s*:\s*$/i,
@@ -17,9 +31,13 @@ export const ATTRIBUTION_RES: RegExp[] = [
   /^\d{4}年\d{1,2}月\d{1,2}日.{0,80}(書きました|wrote)[:：]?\s*$/,
 ];
 
+/** "On Tue, Nov 3, 2026 at 9:00 AM Dana <d@x> wrote:" and its translations: the line that introduces quoted history. */
 export function isAttribution(line: string): boolean {
   const t = line.trim();
   if (t.length < 8 || t.length > 400) return false;
+  // an English "On … wrote / said" line is judged by its own rule only (the looser patterns below would take prose)
+  const on = ON_WROTE_RE.exec(t);
+  if (on) return onAttribution(on[1], on[2], on[3]);
   return ATTRIBUTION_RES.some((re) => re.test(t));
 }
 
@@ -43,18 +61,54 @@ export function isOriginalMessageLine(line: string): boolean {
   return /^-{2,}\s*(original message|ursprüngliche nachricht|message d'origine|mensaje original|messaggio originale)\s*-{2,}$/i.test(line.trim());
 }
 
-/** Header lines of a forwarded / quoted message block. */
-export const HEADER_LINE_RE = /^\s*\*?(from|von|de|da|van|från|od|от|sent|gesendet|envoyé|enviado|inviato|date|datum|fecha|data|to|an|à|para|a|aan|till|do|cc|bcc|subject|betreff|objet|asunto|oggetto|assunto|onderwerp|ämne|reply-to)\s*:\*?\s*(.*)$/i;
+/**
+ * The names of a quoted / forwarded message's header lines ("From:", "Gesendet:", "Objet:" …), by field —
+ * the one list every header test uses (lower case; match with the `i` flag). HEADER_KEY_ALT has each as a
+ * regex alternation ("from|von|de|…").
+ */
+export const HEADER_KEYS = {
+  from: ['from', 'von', 'de', 'da', 'van', 'från', 'od', 'от'],
+  sent: ['sent', 'date', 'gesendet', 'envoyé', 'enviado', 'inviato', 'datum', 'fecha', 'data', 'verzonden'],
+  to: ['to', 'an', 'à', 'para', 'a', 'aan', 'till', 'do'],
+  cc: ['cc', 'bcc'],
+  subject: ['subject', 'betreff', 'objet', 'asunto', 'oggetto', 'assunto', 'onderwerp', 'ämne'],
+  replyTo: ['reply-to'],
+} as const satisfies Record<string, readonly string[]>;
 
-const FROM_RE = /^\s*\*?(from|von|de|da|van|från|od|от)\s*:/i;
-const SENT_RE = /^\s*\*?(sent|gesendet|envoyé|enviado|inviato|date|datum|fecha|data|verzonden)\s*:/i;
+export type HeaderField = keyof typeof HEADER_KEYS;
+
+export const HEADER_KEY_ALT: Record<HeaderField | 'all', string> = {
+  from: HEADER_KEYS.from.join('|'),
+  sent: HEADER_KEYS.sent.join('|'),
+  to: HEADER_KEYS.to.join('|'),
+  cc: HEADER_KEYS.cc.join('|'),
+  subject: HEADER_KEYS.subject.join('|'),
+  replyTo: HEADER_KEYS.replyTo.join('|'),
+  all: Object.values(HEADER_KEYS).flat().join('|'),
+};
+
+/** The field a header name ("Gesendet", "objet") is for, or null. */
+export function headerField(name: string): HeaderField | null {
+  const key = name.trim().toLowerCase();
+  for (const field of Object.keys(HEADER_KEYS) as HeaderField[]) if ((HEADER_KEYS[field] as readonly string[]).includes(key)) return field;
+  return null;
+}
+
+/** Header lines of a forwarded / quoted message block. */
+export const HEADER_LINE_RE = new RegExp(`^\\s*\\*?(${HEADER_KEY_ALT.all})\\s*:\\*?\\s*(.*)$`, 'i');
+
+/** A "From:" line (any language). */
+export const FROM_LINE_RE = new RegExp(`^\\s*\\*?(${HEADER_KEY_ALT.from})\\s*:`, 'i');
+/** A "Sent:" / "Date:" line (any language). */
+export const SENT_LINE_RE = new RegExp(`^\\s*\\*?(${HEADER_KEY_ALT.sent})\\s*:`, 'i');
+const SENT_INLINE_RE = new RegExp(`\\b(${HEADER_KEY_ALT.sent})\\s*:`, 'i');
 
 /** A "From:" line with a "Sent:/Date:" line within the next three (Outlook / Apple header clusters). */
 export function isHeaderCluster(lines: string[], i: number): boolean {
-  if (!FROM_RE.test(lines[i] || '')) return false;
-  for (let k = i + 1; k <= i + 4 && k < lines.length; k++) if (SENT_RE.test(lines[k] || '')) return true;
+  if (!FROM_LINE_RE.test(lines[i] || '')) return false;
+  for (let k = i + 1; k <= i + 4 && k < lines.length; k++) if (SENT_LINE_RE.test(lines[k] || '')) return true;
   // Inline cluster: "From: X Sent: Y To: Z" on one line.
-  return /\b(sent|date|gesendet|envoyé|enviado)\s*:/i.test(lines[i] || '');
+  return SENT_INLINE_RE.test(lines[i] || '');
 }
 
 /** Outlook's plain separator line before a header cluster. */

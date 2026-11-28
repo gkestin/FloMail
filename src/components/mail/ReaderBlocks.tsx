@@ -22,6 +22,8 @@ import { isImagesLine, type ReadBlock } from '@/lib/agent/read-plan';
 import { analyzeMessage } from '@/lib/mail/analyze';
 import { parseCalendar } from '@/lib/mail/calendar';
 import { linkInfo, registrableDomain } from '@/lib/mail/links';
+import { BASE64, SAFE_IMAGE_TYPE, base64ToBlob } from '@/lib/mail/bytes';
+import { URL_IN_TEXT } from '@/lib/mail/patterns';
 import type { MailBlock } from '@/lib/mail/types';
 import { openExternal } from '@/lib/native';
 import { imageProxyUrl, labDirectImages, labImageUrl, useImageTicket } from './image-ticket';
@@ -60,8 +62,6 @@ export interface ReaderBlocksProps {
 
 /** Pictures shown under an "N images." line (the line says how many there are). */
 const MAX_PICTURES = 8;
-const SAFE_IMAGE_TYPE = /^image\/[a-z0-9.+-]{1,60}$/i;
-const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
 /** cid: / attachment pictures above this size are left to the original. */
 const MAX_PICTURE_BYTES = 15 * 1024 * 1024;
 
@@ -131,10 +131,7 @@ function usePictureUrls(refs: string[], message: PictureMessage | undefined, dir
         pending = load(message.id, part.attachmentId)
           .then((b64) => {
             if (!b64) throw new Error('no data');
-            const bin = atob(b64);
-            const bytes = new Uint8Array(bin.length);
-            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-            const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
+            const url = URL.createObjectURL(base64ToBlob(b64, mime));
             made.current.push(url);
             return url;
           })
@@ -170,9 +167,6 @@ function usePictureUrls(refs: string[], message: PictureMessage | undefined, dir
 }
 
 // ── URLs inside sentences: a host chip ─────────────────────────────────────────
-
-/** The URLs the voice says as "a link to …" (src/lib/voice/text.ts URL_IN_TEXT). */
-const URL_IN_TEXT = /<?(?:https?:\/\/|www\.)[^\s<>()]*[^\s<>().,!?;:'"]>?/gi;
 
 interface Chip {
   href: string;

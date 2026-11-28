@@ -29,24 +29,46 @@ function blockText(b: MailBlock, forAgent: boolean): string {
       return forAgent ? '---' : '';
     case 'code':
       return b.text;
-    default: {
-      let t = b.text;
-      if (forAgent && b.links?.length) {
-        for (const l of b.links.slice(0, 12)) {
-          const info = linkInfo(l.text, l.href);
-          if (!info.realHost) continue;
-          // a link whose text names another site: say so plainly, so "is this legit?" can be answered
-          if (info.suspicious) {
-            t = t.replace(l.text, `${l.text} (→ ${info.realHost} — NOT the site its text names)`);
-            continue;
-          }
-          if (l.text.includes(info.realHost) || /^https?:/i.test(l.text)) continue;
-          t = t.replace(l.text, `${l.text} (${info.realHost})`);
-        }
-      }
-      return t;
-    }
+    default:
+      return forAgent && b.links?.length ? annotateLinks(b.text, b.links.slice(0, 12)) : b.text;
   }
+}
+
+/**
+ * Inline links as "text (host)" for the model, each after its own occurrence of its text: links come in
+ * document order, so the n-th link with a given text is the n-th occurrence after the one before it.
+ * Spliced by position — never String.replace with the sender's text, where "$&" / "$'" are patterns.
+ */
+function annotateLinks(text: string, links: NonNullable<MailBlock['links']>): string {
+  let out = '';
+  let at = 0;
+  for (const l of links) {
+    if (!l.text) continue;
+    const i = occurrence(text, l.text, at);
+    if (i < 0) continue;
+    const end = i + l.text.length;
+    out += text.slice(at, end);
+    at = end;
+    const info = linkInfo(l.text, l.href);
+    if (!info.realHost) continue;
+    // a link whose text names another site: say so plainly, so "is this legit?" can be answered
+    if (info.suspicious) out += ` (→ ${info.realHost} — NOT the site its text names)`;
+    else if (!l.text.includes(info.realHost) && !/^https?:/i.test(l.text)) out += ` (${info.realHost})`;
+  }
+  return out + text.slice(at);
+}
+
+const WORD_CHAR = /[\p{L}\p{N}]/u;
+
+/** The next occurrence of `needle` from `from` that is a whole word ("there", not the start of "thereafter"), else the next one. */
+function occurrence(text: string, needle: string, from: number): number {
+  const first = text.indexOf(needle, from);
+  const edgeStart = WORD_CHAR.test(needle[0]);
+  const edgeEnd = WORD_CHAR.test(needle[needle.length - 1]);
+  for (let i = first, tries = 0; i >= 0 && tries < 20; i = text.indexOf(needle, i + 1), tries++) {
+    if ((!edgeStart || !WORD_CHAR.test(text[i - 1] ?? ' ')) && (!edgeEnd || !WORD_CHAR.test(text[i + needle.length] ?? ' '))) return i;
+  }
+  return first;
 }
 
 /** The sender's own words: body and forwarded text, paragraphs separated by blank lines. */

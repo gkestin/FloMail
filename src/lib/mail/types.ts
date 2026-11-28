@@ -98,4 +98,9 @@ export interface MailDoc {
   reaction?: string;
   /** Only the start of a very large message was analyzed (or analysis failed and the text is shown plain). */
   clipped?: boolean;
+  /**
+   * The email's styles could not be fully checked for hidden text (hostile or pathological CSS): its
+   * plain-text alternative is read instead, or nothing of the HTML is (docs/RENDERING.md §5.1).
+   */
+  unverified?: boolean;
 }

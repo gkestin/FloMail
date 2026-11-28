@@ -21,10 +21,30 @@ export function parseHtml(html: string): PDocument {
   return doc;
 }
 
+/** Never content, wherever they are: their text is code, metadata or a separate document. */
+const NOT_CONTENT = new Set(['style', 'script', 'noscript', 'template', 'title', 'svg', 'math', 'head', 'object', 'iframe', 'embed', 'xml']);
+
+/** Hidden by its own markup (the sheet can't be judged once the wrappers it targets are gone). */
+function hiddenByMarkup(el: PElement): boolean {
+  for (const a of el.attrs) {
+    if (a.name === 'hidden') return true;
+    if (a.name === 'style' && /display\s*:\s*none|visibility\s*:\s*hidden/i.test(a.value.slice(0, 2000))) return true;
+  }
+  return false;
+}
+
+/** The element at the depth limit that took in what was below it: its visibility can't be verified. */
+export function isFlattened(el: PElement): boolean {
+  return (el as { fmFlat?: boolean }).fmFlat === true;
+}
+
 /**
  * Elements nested deeper than MAX_DEPTH lose their wrappers: their descendants' text and leaf elements
  * (img, br, hr) are re-parented, in order, under the element at the limit. Keeps every recursive walk
  * bounded (a 17 KB email of 500 nested tables would otherwise overflow the stack). Iterative.
+ * Only hostile mail nests this deep (the corpus peaks at 83): what was hidden by markup or is never
+ * content (<style>, <script>…) is dropped, and the element is flagged (`isFlattened`) so the analyzer
+ * shows the rest but never reads it aloud or gives it to the agent.
  */
 function flattenDeep(doc: PDocument): void {
   const stack: { node: PParent; depth: number }[] = [{ node: doc, depth: 0 }];
@@ -41,6 +61,7 @@ function flattenDeep(doc: PDocument): void {
       const todo: PNode[] = [...node.childNodes].reverse();
       while (todo.length) {
         const n = todo.pop()!;
+        if (isElement(n) && (NOT_CONTENT.has(n.tagName) || hiddenByMarkup(n))) continue;
         if (isElement(n) && n.childNodes.length) {
           for (let i = n.childNodes.length - 1; i >= 0; i--) todo.push(n.childNodes[i]);
           if (BLOCK_TAGS.has(n.tagName) || n.tagName === 'tr' || n.tagName === 'td') flat.push({ nodeName: '#text', value: ' ', parentNode: null } as unknown as PNode);
@@ -50,6 +71,7 @@ function flattenDeep(doc: PDocument): void {
       }
       for (const n of flat) (n as { parentNode: PParent | null }).parentNode = node;
       node.childNodes = flat as PParent['childNodes'];
+      (node as { fmFlat?: boolean }).fmFlat = true;
       continue;
     }
     for (const c of node.childNodes) if (isElement(c) && c.childNodes.length) stack.push({ node: c, depth: depth + 1 });
@@ -167,8 +189,11 @@ export function firstText(n: PNode | PParent): string {
 export function decodeLeftoverEntities(s: string): string {
   if (!s.includes('&')) return s;
   return s
-    .replace(/&#(\d{2,5});/g, (m, n: string) => (+n >= 32 && +n < 0x10000 ? String.fromCharCode(+n) : m))
-    .replace(/&#x([0-9a-f]{2,4});/gi, (m, h: string) => String.fromCharCode(parseInt(h, 16)))
+    .replace(/&#(\d{2,5});/g, (m, n: string) => (+n >= 32 && +n < 0x10000 && (+n < 0xd800 || +n > 0xdfff) ? String.fromCharCode(+n) : m))
+    .replace(/&#x([0-9a-f]{2,4});/gi, (m, h: string) => {
+      const n = parseInt(h, 16);
+      return n >= 32 && n < 0x10000 && (n < 0xd800 || n > 0xdfff) ? String.fromCharCode(n) : m;
+    })
     .replace(/&(amp|quot|apos|nbsp|bull|ndash|mdash|rsquo|lsquo|rdquo|ldquo|hellip|trade|reg|copy);/g, (_m, e: string) => ({ amp: '&', quot: '"', apos: "'", nbsp: ' ', bull: '•', ndash: '–', mdash: '—', rsquo: '’', lsquo: '‘', rdquo: '”', ldquo: '“', hellip: '…', trade: '™', reg: '®', copy: '©' })[e] as string);
 }
 

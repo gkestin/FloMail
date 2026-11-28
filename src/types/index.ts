@@ -13,6 +13,8 @@ export interface EmailMessage {
   date: string;
   body: string;
   bodyHtml?: string;
+  /** `body` was derived from the HTML (the message has no text/plain part): it includes whatever the HTML hides. */
+  bodyFromHtml?: boolean;
   isRead: boolean;
   labels: string[];
   hasAttachments?: boolean;
@@ -61,7 +63,11 @@ export interface Attachment {
   size: number;
   /** Content-ID (no brackets) when the part has one. */
   contentId?: string;
-  /** Content-Disposition: inline. */
+  /**
+   * A cid: image the HTML body shows (docs/RENDERING.md §4.1): kept for forwards, but not listed, not
+   * counted by the paperclip and not read. Not the Content-Disposition — a part sent "inline" that the
+   * body never references (Apple Mail's PDFs and photos) is a listed attachment.
+   */
   inline?: boolean;
 }
 

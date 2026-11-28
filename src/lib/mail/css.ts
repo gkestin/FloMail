@@ -5,11 +5,16 @@
  *  - whether the sender opted into dark mode (prefers-color-scheme rules / color-scheme meta);
  *  - a CSS sanitizer for the visual render (no @import, no remote fonts, no fixed/sticky, no
  *    expression()/behavior/-moz-binding, url() only for images).
- * No full cascade: only hiding rules (display:none, visibility:hidden, zero height with overflow
- * hidden) on selectors made of tags, ids, classes and attribute tests joined by descendant / child
- * combinators. Rules with pseudo-classes or sibling combinators are not evaluated.
+ * No full cascade: only the properties that can hide text (display, visibility, opacity, clipped
+ * boxes, positions, clip, transform, colours, font size), cascaded over selectors made of tags, ids,
+ * classes, attribute tests, :not() and the structural pseudo-classes, joined by any combinator.
+ * Dynamic states (:hover, :focus…) and pseudo-elements never apply at rest; any other pseudo-class
+ * is dropped, so its rule applies MORE widely than it should (fail closed: over-hiding is silence,
+ * under-hiding would read what the sender hid).
  */
 import { attr, classList, isElement, type PElement } from './html-tree';
+
+type Structural = { kind: 'first-child' | 'last-child' | 'only-child' | 'first-of-type' | 'last-of-type' | 'only-of-type' | 'root' | 'empty' } | { kind: 'nth-child' | 'nth-last-child' | 'nth-of-type' | 'nth-last-of-type'; a: number; b: number };
 
 interface Compound {
   tag?: string;
@@ -18,6 +23,9 @@ interface Compound {
   attrs: { name: string; op: '' | '=' | '~=' | '^=' | '$=' | '*=' | '|='; value: string; ci?: boolean }[];
   /** :not(…) of simple compounds */
   nots?: Compound[];
+  pseudos?: Structural[];
+  /** a pseudo-class we don't evaluate was dropped: the compound matches more than it should */
+  approx?: true;
 }
 
 type Combinator = ' ' | '>' | '+' | '~';
@@ -26,7 +34,12 @@ type Combinator = ' ' | '>' | '+' | '~';
 interface Selector {
   parts: Compound[];
   combinators: Combinator[];
+  /** per part index: "this element or one of its ancestors matches parts[i…]" (descendant matching, memoized) */
+  memo?: WeakMap<PElement, boolean>[];
 }
+
+/** Never matches at rest (:hover, ::before…): the rule is not part of what is on screen. */
+const SKIP = 'skip' as const;
 
 /** Gmail keeps at most 16 KB of <style>; we keep more, but bounded, so CSS can't cost seconds. */
 export const MAX_CSS_CHARS = 256_000;
@@ -106,45 +119,120 @@ export function splitBlocks(css: string): { prelude: string; body: string }[] {
   return out;
 }
 
-const COMPOUND_RE = /^([a-z][a-z0-9-]*|\*)?((?:[.#][\w-]+|\[\s*[\w-]+\s*(?:[~^$*|]?=\s*(?:"[^"]*"|'[^']*'|[\w-]+)\s*(?:\s[is])?\s*)?\])*)$/i;
+// idents may be non-ASCII and carry CSS escapes ("sm\:hidden", "w-1\/2", ".é")
+const COMPOUND_RE = /^([a-z_\u00a0-\uffff][\w\u00a0-\uffff-]*|\*)?((?:[.#](?:[\w\u00a0-\uffff-]|\\[^\n])+|\[\s*[\w\u00a0-\uffff-]+\s*(?:[~^$*|]?=\s*(?:"[^"]*"|'[^']*'|[\w\u00a0-\uffff-]+)\s*(?:\s[is])?\s*)?\])*)$/i;
 
-function parseCompound(src0: string): Compound | null {
-  // :not(a, b) of simple compounds; any other pseudo-class/element is not evaluated
+/** States that are not the email at rest (nothing is hovered, focused or filled in when it is read). */
+const DYNAMIC = /^(hover|focus|focus-within|focus-visible|active|visited|target|target-within|checked|disabled|enabled|indeterminate|placeholder-shown|autofill|-webkit-autofill|default|invalid|valid|user-invalid|user-valid|in-range|out-of-range|required|optional|read-only|read-write|playing|paused|fullscreen|modal|picture-in-picture|popover-open|open|closed|current|past|future|blank|defined)$/;
+const LEGACY_ELEMENT = /^(before|after|first-line|first-letter)$/;
+const SIMPLE_STRUCTURAL = new Set(['first-child', 'last-child', 'only-child', 'first-of-type', 'last-of-type', 'only-of-type', 'root', 'empty']);
+
+function unescapeIdent(s: string): string {
+  return s.includes('\\') ? s.replace(/\\([0-9a-f]{1,6})\s?|\\([^\n])/gi, (_m, hex: string | undefined, ch: string | undefined) => (hex ? String.fromCodePoint(Math.min(0x10ffff, parseInt(hex, 16)) || 0xfffd) : (ch ?? ''))) : s;
+}
+
+/** "an+b" / odd / even / 3 → { a, b }; null if not one of those (e.g. "2n+1 of .x"). */
+function parseNth(arg: string): { a: number; b: number } | null {
+  const t = arg.replace(/\s+/g, '').toLowerCase();
+  if (t === 'odd') return { a: 2, b: 1 };
+  if (t === 'even') return { a: 2, b: 0 };
+  const m = /^([+-]?\d*)n([+-]\d+)?$|^([+-]?\d+)$/.exec(t);
+  if (!m) return null;
+  if (m[3] !== undefined) return { a: 0, b: parseInt(m[3], 10) };
+  const a = m[1] === '' || m[1] === '+' ? 1 : m[1] === '-' ? -1 : parseInt(m[1], 10);
+  return { a, b: m[2] ? parseInt(m[2], 10) : 0 };
+}
+
+/**
+ * One compound ("td.hide:first-child:not(.x)") → its tests. SKIP when it can't match at rest
+ * (dynamic state, pseudo-element); null when it isn't a selector we can read at all.
+ */
+function parseCompound(src0: string): Compound | null | typeof SKIP {
   const nots: Compound[] = [];
-  const src = src0.replace(/:not\(([^()]*)\)/gi, (_m, inner: string) => {
-    for (const x of inner.split(',')) {
-      const c = parseCompound(x.trim());
-      if (c && !c.nots) nots.push(c);
-      else nots.push({ classes: [], attrs: [], tag: '\u0000' }); // unparseable: never matches → :not() true
+  const pseudos: Structural[] = [];
+  let approx = false;
+  let rest = '';
+  // attribute tests are copied; pseudo-classes are taken out and read; everything else is the compound
+  const re = /\[[^\]]*\]|::?[\w-]+(?:\((?:[^()]|\([^()]*\))*\))?|(?:\\[^\n]|[^[:\\])+/y;
+  for (let i = 0; i < src0.length; ) {
+    re.lastIndex = i;
+    const m = re.exec(src0);
+    if (!m) return null;
+    i = re.lastIndex;
+    const tok = m[0];
+    if (tok[0] !== ':') {
+      rest += tok;
+      continue;
     }
-    return '';
-  });
-  if (/:/.test(src.replace(/\[[^\]]*\]/g, ''))) return null;
-  if (src === '' && nots.length) return { classes: [], attrs: [], nots };
-  const m = COMPOUND_RE.exec(src);
+    if (tok.startsWith('::')) return SKIP;
+    const paren = tok.indexOf('(');
+    const name = (paren < 0 ? tok.slice(1) : tok.slice(1, paren)).toLowerCase();
+    const arg = paren < 0 ? '' : tok.slice(paren + 1, -1);
+    if (LEGACY_ELEMENT.test(name) || DYNAMIC.test(name) || /^-(webkit|moz|ms)-/.test(name)) return SKIP;
+    if (name === 'not') {
+      const inner: Compound[] = [];
+      let usable = true;
+      for (const x of arg.split(',')) {
+        const c = parseCompound(x.trim());
+        if (c === SKIP) inner.push({ classes: [], attrs: [], tag: '\u0000' }); // :not(:hover) — true at rest
+        else if (!c || c.nots || c.approx) usable = false;
+        else inner.push(c);
+      }
+      // a :not() we can't read is dropped: the compound matches more (never less) than it should
+      if (usable) nots.push(...inner);
+      else approx = true;
+      continue;
+    }
+    if (name === 'link' || name === 'any-link') {
+      rest += '[href]';
+      continue;
+    }
+    if (SIMPLE_STRUCTURAL.has(name) && paren < 0) {
+      pseudos.push({ kind: name as 'root' });
+      continue;
+    }
+    if (/^nth-(last-)?(child|of-type)$/.test(name)) {
+      const nth = parseNth(arg);
+      if (nth) pseudos.push({ kind: name as 'nth-child', ...nth });
+      else approx = true;
+      continue;
+    }
+    // :is() :where() :has() :lang() :dir() … — not evaluated
+    approx = true;
+  }
+  const extra = nots.length || pseudos.length || approx;
+  if (rest === '' && extra) return { classes: [], attrs: [], ...(nots.length ? { nots } : {}), ...(pseudos.length ? { pseudos } : {}), ...(approx ? { approx: true as const } : {}) };
+  const m = COMPOUND_RE.exec(rest);
   if (!m) return null;
   const c: Compound = { tag: m[1] && m[1] !== '*' ? m[1].toLowerCase() : undefined, classes: [], attrs: [] };
-  for (const part of m[2].match(/[.#][\w-]+|\[[^\]]*\]/g) || []) {
-    if (part.startsWith('.')) c.classes.push(part.slice(1));
-    else if (part.startsWith('#')) c.id = part.slice(1);
+  for (const part of m[2].match(/[.#](?:[\w\u00a0-\uffff-]|\\[^\n])+|\[[^\]]*\]/g) || []) {
+    if (part.startsWith('.')) c.classes.push(unescapeIdent(part.slice(1)));
+    else if (part.startsWith('#')) c.id = unescapeIdent(part.slice(1));
     else {
-      const a = /^\[\s*([\w-]+)\s*(?:([~^$*|]?=)\s*(?:"([^"]*)"|'([^']*)'|([\w-]+))\s*(?:\s([is]))?\s*)?\]$/i.exec(part);
+      const a = /^\[\s*([\w\u00a0-\uffff-]+)\s*(?:([~^$*|]?=)\s*(?:"([^"]*)"|'([^']*)'|([\w\u00a0-\uffff-]+))\s*(?:\s([is]))?\s*)?\]$/i.exec(part);
       if (!a) return null;
       c.attrs.push({ name: a[1].toLowerCase(), op: (a[2] || '') as Compound['attrs'][number]['op'], value: a[3] ?? a[4] ?? a[5] ?? '', ci: (a[6] || '').toLowerCase() === 'i' || undefined });
     }
   }
-  if (!c.tag && !c.id && !c.classes.length && !c.attrs.length && m[1] !== '*' && !nots.length) return null;
+  if (!c.tag && !c.id && !c.classes.length && !c.attrs.length && m[1] !== '*' && !extra) return null;
   if (nots.length) c.nots = nots;
+  if (pseudos.length) c.pseudos = pseudos;
+  if (approx) c.approx = true;
   return c;
 }
 
-/** Splits a selector into compounds and combinators, respecting [attr = "a b"] and :not( … ). */
+/** Splits a selector into compounds and combinators, respecting [attr = "a b"], :not( … ) and escapes. */
 function tokenize(sel: string): string[] | null {
   const out: string[] = [];
   let cur = '';
   let depth = 0;
   let quote = '';
-  for (const ch of sel) {
+  for (let i = 0; i < sel.length; i++) {
+    const ch = sel[i];
+    if (ch === '\\' && i + 1 < sel.length) {
+      cur += ch + sel[++i];
+      continue;
+    }
     if (quote) {
       cur += ch;
       if (ch === quote) quote = '';
@@ -161,7 +249,7 @@ function tokenize(sel: string): string[] | null {
     if (depth === 0 && (/\s/.test(ch) || ch === '>' || ch === '+' || ch === '~')) {
       if (cur) out.push(cur);
       cur = '';
-      if (ch !== ' ' && !/\s/.test(ch)) out.push(ch);
+      if (!/\s/.test(ch)) out.push(ch);
       continue;
     }
     cur += ch;
@@ -171,10 +259,19 @@ function tokenize(sel: string): string[] | null {
   return out;
 }
 
-/** "table.mobile td.hide", "div > .x", "[class~=a]": null for anything we don't evaluate (:hover, +, ~). */
-function parseSelector(sel: string): Selector | null {
+/** Valid CSS we don't evaluate (namespaces, nesting leftovers, very long chains): it could hide anything. */
+const UNSUPPORTED = 'unsupported' as const;
+
+/**
+ * "table.mobile td.hide", "div > .x", "li:first-child + li". SKIP: can't match at rest. null: not a valid
+ * selector — browsers drop the whole rule too (a stray "}" or "@media" in the prelude, "[if mso]>").
+ */
+function parseSelector(sel: string): Selector | null | typeof SKIP | typeof UNSUPPORTED {
   const s = sel.trim();
-  if (!s || s.length > 300 || /[,&]/.test(s.replace(/\[[^\]]*\]|\([^()]*\)/g, ''))) return null;
+  if (!s) return null;
+  const bare = s.slice(0, 2000).replace(/\\[^\n]|"[^"]*"|'[^']*'|\[[^\]]*\]|\((?:[^()]|\([^()]*\))*\)/g, '');
+  if (/[{};@!<]/.test(bare)) return null;
+  if (s.length > 300 || /[&|]/.test(bare)) return UNSUPPORTED;
   const tokens = tokenize(s);
   if (!tokens) return null;
   const parts: Compound[] = [];
@@ -187,18 +284,20 @@ function parseSelector(sel: string): Selector | null {
       continue;
     }
     const c = parseCompound(t);
+    if (c === SKIP) return SKIP;
     if (!c) return null;
     if (parts.length) combinators.push(pending);
     parts.push(c);
     pending = ' ';
   }
-  if (!parts.length || parts.length > 8) return null;
+  if (!parts.length) return null;
+  if (parts.length > 8) return UNSUPPORTED;
   return { parts, combinators };
 }
 
 function specificity(sel: Selector): number {
   let n = 0;
-  for (const c of sel.parts) n += (c.id ? 100 : 0) + 10 * (c.classes.length + c.attrs.length) + (c.tag ? 1 : 0);
+  for (const c of sel.parts) n += (c.id ? 100 : 0) + 10 * (c.classes.length + c.attrs.length + (c.pseudos?.length ?? 0)) + (c.tag ? 1 : 0);
   return n;
 }
 
@@ -238,7 +337,64 @@ function matchCompound(el: PElement, c: Compound, budget: Budget): boolean {
       default: break;
     }
   }
+  if (c.pseudos) for (const p of c.pseudos) if (!structural(el, p)) return false;
   return true;
+}
+
+interface SiblingInfo {
+  n: number;
+  els: PElement[];
+  index: Map<PElement, number>;
+  typeIndex: Map<PElement, number>;
+  typeCount: Map<string, number>;
+}
+/** Element children of a parent, indexed once (structural pseudo-classes and sibling combinators stay linear). */
+const SIBLINGS = new WeakMap<object, SiblingInfo>();
+function siblingInfo(el: PElement): SiblingInfo {
+  const p = (el.parentNode || {}) as { childNodes?: unknown[] };
+  const kids = p.childNodes || [];
+  const hit = SIBLINGS.get(p);
+  if (hit && hit.n === kids.length) return hit;
+  const info: SiblingInfo = { n: kids.length, els: [], index: new Map(), typeIndex: new Map(), typeCount: new Map() };
+  for (const c of kids) {
+    if (!isElement(c)) continue;
+    info.index.set(c, info.els.length);
+    info.els.push(c);
+    const t = info.typeCount.get(c.tagName) ?? 0;
+    info.typeIndex.set(c, t);
+    info.typeCount.set(c.tagName, t + 1);
+  }
+  SIBLINGS.set(p, info);
+  return info;
+}
+
+function structural(el: PElement, p: Structural): boolean {
+  if (p.kind === 'root') return el.tagName === 'html';
+  if (p.kind === 'empty') return !el.childNodes.some((c) => isElement(c) || ((c as { value?: string }).value ?? '') !== '');
+  if (!isElement(el.parentNode)) return p.kind !== 'nth-child' && p.kind !== 'nth-last-child' && p.kind !== 'nth-of-type' && p.kind !== 'nth-last-of-type'; // the root element is first, last and only
+  const info = siblingInfo(el);
+  const typed = /of-type$/.test(p.kind);
+  const i = (typed ? info.typeIndex.get(el) : info.index.get(el)) ?? -1;
+  const count = typed ? info.typeCount.get(el.tagName) ?? 0 : info.els.length;
+  if (i < 0) return false;
+  switch (p.kind) {
+    case 'first-child':
+    case 'first-of-type':
+      return i === 0;
+    case 'last-child':
+    case 'last-of-type':
+      return i === count - 1;
+    case 'only-child':
+    case 'only-of-type':
+      return count === 1;
+    default: {
+      if (!('a' in p)) return false;
+      const pos = /last/.test(p.kind) ? count - i : i + 1;
+      if (p.a === 0) return pos === p.b;
+      const n = (pos - p.b) / p.a;
+      return Number.isInteger(n) && n >= 0;
+    }
+  }
 }
 
 function parentElement(el: PElement): PElement | null {
@@ -246,15 +402,11 @@ function parentElement(el: PElement): PElement | null {
   return isElement(p) ? p : null;
 }
 
+/** Up to 200 element siblings before el, nearest first. */
 function previousElements(el: PElement): PElement[] {
-  const p = el.parentNode as { childNodes?: unknown[] } | null;
-  const sibs = p?.childNodes || [];
-  const out: PElement[] = [];
-  for (const c of sibs) {
-    if (c === el) break;
-    if (isElement(c)) out.push(c);
-  }
-  return out.reverse(); // nearest first
+  const info = siblingInfo(el);
+  const i = info.index.get(el) ?? 0;
+  return info.els.slice(Math.max(0, i - 200), i).reverse();
 }
 
 /** el matches parts[i]; can parts[i+1…] be satisfied above it? (with backtracking over ancestors) */
@@ -268,11 +420,37 @@ function matchUp(el: PElement, sel: Selector, i: number, budget: Budget): boolea
   }
   if (comb === '+' || comb === '~') {
     const prev = previousElements(el);
-    for (const s of comb === '+' ? prev.slice(0, 1) : prev.slice(0, 200)) if (matchCompound(s, next, budget) && matchUp(s, sel, i + 1, budget)) return true;
+    for (const s of comb === '+' ? prev.slice(0, 1) : prev) if (matchCompound(s, next, budget) && matchUp(s, sel, i + 1, budget)) return true;
     return false;
   }
-  for (let a = parentElement(el); a && !budget.exhausted; a = parentElement(a)) if (matchCompound(a, next, budget) && matchUp(a, sel, i + 1, budget)) return true;
-  return false;
+  return ancestorMatches(el, sel, i + 1, budget);
+}
+
+/**
+ * Does some ancestor of el match parts[j], with the rest of the chain above it? Memoized per selector
+ * and element ("a, or one of a's ancestors, matches"), so a rule is matched against each element once
+ * however many descendants ask — the browsers' answer to `.x .y` rules over deep trees.
+ */
+function ancestorMatches(el: PElement, sel: Selector, j: number, budget: Budget): boolean {
+  const memo = ((sel.memo ||= [])[j] ||= new WeakMap<PElement, boolean>());
+  const chain: PElement[] = [];
+  let result = false;
+  for (let a = parentElement(el); a; a = parentElement(a)) {
+    const hit = memo.get(a);
+    if (hit !== undefined) {
+      result = hit;
+      break;
+    }
+    chain.push(a);
+  }
+  // top down: inclusive(a) = a matches || inclusive(parent of a)
+  for (let k = chain.length - 1; k >= 0; k--) {
+    const a = chain[k];
+    if (!result) result = matchCompound(a, sel.parts[j], budget) && matchUp(a, sel, j, budget);
+    if (budget.exhausted) return false;
+    memo.set(a, result);
+  }
+  return result;
 }
 
 export function matches(el: PElement, sel: Selector, budget: Budget = { left: 1e6, exhausted: false }): boolean {
@@ -282,7 +460,7 @@ export function matches(el: PElement, sel: Selector, budget: Budget = { left: 1e
 // ── the hiding cascade ───────────────────────────────────────────────────────
 
 /** The properties that can take text out of sight. */
-const HIDE_PROPS = new Set(['display', 'visibility', 'opacity', 'overflow', 'overflow-x', 'overflow-y', 'height', 'max-height', 'width', 'max-width', 'position', 'left', 'top', 'right', 'clip', 'clip-path', 'transform', 'color', 'font-size', 'text-indent', 'line-height', 'background', 'background-color', 'background-image']);
+const HIDE_PROPS = new Set(['display', 'visibility', 'opacity', 'overflow', 'overflow-x', 'overflow-y', 'height', 'max-height', 'width', 'max-width', 'position', 'left', 'top', 'right', 'clip', 'clip-path', 'transform', 'color', 'font-size', 'font', 'text-indent', 'line-height', 'background', 'background-color', 'background-image']);
 
 interface Decl {
   value: string;
@@ -300,7 +478,10 @@ export interface HideSheet {
   buckets: Map<string, Rule[]>;
   universal: Rule[];
   budget: Budget;
-  /** Hiding rules we could not evaluate (pseudo-classes, sibling combinators, unknown media). */
+  /**
+   * Something that could hide text was not evaluated (a rule over the caps, a selector we can't read,
+   * the matching budget spent): what the analysis calls visible may not be. The caller fails closed.
+   */
   unverified: boolean;
 }
 
@@ -348,7 +529,9 @@ export function mediaApplies(prelude: string): boolean | null {
       if (!p) continue;
       let r: boolean | null;
       const f = /^\(\s*([a-z-]+)\s*(?::\s*([^)]*))?\)$/.exec(p);
-      if (!f) r = /^(screen|all)$/.test(p) ? true : /^(print|speech|tv|projection|handheld|braille|embossed|aural|tty)$/.test(p) ? false : null;
+      const range = f ? undefined : rangeApplies(p);
+      if (range !== undefined) r = range;
+      else if (!f) r = /^(screen|all)$/.test(p) ? true : /^(print|speech|tv|projection|handheld|braille|embossed|aural|tty)$/.test(p) ? false : null;
       else {
         const [, name, val = ''] = f;
         const px = toPxValue(val);
@@ -376,6 +559,26 @@ export function mediaApplies(prelude: string): boolean | null {
   return unknown ? null : false;
 }
 
+/** Media Queries 4 ranges: "(width < 600px)", "(600px >= width)", "(400px <= width <= 700px)". undefined: not a range. */
+function rangeApplies(p: string): boolean | null | undefined {
+  const m = /^\(\s*(?:([\d.]+[a-z]*)\s*(<=|>=|<|>|=)\s*)?(width|height|device-width|device-height)\s*(?:(<=|>=|<|>|=)\s*([\d.]+[a-z]*)\s*)?\)$/i.exec(p);
+  if (!m || (!m[1] && !m[4])) return undefined;
+  const size = /height/i.test(m[3]) ? 844 : 390;
+  const cmp = (a: number, op: string, b: number): boolean => (op === '<' ? a < b : op === '<=' ? a <= b : op === '>' ? a > b : op === '>=' ? a >= b : a === b);
+  let ok = true;
+  if (m[1]) {
+    const v = toPxValue(m[1]);
+    if (!Number.isFinite(v)) return null;
+    ok = ok && cmp(v, m[2], size);
+  }
+  if (m[4]) {
+    const v = toPxValue(m[5]);
+    if (!Number.isFinite(v)) return null;
+    ok = ok && cmp(size, m[4], v);
+  }
+  return ok;
+}
+
 function toPxValue(v: string): number {
   const m = /^(-?[\d.]+)(px|em|rem)?$/i.exec(v.trim().replace(/\s+/g, ''));
   if (!m) return NaN;
@@ -383,21 +586,47 @@ function toPxValue(v: string): number {
   return m[2] && m[2].toLowerCase() !== 'px' ? n * 16 : n;
 }
 
-/** The email's sheets read for hiding: rules that apply at phone width, bucketed by their rightmost key. */
-export function hideSheet(cssTexts: string[]): HideSheet {
+/** Rules kept at most (memory: the sheet is already capped at MAX_CSS_CHARS); rules without a key are matched against every element. */
+const MAX_RULES = 20_000;
+const MAX_UNIVERSAL = 200;
+
+/** Can these declarations take text out of sight? (line-height alone can't; colours can, against a background.) */
+function canHide(decls: Map<string, Decl>): boolean {
+  for (const k of decls.keys()) if (k !== 'line-height') return true;
+  return false;
+}
+
+/** Classes and ids a selector requires (outside :not()) — a rule naming one the email never uses can't match. */
+function requiredKeys(sel: Selector): string[] {
+  const out: string[] = [];
+  for (const c of sel.parts) {
+    if (c.id) out.push(`#${c.id}`);
+    for (const k of c.classes) out.push(`.${k}`);
+  }
+  return out;
+}
+
+/**
+ * The email's sheets read for hiding: rules that apply at phone width, bucketed by their rightmost key.
+ * `present` (the classes and ids the document uses) drops rules that can never match, for free.
+ */
+export function hideSheet(cssTexts: string[], present?: Set<string>): HideSheet {
   const sheet: HideSheet = { buckets: new Map(), universal: [], budget: { left: 250_000, exhausted: false }, unverified: false };
   let order = 0;
   let count = 0;
   const add = (prelude: string, body: string): void => {
     const decls = readDeclarations(body, HIDE_PROPS);
-    if (!decls.size) return;
-    for (const raw of prelude.split(',')) {
+    if (!decls.size || !canHide(decls)) return;
+    for (const raw of splitSelectorList(prelude)) {
       const sel = parseSelector(raw);
-      if (!sel) {
-        if (raw.trim()) sheet.unverified = true;
+      if (sel === SKIP || sel === null) continue;
+      if (sel === UNSUPPORTED) {
+        // valid, but not something we evaluate: it could hide anything
+        sheet.unverified = true;
         continue;
       }
-      if (++count > 1000) {
+      if (present && requiredKeys(sel).some((k) => !present.has(k))) continue;
+      if (++count > MAX_RULES) {
         sheet.unverified = true;
         return;
       }
@@ -405,7 +634,7 @@ export function hideSheet(cssTexts: string[]): HideSheet {
       const right = sel.parts[0];
       const key = right.id ? `#${right.id}` : right.classes.length ? `.${right.classes[0]}` : right.tag ? right.tag : '';
       if (!key) {
-        if (sheet.universal.length >= 50) {
+        if (sheet.universal.length >= MAX_UNIVERSAL) {
           sheet.unverified = true;
           continue;
         }
@@ -417,35 +646,67 @@ export function hideSheet(cssTexts: string[]): HideSheet {
       else sheet.buckets.set(key, [rule]);
     }
   };
-  const walk = (css: string, depth: number, parentSel: string | null): void => {
+  const walk = (css: string, depth: number, parents: string[] | null): void => {
     if (depth > 4) return;
     for (const block of splitBlocks(css)) {
       const p = block.prelude;
       if (/^@media/i.test(p)) {
-        const m = mediaApplies(p);
-        if (m === null) sheet.unverified = true;
-        if (m) walk(block.body, depth + 1, parentSel);
+        // a query we can't evaluate is taken as applying (fail closed: its hiding rules count)
+        if (mediaApplies(p) !== false) walk(block.body, depth + 1, parents);
         continue;
       }
-      if (/^@(supports|layer|document|-moz-document)\b/i.test(p)) {
-        walk(block.body, depth + 1, parentSel); // conditions we don't evaluate are taken as true
+      if (/^@(supports|layer|document|-moz-document|container|scope)\b/i.test(p)) {
+        walk(block.body, depth + 1, parents); // conditions we don't evaluate are taken as true
         continue;
       }
       if (p.startsWith('@')) continue;
-      const sel = parentSel ? p.split(',').map((c) => (c.includes('&') ? c.replace(/&/g, parentSel) : `${parentSel} ${c.trim()}`)).join(',') : p;
-      // CSS nesting: rules inside a rule body
-      if (block.body.includes('{')) walk(block.body, depth + 1, sel);
-      add(sel, block.body.includes('{') ? block.body.replace(/[^;{}]{0,300}\{[^{}]*\}/g, '') : block.body);
+      // CSS nesting: each nested selector is expanded against EACH parent selector
+      const own = splitSelectorList(p);
+      const sels = parents ? parents.flatMap((par) => own.map((c) => (c.includes('&') ? c.replace(/&/g, par) : `${par} ${c.trim()}`))) : own;
+      if (block.body.includes('{')) walk(block.body, depth + 1, sels.slice(0, 50));
+      add(sels.join(','), block.body.includes('{') ? block.body.replace(/[^;{}]{0,300}\{[^{}]*\}/g, '') : block.body);
     }
   };
   let budget = MAX_CSS_CHARS;
   for (const raw of cssTexts) {
-    if (budget <= 0) break;
+    if (budget <= 0) {
+      sheet.unverified = true;
+      break;
+    }
     const css = raw.slice(0, budget);
+    if (raw.length > budget) sheet.unverified = true;
     budget -= css.length;
     walk(stripComments(css), 0, null);
   }
   return sheet;
+}
+
+/** "a, b:not(.c, .d), [x=','] e" → its selectors (commas inside (), [] and strings don't split). */
+function splitSelectorList(list: string): string[] {
+  const out: string[] = [];
+  let cur = '';
+  let depth = 0;
+  let quote = '';
+  for (let i = 0; i < list.length; i++) {
+    const ch = list[i];
+    if (ch === '\\' && i + 1 < list.length) {
+      cur += ch + list[++i];
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) quote = '';
+    } else if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === '(' || ch === '[') depth++;
+    else if (ch === ')' || ch === ']') depth = Math.max(0, depth - 1);
+    else if (ch === ',' && depth === 0) {
+      out.push(cur);
+      cur = '';
+      continue;
+    }
+    cur += ch;
+  }
+  out.push(cur);
+  return out.filter((x) => x.trim());
 }
 
 const EMPTY: HideSheet = { buckets: new Map(), universal: [], budget: { left: 0, exhausted: false }, unverified: false };
@@ -455,7 +716,7 @@ export function computedHiding(el: PElement, sheet: HideSheet = EMPTY): Map<stri
   const candidates: Rule[] = [];
   const id = attr(el, 'id');
   if (id) candidates.push(...(sheet.buckets.get(`#${id}`) || []));
-  for (const c of classList(el).slice(0, 20)) candidates.push(...(sheet.buckets.get(`.${c}`) || []));
+  for (const c of new Set(classList(el))) candidates.push(...(sheet.buckets.get(`.${c}`) || []));
   candidates.push(...(sheet.buckets.get(el.tagName) || []), ...sheet.universal);
   const win = new Map<string, { value: string; rank: number[] }>();
   const better = (a: number[], b: number[]): boolean => {

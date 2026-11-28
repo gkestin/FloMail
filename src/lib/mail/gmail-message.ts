@@ -3,9 +3,9 @@
  * so the client, the server, the render lab and the tests can parse without pulling Node builds.
  * `src/lib/gmail.ts` re-exports both functions for existing imports.
  */
-import type { EmailAddress, EmailMessage } from '@/types';
+import type { Attachment, EmailAddress, EmailMessage } from '@/types';
 import { parseFrom, parseAddressList, wasSentWithTLS } from '../email-parsing';
-import { extractContent } from './mime';
+import { cidRefs, extractContent } from './mime';
 
 /**
  * Decode HTML entities in text (used for snippets from Gmail API)
@@ -119,10 +119,13 @@ export function parseGmailMessage(msg: any): EmailMessage {
     : undefined;
 
   // `attachments` keeps its v1 meaning — every part with a file name that Gmail can hand out by
-  // attachmentId (forwards re-attach them) — including images the HTML shows inline, which carry
-  // `inline: true` so lists and the read plan can leave them out, as Gmail does. Parts Gmail inlined
-  // without an attachmentId can't be fetched by id, so they are not listed (as in v1).
-  const attachments = content.attachments
+  // attachmentId (forwards re-attach them). Only the cid: parts the HTML actually shows carry
+  // `inline: true` (lists, the paperclip and the read plan leave those out, as Gmail does). A part whose
+  // Content-Disposition merely says "inline" (Apple Mail sends PDFs and photos that way) is a listed
+  // attachment like any other. Parts Gmail inlined without an attachmentId can't be fetched by id, so
+  // they are not listed (as in v1).
+  const shown = html ? cidRefs(html) : new Set<string>();
+  const attachments: Attachment[] = content.attachments
     .filter((a) => !a.id.startsWith('part:'))
     .map((a) => ({
       id: a.id,
@@ -130,11 +133,10 @@ export function parseGmailMessage(msg: any): EmailMessage {
       mimeType: a.mimeType,
       size: a.size,
       ...(a.contentId ? { contentId: a.contentId } : {}),
-      ...(a.inline ? { inline: true } : {}),
     }));
   for (const r of content.inline) {
     if (!r.attachmentId || !r.filename || attachments.some((a) => a.id === r.attachmentId)) continue;
-    attachments.push({ id: r.attachmentId, filename: r.filename, mimeType: r.mimeType, size: r.size, contentId: r.contentId, inline: true });
+    attachments.push({ id: r.attachmentId, filename: r.filename, mimeType: r.mimeType, size: r.size, contentId: r.contentId, ...(shown.has(r.contentId.toLowerCase()) ? { inline: true } : {}) });
   }
   const inlineImages = content.inline
     .filter((r) => r.mimeType.startsWith('image/'))
@@ -157,6 +159,7 @@ export function parseGmailMessage(msg: any): EmailMessage {
     replyTo: getHeader(headers, 'Reply-To') || undefined,
     date: getHeader(headers, 'Date'),
     body: text || convertHtmlToPlainText(html),
+    ...(!text && html ? { bodyFromHtml: true } : {}),
     bodyHtml: html || undefined,
     isRead: !msg.labelIds?.includes('UNREAD'),
     labels: msg.labelIds || [],

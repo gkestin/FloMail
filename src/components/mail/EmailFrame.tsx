@@ -28,6 +28,7 @@ import { createPortal } from 'react-dom';
 import type { EmailMessage, InlineImage } from '@/types';
 import type { HtmlAnalysis } from '@/lib/mail/html';
 import { linkInfo } from '@/lib/mail/links';
+import { BASE64, SAFE_IMAGE_TYPE, base64ToBlob } from '@/lib/mail/bytes';
 import { buildSrcdoc, type FrameTheme } from '@/lib/mail/visual';
 import { imageProxyUrl, labDirectImages, labImageUrl, useImageTicket } from './image-ticket';
 import { openExternal } from '@/lib/native';
@@ -68,6 +69,8 @@ const OVERFLOW_STEPS = 8;
  */
 const OSCILLATION_FLIPS = 6;
 const OSCILLATION_MS = 3000;
+/** How long (animation frames, ≈ 20 s) srcdoc documents are watched to wire their clicks before their load event. */
+const WIRE_POLL_FRAMES = 1200;
 /** A proxied image that failed is tried again this often (the proxy answers 503 when a user's queue is full). */
 const PROXY_RETRIES = 2;
 
@@ -79,8 +82,6 @@ const PROXY_RETRIES = 2;
 const REMOTE_IMAGE = /\b(?:src|background)\s*=\s*["']?\s*https?:|url\(/i;
 const VIEWPORT_UNIT_TEST = /\d(?:[dsl]?v(?:h|min|max)|vb)\b/i;
 const VIEWPORT_UNIT = /(-?(?:\d+(?:\.\d+)?|\.\d+))([dsl]?v(?:h|min|max)|vb)\b/gi;
-const SAFE_IMAGE_TYPE = /^image\/[a-z0-9.+-]{1,60}$/i;
-const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
 /** cid: images fetched as attachments above this size are left out (cid: pointed at a large file). */
 const MAX_CID_BYTES = 15 * 1024 * 1024;
 /** Fixed-width layout boxes looked at when fitting (tables, images, anything with a width attribute). */
@@ -404,9 +405,18 @@ function pinViewportUnits(doc: Document, refHeight: number): void {
   }
 }
 
+/** "Dark" / "Original colors" chosen per message, for the session: the most recent REMEMBERED_THEMES messages. */
+const REMEMBERED_THEMES = 200;
 const remembered = new Map<string, FrameTheme>();
-/** Documents already wired (a second load event for the same document only re-measures — no doubled listeners). */
+function rememberTheme(id: string, theme: FrameTheme): void {
+  remembered.delete(id);
+  remembered.set(id, theme);
+  if (remembered.size > REMEMBERED_THEMES) remembered.delete(remembered.keys().next().value as string);
+}
+/** Documents whose link and quote-chip clicks are handled (from the moment they are interactive — no doubled listeners). */
 const wired = new WeakSet<Document>();
+/** Documents set up by their load event (a second load event for the same document only re-measures). */
+const loaded = new WeakSet<Document>();
 
 /**
  * Conversational mail: the app's dark theme. Designed mail: as designed, on paper — what Gmail web does,
@@ -424,7 +434,8 @@ function darkThemeFor(analysis: Pick<HtmlAnalysis, 'darkReady'>): FrameTheme {
 
 /** What outlives one loaded document: its wiring (re-measure, teardown), the frame height, this message's cid: blob URLs. */
 interface FrameLive {
-  doc: { measure: () => void; dispose: () => void } | null;
+  /** `reflow`: the reader changed the content (a quote opened or closed), so it may shrink again. */
+  doc: { measure: () => void; reflow: () => void; dispose: () => void } | null;
   height: number;
   /** `${messageId}\0${contentId}` → blob: URL (in flight or done), reused across srcdoc rebuilds. */
   cids: Map<string, Promise<string | null>>;
@@ -482,17 +493,59 @@ export function EmailFrame({ message, analysis, loadAttachment, directImages: di
   }, [analysis.annotatedHtml, analysis.css, analysis.lang, analysis.rtl, theme, loadImages, directImages, buildTicket, inlineImages]);
   const srcdoc = result.srcdoc;
 
+  /**
+   * Links (<a> and image-map <area>): opened outside, safely; a warning when text and destination disagree,
+   * decided here from what the reader sees and where it goes. The "•••" chip toggles the quoted history.
+   */
+  const wireClicks = useCallback((doc: Document): void => {
+    if (wired.has(doc)) return;
+    wired.add(doc);
+    doc.documentElement?.setAttribute('data-fm-wired', '');
+    const openLink = (e: MouseEvent, target: Element | null): void => {
+      const a = target?.closest?.('a[href],area[href]');
+      if (!a) return;
+      e.preventDefault();
+      const href = (a.getAttribute('href') || '').trim();
+      if (!/^(https?:|mailto:|tel:|sms:)/i.test(href)) return;
+      // innerText: what the reader sees (textContent includes display:none children, a way to hide a "!" from the check)
+      const seen = (a as HTMLElement).innerText ?? a.textContent ?? '';
+      const shown = (a.localName === 'area' ? a.getAttribute('alt') || '' : seen.trim() || a.querySelector('img[alt]')?.getAttribute('alt') || '').trim();
+      const info = linkInfo(shown, href);
+      if (info.suspicious) {
+        checkedLink.current = a as HTMLElement;
+        setConfirm({ href, host: info.realHost, shown: shown.slice(0, 80), display: info.display.slice(0, 300) });
+      } else void openExternal(href);
+    };
+    doc.addEventListener('click', (e) => {
+      const target = e.target as Element | null;
+      const chip = target?.closest?.('.fm-chip');
+      if (chip) {
+        e.preventDefault();
+        const open = doc.body.classList.toggle('fm-show-quote');
+        chip.setAttribute('aria-expanded', open ? 'true' : 'false');
+        live.current.doc?.reflow();
+        return;
+      }
+      openLink(e, target);
+    });
+    // Middle click would open a new tab straight from the sandbox: same path.
+    doc.addEventListener('auxclick', (e) => {
+      if (e.button === 1) openLink(e, e.target as Element | null);
+    });
+  }, []);
+
   const onLoad = useCallback(() => {
     const frame = ref.current;
     const doc = frame?.contentDocument;
     const win = doc?.defaultView;
     if (!frame || !doc?.body || !win) return;
     const holder = live.current;
-    if (wired.has(doc)) {
+    if (loaded.has(doc)) {
       holder.doc?.measure();
       return;
     }
-    wired.add(doc);
+    loaded.add(doc);
+    wireClicks(doc); // usually done already, as soon as the document was interactive
     holder.doc?.dispose();
     const root = doc.documentElement;
     const body = doc.body;
@@ -636,40 +689,6 @@ export function EmailFrame({ message, analysis, loadAttachment, directImages: di
       chip.setAttribute('aria-expanded', 'false');
       firstQuote.parentNode?.insertBefore(chip, firstQuote);
     }
-    // Links (<a> and image-map <area>): opened outside, safely; a warning when text and destination disagree,
-    // decided here from what the reader sees and where it goes.
-    const openLink = (e: MouseEvent, target: Element | null): void => {
-      const a = target?.closest?.('a[href],area[href]');
-      if (!a) return;
-      e.preventDefault();
-      const href = (a.getAttribute('href') || '').trim();
-      if (!/^(https?:|mailto:|tel:|sms:)/i.test(href)) return;
-      // innerText: what the reader sees (textContent includes display:none children, a way to hide a "!" from the check)
-      const seen = (a as HTMLElement).innerText ?? a.textContent ?? '';
-      const shown = (a.localName === 'area' ? a.getAttribute('alt') || '' : seen.trim() || a.querySelector('img[alt]')?.getAttribute('alt') || '').trim();
-      const info = linkInfo(shown, href);
-      if (info.suspicious) {
-        checkedLink.current = a as HTMLElement;
-        setConfirm({ href, host: info.realHost, shown: shown.slice(0, 80), display: info.display.slice(0, 300) });
-      } else void openExternal(href);
-    };
-    doc.addEventListener('click', (e) => {
-      const target = e.target as Element | null;
-      const chip = target?.closest?.('.fm-chip');
-      if (chip) {
-        e.preventDefault();
-        const open = doc.body.classList.toggle('fm-show-quote');
-        chip.setAttribute('aria-expanded', open ? 'true' : 'false');
-        unsettle(); // the reader changed the content: it may shrink again
-        schedule();
-        return;
-      }
-      openLink(e, target);
-    });
-    // Middle click would open a new tab straight from the sandbox: same path.
-    doc.addEventListener('auxclick', (e) => {
-      if (e.button === 1) openLink(e, e.target as Element | null);
-    });
     // Gestures go on to the thread view (scroll-to-expand), as before.
     if (onVerticalScroll) {
       doc.addEventListener('wheel', (e) => {
@@ -695,10 +714,7 @@ export function EmailFrame({ message, analysis, loadAttachment, directImages: di
       const pending = loadAttachment(message.id, attachmentId)
         .then((b64) => {
           if (!b64) throw new Error('no data');
-          const bin = atob(b64);
-          const bytes = new Uint8Array(bin.length);
-          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-          const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
+          const url = URL.createObjectURL(base64ToBlob(b64, mime));
           holder.urls.push(url);
           return url;
         })
@@ -821,6 +837,10 @@ export function EmailFrame({ message, analysis, loadAttachment, directImages: di
     ro.observe(body);
     holder.doc = {
       measure: schedule,
+      reflow: () => {
+        unsettle();
+        schedule();
+      },
       dispose: () => {
         disposed = true;
         ro.disconnect();
@@ -831,7 +851,31 @@ export function EmailFrame({ message, analysis, loadAttachment, directImages: di
     measure();
     later(250);
     later(1200);
-  }, [srcdoc, theme, message.id, message.inlineImages, message.attachments, loadAttachment, onVerticalScroll]);
+  }, [srcdoc, theme, message.id, message.inlineImages, message.attachments, loadAttachment, onVerticalScroll, wireClicks]);
+
+  // Clicks are wired as soon as each srcdoc document is interactive: its load event waits for every image
+  // (proxied ones can take seconds), and until then a link would open straight from the sandbox, unchecked.
+  // When the new document replaces the old one isn't knowable here (it may already have, or not yet), so every
+  // document seen is wired (once — `wired`), until the load event has set up the one on screen.
+  useLayoutEffect(() => {
+    const frame = ref.current;
+    if (!frame) return;
+    let raf = 0;
+    let frames = 0;
+    const poll = (): void => {
+      raf = 0;
+      const doc = frame.contentDocument;
+      if (doc && doc.URL !== 'about:blank' && doc.readyState !== 'loading') {
+        wireClicks(doc);
+        if (loaded.has(doc)) return;
+      }
+      if (++frames < WIRE_POLL_FRAMES) raf = requestAnimationFrame(poll);
+    };
+    raf = requestAnimationFrame(poll);
+    return () => {
+      if (raf) cancelAnimationFrame(raf);
+    };
+  }, [srcdoc, wireClicks]);
 
   // The frame's own size (rotation, a narrower pane): measure again. Unmount: tear down, free the blobs.
   useEffect(() => {
@@ -884,7 +928,7 @@ export function EmailFrame({ message, analysis, loadAttachment, directImages: di
 
   const paper = theme === 'paper';
   const setTheme = (t: FrameTheme): void => {
-    remembered.set(message.id, t);
+    rememberTheme(message.id, t);
     setUserTheme(t);
   };
 

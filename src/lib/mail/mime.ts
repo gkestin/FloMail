@@ -48,7 +48,7 @@ export interface MimeAttachment {
   size: number;
   /** Content-ID without brackets, when the part has one. */
   contentId?: string;
-  /** Content-Disposition: inline. */
+  /** Content-Disposition: inline. Not `Attachment.inline` (a cid: part the HTML shows; see gmail-message.ts). */
   inline?: boolean;
   partId?: string;
 }
@@ -359,7 +359,7 @@ function walk(part: GmailPart, depth: number): Walked {
       if (kt.startsWith('image/') && sawHtml && dispositionOf(k).type !== 'attachment' && i > 0) {
         const cid = contentIdOf(k) || `fm-part-${k.partId ?? i}`;
         w.inline.push({ contentId: cid, mimeType: safeMime(kt), filename: k.filename || undefined, attachmentId: k.body?.attachmentId, data: k.body?.data ? bytesToBase64(base64UrlToBytes(k.body.data)) : undefined, size: k.body?.size ?? 0 });
-        w.html.push(`<div><img src="cid:${escapeHtml(cid)}" alt="${escapeHtml(k.filename || '')}" data-fm-mixed="1"></div>`);
+        w.html.push(`<div><img src="cid:${escapeHtml(cid)}" alt="${escapeHtml(k.filename || '')}"></div>`);
         w.attachments.push({ ...attachmentOf(k, `image-${i}`), contentId: cid });
         return;
       }

@@ -23,12 +23,12 @@ export function sentMessages(thread: Pick<EmailThread, 'messages'>): EmailMessag
  * Best readable body for a message, from the mail pipeline (docs/RENDERING.md §6.3): the sender's text
  * with structure as light markdown, link destinations kept as hosts, the signature after "-- ", quoted
  * history as "> " lines, boilerplate (footers, disclaimers, preheaders, "view in browser") dropped.
- * Falls back to the v1 flattening if the pipeline finds no text.
+ * Falls back to the v1 flattening only if the pipeline throws: an email whose text is all hidden has
+ * nothing to give the agent (the v1 flattening would hand it exactly what the sender hid).
  */
 export function messageBodyText(msg: Pick<EmailMessage, 'body' | 'bodyHtml'> & Partial<Pick<EmailMessage, 'id' | 'subject' | 'from' | 'listUnsubscribe'>>): string {
   try {
-    const text = agentText(msg);
-    if (text.trim()) return text;
+    return agentText(msg);
   } catch {
     /* fall through to v1 */
   }
