@@ -40,6 +40,8 @@ export interface ReflexState {
   lastOffer?: LastOffer['kind'];
   /** A read of the email on screen has a place (the client's report or the session's cursor): "keep reading" continues it. */
   canResume?: boolean;
+  /** lastOffer 'action': what "yes" runs (the app recorded it when it made the offer). */
+  offerCall?: { tool: string; args: Record<string, unknown> };
 }
 
 export const MAX_REFLEX_WORDS = 6;
@@ -93,6 +95,10 @@ function snoozePreset(rest: string): SnoozeOptionId | null {
 }
 
 function answerToOffer(yes: boolean, state: ReflexState): ReflexAction | null {
+  if (state.lastOffer === 'action') {
+    if (!yes) return { kind: 'say', text: 'Okay.' };
+    return state.offerCall ? tool(state.offerCall.tool, state.offerCall.args) : null;
+  }
   if (state.lastOffer === 'send') {
     if (!yes) return { kind: 'say', text: 'Okay, not sending. What should I change?' };
     return state.hasDraft && !state.sendPending ? tool('send_email', { confirm: 'confirmed' }) : null;

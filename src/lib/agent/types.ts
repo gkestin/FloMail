@@ -194,6 +194,11 @@ export interface SegmentHandover {
 /** The turns of the thread currently in focus, append-only, stored exactly as sent. */
 export interface SessionSegment {
   threadId?: string;
+  /**
+   * A web page or web results entered this segment (docs/VOICE-TOOLS.md §14.13): every
+   * mail-changing call the model makes is held to the user's own words until the segment rolls over.
+   */
+  webTainted?: boolean;
   openedAt: number;
   /** Sender and subject for the receipt header (captured when the thread block was added). */
   from?: string;
@@ -226,6 +231,8 @@ export interface LastOffer {
   id?: string;
   /** kind 'action': the offer's words ("Archive the other 6 from Klarna"). */
   label?: string;
+  /** kind 'action': the internal call "yes" runs when `action` is only `accept_offer` (no card action of its own). */
+  run?: { tool: string; args: Record<string, unknown> };
   threadId?: string;
   /** Signature of the draft the question was about (memory.ts draftSignature). */
   draftSig?: string;

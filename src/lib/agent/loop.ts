@@ -58,6 +58,8 @@ import type { CarriedBlock } from './request';
 import { claimTurn, getSession, loadOrCreateSession, saveSessionMerged } from './session';
 import { appendSessionLog } from './session-log';
 import { cardCall, cardNote, failureWords, retryFor } from './card-actions';
+import { gateCall } from './gate';
+import { offerRun } from './offers';
 import { failureLine } from './speech-policy';
 import { asData, plainLabel } from './text';
 import { describeThread, spokenFirstName } from './tools/helpers';
@@ -439,6 +441,8 @@ interface TurnState {
   toolset: ToolsetId;
   /** The names the model is offered this turn. */
   offered: ReadonlySet<string>;
+  /** The user's words this turn (model and reflex paths): what the T5 gate holds the model's calls to. */
+  userText?: string;
 }
 
 const sessionTails = new Map<string, Promise<void>>();
@@ -688,7 +692,8 @@ export function standingOffer(session: Pick<AgentSession, 'lastOffer' | 'focus' 
   const offer = session.lastOffer;
   if (!offer || interrupted) return undefined;
   if (now - offer.at > OFFER_TTL_MS || (offer.notBefore !== undefined && now < offer.notBefore)) return undefined;
-  if (offer.threadId !== session.focus.threadId) return undefined;
+  // An action offer names its own target ("archive the other 6 from Klarna" is made as the card leaves).
+  if (offer.kind !== 'action' && offer.threadId !== session.focus.threadId) return undefined;
   if (offer.kind === 'send' && (!session.draft || draftSignature(session.draft) !== offer.draftSig)) return undefined;
   return offer;
 }
@@ -724,6 +729,8 @@ function beginTurn(state: TurnState): void {
   live.dirty.add('receipts');
   if (session.lastOffer) {
     state.offer = standingOffer(session, !!params.voice?.interrupted, now);
+    // The offer's button goes away now: accepted or not, an offer only stands for this one turn.
+    if (session.lastOffer.kind === 'action' && ctx.mode === 'voice') ctx.emit({ type: 'offer', offer: null });
     ctx.patchSession({ lastOffer: undefined }); // an offer only stands for the very next turn
   }
   // A cursor of another email, or one written before reading plans (no place), is gone.
@@ -848,6 +855,56 @@ function isReadOnlyCall(ctx: AgentContext, call: HistoryToolCall): boolean {
   return !!resolveCall(call.name, call.args, ctx.session)?.tool.readOnly;
 }
 
+/** Internal tools whose results bring web content into the conversation (§14.13). */
+const WEB_TOOLS = new Set(['web_search', 'browse_url', 'web_run', 'read_page']);
+
+/** URLs a web result of this conversation offered (the model may open those, §13.5). */
+function knownUrls(session: AgentSession): string[] {
+  const webCalls = new Set<string>();
+  const urls: string[] = [];
+  for (const m of session.segment.messages) {
+    for (const b of m.content) {
+      if (b.type === 'tool_use' && WEB_TOOLS.has(internalName(b.name, b.input))) webCalls.add(b.id);
+      if (b.type === 'tool_result' && webCalls.has(b.tool_use_id)) urls.push(...(b.content.match(/https?:\/\/[^\s"'<>)\]]+/g) || []));
+    }
+  }
+  const refs = (session as AgentSession & { web?: { refs?: Array<{ url: string }> } }).web?.refs || [];
+  return [...urls, ...refs.map((r) => r.url)];
+}
+
+/** T5 (gate.ts): why the MODEL's call must not run this turn, or null. */
+function gateRefusal(state: TurnState, call: HistoryToolCall): string | null {
+  const { ctx } = state;
+  if (state.userText === undefined) return null;
+  const resolved = resolveCall(call.name, call.args, ctx.session);
+  if (!resolved) return null;
+  const run = offerRun(state.offer);
+  return gateCall(
+    { name: resolved.name, args: resolved.args },
+    {
+      userText: state.userText,
+      displayedThreadId: ctx.pronounThreadId || ctx.session.focus.threadId,
+      webTainted: !!ctx.session.segment.webTainted,
+      offerRun: run ? { name: run.tool, args: run.args } : undefined,
+      batchPending: !!ctx.session.pendingBatch,
+      knownUrls: knownUrls(ctx.session),
+    },
+  );
+}
+
+/** A refused call: the model gets the reason (and asks); the screen closes the run without a failure line. */
+function refuseCall(state: TurnState, call: HistoryToolCall, early: EarlyStart | undefined, content: string): ToolOutcome {
+  const { ctx } = state;
+  const tool = getTool(call.name);
+  const label = early?.label ?? (tool ? statusLabelFor(tool, call.args) : DEFAULT_START_LABEL);
+  const action = actionOf(call.args);
+  const ids = { callId: call.id, ...(action ? { action } : {}) };
+  if (!early) ctx.emit({ type: 'tool_started', name: call.name, label, threadId: aboutThread(ctx, call.args), ...ids });
+  ctx.emit({ type: 'tool_finished', name: call.name, label, ok: false, summary: 'Needs your OK', threadId: aboutThread(ctx, call.args), ...ids });
+  console.warn('[agent/loop] T5 gate refused', call.name, JSON.stringify(call.args).slice(0, 200));
+  return { id: call.id, content, isError: true };
+}
+
 /**
  * Runs the tool calls of one model step; returns true when the turn is over.
  * The LEADING read-only calls run together (T3, Promise.all), their events and
@@ -869,6 +926,7 @@ async function runToolCalls(state: TurnState, calls: HistoryToolCall[], early: R
   const finish = (call: HistoryToolCall, run: ToolRun): void => {
     const { result, internal } = run;
     outcomes.push({ id: call.id, content: result.content, isError: isFailure(result) });
+    if (WEB_TOOLS.has(internal.name) && !isFailure(result)) ctx.session.segment.webTainted = true;
     if (result.endTurn) {
       endTurn = true;
       if (result.spoken) canned.push(result.spoken);
@@ -893,12 +951,18 @@ async function runToolCalls(state: TurnState, calls: HistoryToolCall[], early: R
       const startedAt = Date.now();
       const runs = await Promise.all(
         calls.slice(0, lead).map(async (call) => {
+          const refusal = gateRefusal(state, call);
+          if (refusal) return { call, refusal };
           const buffer = bufferedContext(ctx);
           return { call, buffer, run: await executeToolCall(buffer.child, call, undefined, early.get(call.id)) };
         }),
       );
       timer.tool(Date.now() - startedAt);
-      for (const { call, buffer, run } of runs) {
+      for (const { call, buffer, run, refusal } of runs) {
+        if (refusal || !buffer || !run) {
+          outcomes.push(refuseCall(state, call, early.get(call.id), refusal || ''));
+          continue;
+        }
         if (run.aborted || ctx.signal?.aborted) {
           interrupted = true;
           outcomes.push({ id: call.id, content: CANCELLED, isError: false });
@@ -913,6 +977,11 @@ async function runToolCalls(state: TurnState, calls: HistoryToolCall[], early: R
     const skip = await whyNotRun(state, call, ctx.session.focus.threadId !== focusBefore, endTurn);
     if (skip) {
       skipped(call, skip);
+      continue;
+    }
+    const refusal = gateRefusal(state, call);
+    if (refusal) {
+      outcomes.push(refuseCall(state, call, early.get(call.id), refusal));
       continue;
     }
     const startedAt = Date.now();
@@ -1008,6 +1077,7 @@ async function runModelTurn(state: TurnState, text: string): Promise<void> {
   touchFocusThreadContacts(ctx.uid, thread, ctx.userEmail);
   const lead = await ensureOpened(state);
   appendUserBlocks(ctx.session.segment, [...lead, buildStateBlock(state, thread, displayed), textBlock(text)]);
+  state.userText = text;
   // THE SEND GATE (tools/send.ts): only the user's own words of this turn can open it —
   // an explicit request to send, or "yes" to the app's literal send question.
   ctx.sendAuthorized = expressesSendIntent(text) || (state.offer?.kind === 'send' && isAffirmative(text));
@@ -1047,6 +1117,7 @@ function reflexFor(state: TurnState, text: string): ReflexAction | null {
     batchPending: !!session.pendingBatch,
     lastOffer: state.offer?.kind,
     canResume: !!session.focus.threadId && !!knownPlace(ctx, session.focus.threadId),
+    offerCall: offerRun(state.offer) ?? undefined,
   });
 }
 
@@ -1200,9 +1271,15 @@ function rememberOffer(state: TurnState): void {
 async function runCardActionTurn(state: TurnState): Promise<void> {
   const action = state.params.voice?.cardAction;
   if (!action) return;
+  const note = cardNote(action);
+  if (action.kind === 'accept_offer') {
+    // The offer's button: exactly the action the app offered, while the offer stands.
+    const run = state.offer?.kind === 'action' && (!action.ref || action.ref === state.offer.id) ? offerRun(state.offer) : null;
+    if (!run) return runReflexTurn(state, note, { kind: 'say', text: 'That offer has expired.' });
+    return runReflexTurn(state, note, { kind: 'tool', tool: run.tool, args: run.args });
+  }
   // An Undo that names no action while a send is pending cancels the send (VOICE-UX §7.7).
   const call = action.kind === 'undo' && !action.undoId && state.ctx.session.pendingSend ? { tool: 'undo_send', args: {} } : cardCall(action);
-  const note = cardNote(action);
   if ('error' in call) return runReflexTurn(state, note, { kind: 'say', text: call.error });
   return runReflexTurn(state, note, { kind: 'tool', tool: call.tool, args: call.args });
 }

@@ -88,5 +88,6 @@ export function retryFor(tool: string, args: Record<string, unknown>, threadId: 
 /** What the card action turn records as the user's part (no mail text: ids and the button only). */
 export function cardNote(action: CardAction): string {
   const extra = action.kind === 'snooze' && action.option ? ` (${action.option})` : '';
-  return `[The user pressed ${action.kind.replace(/_/g, ' ')}${extra} on the card of thread ${action.threadId}${action.retry ? ' — a retry' : ''}.]`;
+  const where = action.threadId ? ` on the card of thread ${action.threadId}` : action.ref ? ` (${action.ref})` : '';
+  return `[The user pressed ${action.kind.replace(/_/g, ' ')}${extra}${where}${action.retry ? ' — a retry' : ''}.]`;
 }

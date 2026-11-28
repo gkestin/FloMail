@@ -5,8 +5,10 @@
  */
 import * as s1 from './s1-toolsets.mjs';
 import * as s2 from './s2-loop.mjs';
+import * as s3 from './s3-gate.mjs';
 
 export async function run(t) {
   await s1.run(t);
   await s2.run(t);
+  await s3.run(t);
 }
