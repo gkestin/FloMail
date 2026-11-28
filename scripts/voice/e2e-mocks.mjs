@@ -5,7 +5,9 @@
  *
  * STT mocks really listen: they run an energy detector on the PCM the page
  * sends (the fake microphone) and answer with the scripted transcript for the
- * n-th utterance, word by word, on the measured cadence.
+ * n-th utterance, word by word, on the measured cadence. A scenario can also
+ * make the "user" speak at a moment it chooses (`control.say`), and can let the
+ * agent's own voice leak into the recogniser (`createEcho`).
  */
 import { rms } from './e2e-audio.mjs';
 
@@ -50,6 +52,35 @@ function tonePcm(timing) {
   return pcm;
 }
 
+// ── acoustic echo: the agent's voice coming back through the microphone ─────────
+/**
+ * Shared by a TTS mock (which knows what the page will play, and when) and an
+ * STT mock (which "hears" it): every word of the agent's speech reaches the
+ * recogniser `latencyMs` after it starts playing. Playback is continuous, so a
+ * chunk starts when the previous one ends. (It does not model a barge-in cutting
+ * playback short: use it in scenarios where the agent is allowed to finish.)
+ */
+export function createEcho({ latencyMs = 280, leadMs = 90 } = {}) {
+  const words = [];
+  let playEnd = 0;
+  return {
+    spoke(text, timing, sentAt) {
+      const start = Math.max(playEnd, sentAt + leadMs);
+      const re = /\S+/g;
+      let m;
+      while ((m = re.exec(text))) words.push({ word: m[0], at: start + timing.startMs[m.index] + latencyMs });
+      playEnd = start + timing.totalMs;
+    },
+    /** Everything heard in (since, now], as one transcript. */
+    heard(since, now) {
+      return words
+        .filter((w) => w.at > since && w.at <= now)
+        .map((w) => w.word)
+        .join(' ');
+    },
+  };
+}
+
 // ── speech detector over what the page sends ──────────────────────────────────
 function speechDetector(onStart) {
   let lockedUntil = 0;
@@ -72,8 +103,12 @@ function heardSoFar(text, elapsed, ms) {
   return words.slice(0, n).join(' ');
 }
 
-/** Deepgram Flux: Connected, TurnInfo every ~240 ms (empty Updates in silence), EndOfTurn shortly after speech ends. */
-export function installFlux(page, { utterances, log, fail }) {
+/**
+ * Deepgram Flux: Connected, TurnInfo every ~240 ms (empty Updates in silence), EndOfTurn shortly after speech ends.
+ * `control.say(text, ms)` makes the user speak now; `echo` leaks the agent's voice as a cumulative turn of its own
+ * (StartOfTurn → Updates → EndOfTurn 0.7 s after its last word).
+ */
+export function installFlux(page, { utterances, log, fail, control, echo }) {
   return page.routeWebSocket(/mock-flux\.test/, (ws) => {
     log.push({ t: Date.now(), vendor: 'flux', event: 'connect', url: ws.url() });
     if (fail?.()) {
@@ -83,21 +118,47 @@ export function installFlux(page, { utterances, log, fail }) {
     let seq = 0;
     let turn = 0;
     let active = null;
+    const leak = { since: Date.now(), text: '', changedAt: 0 };
+    /**
+     * The user starts speaking. A recogniser hears ONE stream: if the agent's echo is still an open
+     * turn, the user's words continue that turn (its transcript is the echo followed by the words).
+     */
+    const begin = (u) => {
+      active = { ...u, at: Date.now(), started: !!leak.text, prefix: leak.text ? `${leak.text} ` : '' };
+      leak.text = '';
+    };
+    if (control) control.say = (text, ms) => begin({ text, ms });
     const send = (m) => ws.send(JSON.stringify({ ...m, sequence_id: seq++ }));
     send({ type: 'Connected', request_id: 'mock' });
     const info = (event, transcript, confidence, extra = {}) =>
       send({ type: 'TurnInfo', event, turn_index: turn, audio_window_start: 0, audio_window_end: 0, transcript, words: [], end_of_turn_confidence: confidence, ...extra });
     const ticker = setInterval(() => {
       if (!active) {
-        info('Update', '', 0.02);
+        const now = Date.now();
+        const heard = echo ? lowerFirst(echo.heard(leak.since, now)) : '';
+        if (heard && heard !== leak.text) {
+          info(leak.text ? 'Update' : 'StartOfTurn', heard, 0.1);
+          log.push({ t: now, vendor: 'flux', event: 'echo', text: heard });
+          leak.text = heard;
+          leak.changedAt = now;
+        } else if (leak.text && now - leak.changedAt >= 700) {
+          info('EndOfTurn', leak.text, 0.8, { trigger: 'model' });
+          log.push({ t: now, vendor: 'flux', event: 'EchoEndOfTurn', text: leak.text });
+          leak.text = '';
+          leak.since = now;
+          turn += 1;
+        } else if (!leak.text) {
+          info('Update', '', 0.02);
+        }
         return;
       }
       const elapsed = Date.now() - active.at;
-      const transcript = lowerFirst(heardSoFar(active.text, elapsed, active.ms));
+      const transcript = lowerFirst(`${active.prefix}${heardSoFar(active.text, elapsed, active.ms)}`.trim());
       if (elapsed >= active.ms + 180) {
-        info('EndOfTurn', lowerFirst(active.text), 0.87, { trigger: 'model' });
-        log.push({ t: Date.now(), vendor: 'flux', event: 'EndOfTurn', text: active.text });
+        info('EndOfTurn', lowerFirst(`${active.prefix}${active.text}`), 0.87, { trigger: 'model' });
+        log.push({ t: Date.now(), vendor: 'flux', event: 'EndOfTurn', text: `${active.prefix}${active.text}` });
         active = null;
+        leak.since = Date.now(); // what leaked while the user spoke is part of that turn
         turn += 1;
         return;
       }
@@ -112,7 +173,7 @@ export function installFlux(page, { utterances, log, fail }) {
     }, 240);
     const detect = speechDetector((i) => {
       const u = utterances[i % utterances.length];
-      active = { ...u, at: Date.now(), started: false };
+      begin(u);
       return u.ms + 700;
     });
     ws.onMessage((message) => {
@@ -123,12 +184,30 @@ export function installFlux(page, { utterances, log, fail }) {
       log.audio = (log.audio ?? 0) + message.length;
       detect(message);
     });
-    ws.onClose(() => clearInterval(ticker));
+    ws.onClose(() => {
+      clearInterval(ticker);
+      log.push({ t: Date.now(), vendor: 'flux', event: 'close' });
+    });
   });
 }
 
-/** ElevenLabs Scribe v3 Live: session_started, partials every ~400 ms (revised), commit ~0.8 s after speech ends. */
-export function installScribe(page, { utterances, log }) {
+/** "Stop. Skip this one." → ["Stop.", "Skip this one."] with the share of the audio each takes. */
+function sentencesOf(text) {
+  const parts = text.match(/[^.!?]+[.!?]+/g)?.map((s) => s.trim()) ?? [text];
+  const total = text.split(' ').length;
+  let words = 0;
+  return parts.map((part) => {
+    words += part.split(' ').length;
+    return { text: part, endShare: words / total };
+  });
+}
+
+/**
+ * ElevenLabs Scribe v3 Live: session_started, partials every ~400 ms (revised), commit ~0.8 s after speech ends.
+ * `splitCommits` reproduces what the live service does with a pause inside an utterance (measured):
+ * "Stop. Skip this one." arrives as TWO commits, "Stop." and "Skip this one.".
+ */
+export function installScribe(page, { utterances, log, splitCommits = false }) {
   return page.routeWebSocket(/mock-scribe\.test/, (ws) => {
     log.push({ t: Date.now(), vendor: 'scribe', event: 'connect', url: ws.url() });
     const send = (m) => ws.send(JSON.stringify(m));
@@ -137,21 +216,33 @@ export function installScribe(page, { utterances, log }) {
     const ticker = setInterval(() => {
       if (!active) return;
       const elapsed = Date.now() - active.at;
+      const commit = (text) => {
+        send({ message_type: 'committed_transcript', text });
+        log.push({ t: Date.now(), vendor: 'scribe', event: 'committed', text });
+      };
       if (elapsed >= active.ms + 800) {
-        send({ message_type: 'committed_transcript', text: active.text });
-        log.push({ t: Date.now(), vendor: 'scribe', event: 'committed', text: active.text });
+        commit(active.text.slice(active.committed).trim());
         active = null;
         return;
       }
       if (elapsed < 700) return;
+      // A sentence that ended a moment ago is committed on its own; later partials only carry what follows.
+      const done = splitCommits ? active.sentences.filter((s) => s.endShare < 1 && elapsed >= active.ms * s.endShare + 300) : [];
+      const doneChars = done.reduce((n, s) => n + s.text.length + 1, 0);
+      if (doneChars > active.committed) {
+        commit(active.text.slice(active.committed, doneChars).trim());
+        active.committed = doneChars;
+        return;
+      }
       // Measured: the first partial of "Archive it." was "All right." and was then revised.
-      const text = !active.revised && active.text.startsWith('Archive it') ? 'All right.' : heardSoFar(active.text, elapsed, active.ms) || active.text.split(' ')[0];
+      const heard = heardSoFar(active.text, elapsed, active.ms) || active.text.split(' ')[0];
+      const text = !active.revised && active.text.startsWith('Archive it') ? 'All right.' : heard.slice(active.committed).trim();
       active.revised = true;
-      send({ message_type: 'partial_transcript', text, turn_probability: elapsed > active.ms ? 0.72 : 0.2 });
+      if (text) send({ message_type: 'partial_transcript', text, turn_probability: elapsed > active.ms ? 0.72 : 0.2 });
     }, 400);
     const detect = speechDetector((i) => {
       const u = utterances[i % utterances.length];
-      active = { ...u, at: Date.now(), revised: false };
+      active = { ...u, at: Date.now(), revised: false, committed: 0, sentences: sentencesOf(u.text) };
       return u.ms + 1200;
     });
     ws.onMessage((message) => {
@@ -166,7 +257,10 @@ export function installScribe(page, { utterances, log }) {
       log.push({ t: Date.now(), vendor: 'scribe', event: 'audio', commit: m.commit, sample_rate: m.sample_rate });
       detect(Buffer.from(m.audio_base_64 || '', 'base64'));
     });
-    ws.onClose(() => clearInterval(ticker));
+    ws.onClose(() => {
+      clearInterval(ticker);
+      log.push({ t: Date.now(), vendor: 'scribe', event: 'close' });
+    });
   });
 }
 
@@ -175,7 +269,7 @@ export function installScribe(page, { utterances, log }) {
  * chunk {audio, isFinal, alignment{chars, charStartTimesMs, charDurationsMs}, contextId},
  * first audio ~220 ms, faster than real time. `paymentRequired` reproduces the free plan.
  */
-export function installElevenLabsTts(page, { log, paymentRequired }) {
+export function installElevenLabsTts(page, { log, paymentRequired, echo }) {
   return page.routeWebSocket(/mock-eleven\.test/, (ws) => {
     log.push({ t: Date.now(), vendor: 'eleven', event: 'connect', url: ws.url() });
     if (paymentRequired?.()) {
@@ -224,8 +318,10 @@ export function installElevenLabsTts(page, { log, paymentRequired }) {
         ctx.audioMs = base + timing.totalMs;
         const alignment = { chars: timing.chars, charStartTimesMs: timing.startMs.map((t) => t + base), charDurationsMs: timing.durMs };
         ws.send(JSON.stringify({ audio: tonePcm(timing).toString('base64'), isFinal: null, alignment, normalizedAlignment: alignment, contextId: id }));
+        echo?.spoke(m.text, timing, Date.now());
       }, start - Date.now());
     });
+    ws.onClose(() => log.push({ t: Date.now(), vendor: 'eleven', event: 'close' }));
   });
 }
 
@@ -315,5 +411,6 @@ export function installAura(page, { log }) {
         ws.close({ code: 1000 });
       }
     });
+    ws.onClose(() => log.push({ t: Date.now(), vendor: 'aura', event: 'close' }));
   });
 }

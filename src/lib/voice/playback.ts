@@ -108,6 +108,27 @@ export class PlaybackLedger {
     this.cursor = now;
   }
 
+  /**
+   * Drops what is left of some utterances (their provider was lost) and leaves the
+   * others playing. Their positions freeze at `now`; late audio for them is refused.
+   */
+  cancel(utteranceIds: readonly string[], now: number): void {
+    for (const id of utteranceIds) {
+      const track = this.tracks.get(id);
+      if (track && track.frozenMs === null) {
+        track.frozenMs = this.playedMs(id, now);
+        track.segments = [];
+      }
+      this.cancelled.add(id);
+    }
+    let end = now;
+    for (const track of this.tracks.values()) {
+      const last = track.segments[track.segments.length - 1];
+      if (last) end = Math.max(end, last.start + last.wall);
+    }
+    this.cursor = end;
+  }
+
   private track(utteranceId: string): Track {
     let track = this.tracks.get(utteranceId);
     if (!track) {
@@ -134,10 +155,11 @@ export class PcmPlayback {
   private readonly ledger = new PlaybackLedger();
   private readonly output: AudioNode;
   private gains = new Map<string, GainNode>();
-  private sources = new Set<AudioBufferSourceNode>();
+  private sources = new Map<AudioBufferSourceNode, string>();
   private pending = new Map<string, Pending>();
   private pendingTimer: ReturnType<typeof setTimeout> | null = null;
   private startTimer: ReturnType<typeof setTimeout> | null = null;
+  private drainTimer: ReturnType<typeof setTimeout> | null = null;
   private audible = false;
   private startedListeners = new Set<() => void>();
   private drainedListeners = new Set<() => void>();
@@ -204,8 +226,10 @@ export class PcmPlayback {
     const now = this.ctx.currentTime;
     if (this.pendingTimer) clearTimeout(this.pendingTimer);
     if (this.startTimer) clearTimeout(this.startTimer);
+    if (this.drainTimer) clearTimeout(this.drainTimer);
     this.pendingTimer = null;
     this.startTimer = null;
+    this.drainTimer = null;
     this.pending.clear();
     this.ledger.stop(now, cancelIds);
     for (const gain of this.gains.values()) {
@@ -217,7 +241,7 @@ export class PcmPlayback {
         /* context closed */
       }
     }
-    for (const source of this.sources) {
+    for (const source of this.sources.keys()) {
       source.onended = null;
       try {
         source.stop(now + STOP_FADE_S + 0.003);
@@ -230,6 +254,39 @@ export class PcmPlayback {
     this.sources.clear();
     this.gains.clear();
     this.setAudible(false);
+  }
+
+  /** Stops only these utterances (their provider was lost); anything else keeps playing. */
+  cancel(utteranceIds: readonly string[]): void {
+    if (!utteranceIds.length) return;
+    const now = this.ctx.currentTime;
+    const ids = new Set(utteranceIds);
+    for (const id of ids) this.pending.delete(id);
+    this.ledger.cancel(utteranceIds, now);
+    for (const id of ids) {
+      const gain = this.gains.get(id);
+      if (!gain) continue;
+      try {
+        gain.gain.cancelScheduledValues(now);
+        gain.gain.setValueAtTime(gain.gain.value, now);
+        gain.gain.linearRampToValueAtTime(0, now + STOP_FADE_S);
+      } catch {
+        /* context closed */
+      }
+      this.gains.delete(id);
+      setTimeout(() => gain.disconnect(), 100);
+    }
+    for (const [source, id] of [...this.sources]) {
+      if (!ids.has(id)) continue;
+      source.onended = null;
+      try {
+        source.stop(now + STOP_FADE_S + 0.003);
+      } catch {
+        /* never started */
+      }
+      this.sources.delete(source);
+    }
+    this.checkDrained();
   }
 
   dispose(): void {
@@ -265,9 +322,9 @@ export class PcmPlayback {
     source.connect(this.gainFor(utteranceId));
     source.onended = () => {
       this.sources.delete(source);
-      if (!this.ledger.isPlaying(this.ctx.currentTime) && !this.pending.size) this.setAudible(false);
+      this.checkDrained();
     };
-    this.sources.add(source);
+    this.sources.set(source, utteranceId);
     source.start(start);
     if (!this.audible && !this.startTimer) {
       this.startTimer = setTimeout(() => {
@@ -289,6 +346,26 @@ export class PcmPlayback {
       }
     }
     return gain;
+  }
+
+  /**
+   * "Nothing is audible any more" once the ledger has run out. The clock the page
+   * sees can trail the audio thread by a few milliseconds, so the last source's
+   * `ended` may arrive while the ledger still shows a sliver of audio: look again
+   * when that sliver is over instead of staying "speaking" forever.
+   */
+  private checkDrained(): void {
+    if (!this.audible || this.pending.size) return;
+    const now = this.ctx.currentTime;
+    if (!this.ledger.isPlaying(now)) {
+      this.setAudible(false);
+      return;
+    }
+    if (this.drainTimer) return;
+    this.drainTimer = setTimeout(() => {
+      this.drainTimer = null;
+      this.checkDrained();
+    }, this.ledger.bufferedMs(now) + 4);
   }
 
   private setAudible(on: boolean): void {

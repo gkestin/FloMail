@@ -9,9 +9,10 @@
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { useNativeVoiceSession } from '@/hooks/useNativeVoiceSession';
 import type { UIEvent } from '@/lib/agent/types';
+import { isNative } from '@/lib/native';
 import { getVoiceAudioContext } from './audio-context';
 import { VoiceSoundEffects } from './earcons';
-import { VoiceEngine, type ReducerBridge, type TurnContext, type VoiceTransport, type VoiceView } from './engine';
+import { VoiceEngine, type ReducerBridge, type TurnContext, type UndoSendResult, type VoiceTransport, type VoiceView } from './engine';
 import type { VoicePrefs } from './providers';
 import type { Reveal } from './speech-queue';
 import type { RevealStore } from './store';
@@ -35,9 +36,16 @@ export interface UseVoiceSessionOptions {
   onEvent?: (event: UIEvent) => void;
   /** The user started speaking. */
   onUserSpeech?: () => void;
+  /** Calls a send inside its undo window off; hand the server's answer to `apply`. */
+  undoSend?: (apply: (result: UndoSendResult) => void) => Promise<unknown>;
+  /** Pause after this long in a hidden tab (default 60 s on the web, never in the native shell). */
+  hiddenPauseMs?: number;
   trace?: TraceFn;
   audio?: { elementRoute?: boolean };
 }
+
+/** A voice session forgotten in a background tab closes its mic and sockets after this long without conversation. */
+export const HIDDEN_PAUSE_MS = 60_000;
 
 export interface VoiceSessionApi extends VoiceView {
   reveals: RevealStore;
@@ -73,7 +81,7 @@ export function useVoiceSession(opts: UseVoiceSessionOptions): VoiceSessionApi {
     return new VoiceEngine({
       sessionId: opts.sessionId,
       transport: {
-        fetchGrants: (request) => optsRef.current.transport.fetchGrants(request),
+        fetchGrants: (request, attempt) => optsRef.current.transport.fetchGrants(request, attempt),
         streamTurn: (request, signal) => optsRef.current.transport.streamTurn(request, signal),
       },
       reducer: {
@@ -91,6 +99,10 @@ export function useVoiceSession(opts: UseVoiceSessionOptions): VoiceSessionApi {
         optsRef.current.onEvent?.(event);
       },
       onUserSpeech: () => optsRef.current.onUserSpeech?.(),
+      // Only when the screen can undo a send (decided at mount): without it "Stop" / "No" stay ordinary utterances.
+      undoSend: opts.undoSend ? (apply) => optsRef.current.undoSend?.(apply) ?? Promise.resolve() : undefined,
+      // The native shell keeps a session alive in the background on purpose (screen off, pocket).
+      hiddenPauseMs: opts.hiddenPauseMs ?? (isNative() ? 0 : HIDDEN_PAUSE_MS),
       trace: opts.trace,
       audio: opts.audio,
     });

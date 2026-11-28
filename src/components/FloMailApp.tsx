@@ -739,6 +739,39 @@ export function FloMailApp() {
     window.history.pushState({}, '', '/');
   }, [triggerRefresh, selectedThread]);
 
+  // Voice mode: the brain said "back to the inbox". Only the open thread goes away — the voice
+  // session (mic, sockets, conversation) stays up and VoiceMode shows "Inbox".
+  const handleVoiceGoToInbox = useCallback(() => {
+    setSelectedThread(null);
+    setCurrentDraft(null);
+    setIsComposeMode(false);
+    setCurrentMailFolder('inbox');
+    setSearchQuery('');
+    currentThreadIndexRef.current = -1; // "next" from the inbox opens the first thread
+    window.history.pushState({}, '', '/');
+  }, []);
+
+  // Voice mode started from the inbox list: no thread open, the brain gets `event:'open'` without one.
+  const handleStartVoiceFromInbox = useCallback(() => {
+    // Inside the tap: iOS only lets audio start from a user gesture.
+    primeVoiceAudio();
+    setSelectedThread(null);
+    setCurrentDraft(null);
+    setIsComposeMode(false);
+    currentThreadIndexRef.current = -1;
+    setIsVoiceMode(true);
+    setCurrentView('chat');
+  }, []);
+
+  // Leaving voice mode with no thread open: there is no chat to fall back to — show the list.
+  const handleExitVoiceMode = useCallback(() => {
+    setIsVoiceMode(false);
+    if (!selectedThreadRef.current) {
+      setCurrentView('inbox');
+      triggerRefresh();
+    }
+  }, [triggerRefresh]);
+
   // v2: the brain asked the screen to open a specific thread (open_thread / queue navigation)
   const handleNavigateToThread = useCallback(async (threadId: string) => {
     if (selectedThreadRef.current?.id === threadId) return;
@@ -2026,6 +2059,18 @@ export function FloMailApp() {
                               checked={voiceSettings.instantCommands}
                               onChange={(v) => updateVoiceSettings({ instantCommands: v })}
                             />
+                            <VoiceSelect
+                              label="Auto-pause when idle"
+                              value={String(voiceSettings.autoPauseMinutes)}
+                              onChange={(v) => updateVoiceSettings({ autoPauseMinutes: Number(v) as VoiceSettings['autoPauseMinutes'] })}
+                              options={[
+                                { value: '2', label: 'After 2 minutes' },
+                                { value: '5', label: 'After 5 minutes' },
+                                { value: '15', label: 'After 15 minutes' },
+                                { value: '0', label: 'Never' },
+                              ]}
+                              hint="Closes the mic and the voice connections when nobody has spoken for a while. One tap resumes."
+                            />
                             <VoiceToggle
                               label="Show timings"
                               hint="A small line under the voice controls: heard→sent, first event, first audio, providers."
@@ -2165,9 +2210,12 @@ export function FloMailApp() {
                     <span className={`text-xs font-medium ${isSnoozedThread && currentMailFolder !== 'snoozed' ? 'text-amber-400' : 'text-blue-400'}`}>
                       {displayFolder}
                     </span>
-                    <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                      {currentThreadIndexRef.current + 1}/{folderThreads.length || allThreads.length}
-                    </span>
+                    {/* Voice mode on the inbox has no thread open: no position to show */}
+                    {selectedThread && (
+                      <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                        {currentThreadIndexRef.current + 1}/{folderThreads.length || allThreads.length}
+                      </span>
+                    )}
                   </motion.button>
                 );
               })()}
@@ -2227,9 +2275,13 @@ export function FloMailApp() {
                 whileHover={{ scale: 1.05 }}
                 whileTap={{ scale: 0.95 }}
                 onClick={() => {
+                  if (isVoiceMode) {
+                    handleExitVoiceMode();
+                    return;
+                  }
                   // Inside the tap: iOS only lets audio start from a user gesture.
-                  if (!isVoiceMode) primeVoiceAudio();
-                  setIsVoiceMode(v => !v);
+                  primeVoiceAudio();
+                  setIsVoiceMode(true);
                 }}
                 className={`relative p-2 rounded-lg transition-colors ${
                   isVoiceMode
@@ -2276,6 +2328,20 @@ export function FloMailApp() {
         )}
 
         <div className="flex items-center gap-2 flex-shrink-0">
+          {/* Voice mode from the inbox: no thread open, the brain starts with the brief */}
+          {currentView === 'inbox' && (
+            <motion.button
+              whileHover={{ scale: 1.05 }}
+              whileTap={{ scale: 0.95 }}
+              onClick={handleStartVoiceFromInbox}
+              className="p-2 rounded-lg transition-colors hover:text-purple-400"
+              style={{ color: 'var(--text-muted)' }}
+              title="Voice mode"
+              aria-label="Start voice mode"
+            >
+              <AudioLines className="w-4 h-4" />
+            </motion.button>
+          )}
           {/* Profile */}
           <button
             onClick={() => setShowProfile(!showProfile)}
@@ -2393,10 +2459,10 @@ export function FloMailApp() {
               navQueue={navThreads.map(t => t.id)}
               onPreviousEmail={handlePreviousEmail}
               onNextEmail={handleNextEmail}
-              onGoToInbox={handleGoToInbox}
+              onGoToInbox={handleVoiceGoToInbox}
               onNavigateToThread={handleNavigateToThread}
               onAgentAction={handleAgentAction}
-              onExitVoiceMode={() => setIsVoiceMode(false)}
+              onExitVoiceMode={handleExitVoiceMode}
               voiceSettings={voiceSettings}
               voiceAgentModel={voiceAgentModel}
             />

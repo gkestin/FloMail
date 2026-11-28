@@ -1,4 +1,4 @@
-/** assembler.ts, barge.ts, turn-manager.ts: end of turn, holds, merge, barge-in, echo, stop words, garbage. */
+/** assembler.ts, barge.ts, send-guard.ts, turn-manager.ts: end of turn, holds, merge, barge-in, echo, stop words, undo-send, garbage. */
 export async function run({ test, load, assert }) {
   const { UtteranceAssembler, profileFor } = await load('src/lib/voice/assembler.ts');
   const barge = await load('src/lib/voice/barge.ts');
@@ -61,17 +61,44 @@ export async function run({ test, load, assert }) {
     assert.deepEqual(a.tick(1600), { commit: 'Reply saying' });
   });
 
-  await test('assembler: tap-to-send commits what is on screen and drops the late provider final', () => {
+  // Reviewer finding 5: after a tap the REST of that provider turn is ignored, not only the words visible at the tap.
+  await test('assembler: tap-to-send commits what is on screen; the rest of that provider turn is skipped until its end (or 1.5 s of silence)', () => {
     const a = new UtteranceAssembler(profileFor('deepgram-flux'));
     a.onInterim('Snooze it until Monday', 0);
-    assert.deepEqual(a.forceCommit(), { commit: 'Snooze it until Monday' });
-    assert.deepEqual(a.onInterim('Snooze it until Monday', 200), {}); // same words again: nothing new
-    assert.deepEqual(a.onFinal('Snooze it until Monday.', {}, 900), { discard: true });
-    // …but words spoken after the tap are a new utterance
-    const b = new UtteranceAssembler(profileFor('deepgram-flux'));
+    assert.deepEqual(a.forceCommit(100), { commit: 'Snooze it until Monday' });
+    assert.equal(a.swallow(false, 300), true); // "Snooze it until Monday morning" — words that were still on their way
+    assert.equal(a.swallow(false, 900), true);
+    assert.equal(a.swallow(true, 1400), true); // the provider's EndOfTurn closes the skipped turn…
+    assert.equal(a.swallow(false, 1500), false); // …and the next thing heard is a new utterance
+    assert.deepEqual(a.onInterim('Archive it', 1500), { display: 'Archive it', holdCancelled: false });
+
+    // a provider that never ends the turn: 1.5 s without activity is the end
+    const b = new UtteranceAssembler(profileFor('elevenlabs-scribe'));
     b.onInterim('Archive it', 0);
-    b.forceCommit();
-    assert.deepEqual(b.onFinal('Archive it. Then read the next one.', {}, 2000), { commit: 'Then read the next one.' });
+    b.forceCommit(0);
+    assert.equal(b.swallow(false, 1400), true);
+    assert.equal(b.swallow(false, 2800), true); // still the same stream of partials (activity 1.4 s apart)
+    assert.equal(b.swallow(false, 4300), false);
+
+    // tap during a hold: the provider turn had already ended, nothing to skip
+    const c = new UtteranceAssembler(profileFor('deepgram-flux'));
+    c.onFinal('Archive it, and', {}, 0);
+    assert.deepEqual(c.forceCommit(200), { commit: 'Archive it, and' });
+    assert.equal(c.swallow(false, 300), false);
+  });
+
+  await test('assembler: text is never rewritten — a prefix that was waiting is joined, an abandoned utterance is skipped', () => {
+    const a = new UtteranceAssembler(profileFor('deepgram-flux'));
+    a.prefix('Tomorrow.');
+    assert.equal(a.onInterim('morning please', 0).display, 'Tomorrow. morning please');
+    assert.deepEqual(a.onFinal('morning please.', {}, 400), { commit: 'Tomorrow. morning please.' });
+    const b = new UtteranceAssembler(profileFor('deepgram-flux'));
+    b.onInterim('Archive th', 0);
+    b.abandon(100); // a typed turn replaced it
+    assert.equal(b.active, false);
+    assert.equal(b.swallow(false, 300), true);
+    assert.equal(b.swallow(true, 700), true);
+    assert.equal(b.swallow(false, 800), false);
   });
 
   await test('assembler: text with no provider activity for 5 s is committed (stale socket)', () => {
@@ -83,36 +110,79 @@ export async function run({ test, load, assert }) {
   });
 
   // ── barge-in / echo / stop words ──────────────────────────────────────────
-  const busy = { agentBusy: true, agentAudible: true, voiceInterrupt: true };
+  const { words } = await load('src/lib/voice/text.ts');
+  /** What the agent played: one word every `gap` ms, the last one at `end`; judged at `now`. */
+  function ref(sentence, { end = 10_000, gap = 300, now = end + 200, active = true } = {}) {
+    const w = words(sentence);
+    return { active, now, words: w.map((word, i) => ({ word, at: end - (w.length - 1 - i) * gap })) };
+  }
+  const busy = { agentBusy: true, agentAudible: true, voiceInterrupt: true, echo: null, echoTurn: false };
+  const quiet = { agentBusy: false, agentAudible: false, voiceInterrupt: true, echo: null, echoTurn: false };
+  const INTRO = 'Archived the Klarna promo. Next up is a note from Parth Nikumbh about Thanksgiving';
 
-  await test('echo filter: text made only of what the agent just said is ignored', () => {
-    const agentWords = ['archived', 'the', 'klarna', 'promo', 'next', 'up', 'parth', 'about', 'thanksgiving'];
-    assert.deepEqual(barge.admit('next up Parth', { ...busy, agentWords }), { admit: false, reason: 'echo' });
-    assert.deepEqual(barge.admit('Archive the Klarna', { ...busy, agentWords }), { admit: false, reason: 'echo' }); // "archive" ~ "archived"
-    assert.deepEqual(barge.admit('about Thanksgiving', { agentBusy: false, agentAudible: false, voiceInterrupt: true, agentWords }), { admit: false, reason: 'echo' });
+  await test('echo: an in-order run of what is being played is ignored; a bag of the same words is not', () => {
+    const echo = ref(INTRO);
+    assert.deepEqual(barge.admit('from Parth Nikumbh about Thanksgiving', { ...busy, echo }), { admit: false, reason: 'echo' });
+    assert.deepEqual(barge.admit('next up is a note from part nickum about banks giving', { ...busy, echo }), { admit: false, reason: 'echo' }); // mis-heard, same run
+    assert.deepEqual(barge.admit('Thanksgiving', { ...busy, echo }), { admit: false, reason: 'echo' });
+    // the same words out of order are somebody talking
+    assert.equal(barge.admit('Thanksgiving note from Klarna', { ...busy, echo }).admit, true);
+    // a command word the agent did not just say, or words of the user's own after the echo, get through
+    assert.equal(barge.admit('a note from Parth skip', { ...busy, echo }).admit, true);
+    assert.equal(barge.admit('about Thanksgiving who else is coming', { ...busy, echo }).admit, true);
+    assert.equal(barge.admit('about Thanksgiving not now', { ...busy, echo }).admit, true);
   });
 
-  await test('barge-in needs two fresh words, or one command word', () => {
-    const agentWords = ['want', 'me', 'to', 'read', 'it'];
-    assert.deepEqual(barge.admit('Hmm', { ...busy, agentWords }), { admit: false, reason: 'too_short' });
-    assert.equal(barge.admit('Skip', { ...busy, agentWords }).admit, true);
-    assert.equal(barge.admit('Not now', { ...busy, agentWords }).admit, true);
-    const mixed = barge.admit('read it snooze till Monday', { ...busy, agentWords });
-    assert.deepEqual(mixed, { admit: true, echoPrefix: 2, stop: false, bargeIn: true });
-    // idle agent: any fresh word starts an utterance, and it is not a barge-in
-    assert.deepEqual(barge.admit('Yes', { agentBusy: false, agentAudible: false, voiceInterrupt: true, agentWords: [] }), { admit: true, echoPrefix: 0, stop: false, bargeIn: false });
+  await test('echo: only words played a moment ago count — "Archive it." after "Archived. Next up…" is the user (reviewer finding 1)', () => {
+    // "Archived" was played 4 s ago; the agent is still talking about the next email.
+    const echo = ref(INTRO);
+    for (const said of ['Archive', 'Archive it', 'Archive it.', 'Archive the Klarna one']) {
+      const verdict = barge.admit(said, { ...busy, echo });
+      assert.equal(verdict.admit, true, said);
+    }
+    assert.equal(barge.isEcho(words('Archive it'), echo), false);
+    // and the long sentence's own early words ("reply", "send", "no") cannot age out and interrupt it:
+    const long = ref('Want me to reply, or should I send a quick no? It is a long note, so I can also just read the first part of it to you now');
+    assert.deepEqual(barge.admit('want me to reply or should I send a quick no it is a long note so I can also just read the first part of it to you now', { ...busy, echo: long }), { admit: false, reason: 'echo' });
+    assert.deepEqual(barge.admit('read the first part of it to you now', { ...busy, echo: long }), { admit: false, reason: 'echo' });
+    // Even inside a provider turn that began as echo (sticky), a word the agent said 8 s ago is the user's.
+    const stretch = ref('Archived. Want me to reply, or should I send a quick no? It is a long note, so I can also just read the first part of it to you now');
+    assert.equal(barge.isEcho(words('Archive'), stretch, { sticky: true, strict: true }), false);
+    assert.equal(barge.isEcho(words('first part of it to you now'), { ...stretch, now: stretch.now + 2500 }, { sticky: true, final: true }), true); // its own late final still is
   });
 
-  await test('echo with a few mis-heard words is still echo; a command word or a real sentence gets through', () => {
-    const agentWords = ['next', 'up', 'is', 'a', 'note', 'from', 'parth', 'nikumbh', 'about', 'thanksgiving'];
-    assert.deepEqual(barge.admit('next up is a note from part nickum about banks giving', { ...busy, agentWords }), { admit: false, reason: 'echo' });
-    assert.equal(barge.admit('a note from Parth skip', { ...busy, agentWords }).admit, true);
-    assert.equal(barge.admit('about Thanksgiving who else is coming', { ...busy, agentWords }).admit, true);
+  await test('echo: when the agent is silent NOTHING is filtered; in the 1.2 s tail short text must match word for word', () => {
+    // silent: the reference is not even consulted
+    const stale = ref('Archived.', { end: 10_000, now: 12_000, active: false });
+    for (const said of ['Archive.', 'Archive it.', 'Archived', 'Snooze it until Monday.']) {
+      assert.deepEqual(barge.admit(said, { ...quiet, echo: stale }), { admit: true, stop: false, bargeIn: false }, said);
+    }
+    // tail (audio stopped 0.6 s ago): "Archive it." is not "Archived." — the user is answering
+    const tail = ref('Archived.', { end: 10_000, now: 10_900 });
+    assert.deepEqual(barge.admit('Archive it.', { ...quiet, echo: tail }), { admit: true, stop: false, bargeIn: false });
+    assert.deepEqual(barge.admit('Snooze it until Monday.', { ...quiet, echo: tail }), { admit: true, stop: false, bargeIn: false });
+    assert.deepEqual(barge.admit('Archived.', { ...quiet, echo: tail }), { admit: false, reason: 'echo' }); // the speaker's last word arriving late
+    // a late FINAL of an echoed sentence is still echo once its interims were (sticky per provider turn)
+    const late = ref(INTRO, { end: 10_000, now: 13_500, active: false });
+    assert.deepEqual(barge.admit('Next up is a note from Parth Nikumbh about Thanksgiving.', { ...quiet, echo: late, echoTurn: true, final: true }), { admit: false, reason: 'echo' });
+    assert.equal(barge.admit('Next up is a note from Parth Nikumbh about Thanksgiving.', { ...quiet, echo: late }).admit, true);
+  });
+
+  await test('barge-in needs two words, or one command word — short answers are command words (reviewer finding 9)', () => {
+    assert.deepEqual(barge.admit('Hmm', busy), { admit: false, reason: 'too_short' });
+    assert.deepEqual(barge.admit('Tomorrow', busy), { admit: false, reason: 'too_short' });
+    assert.deepEqual(barge.admit('Not now', busy), { admit: true, stop: false, bargeIn: true });
+    for (const w of ['Skip', 'Archive', 'Yeah', 'Yes', 'Yep', 'Sure', 'Okay', 'OK', 'Correct', 'Right', 'Thanks', 'No', 'Nope']) {
+      assert.deepEqual(barge.admit(w, busy), { admit: true, stop: false, bargeIn: true }, w);
+      assert.equal(barge.isCommandWord(w.toLowerCase()), true, w);
+    }
+    // idle agent: any word starts an utterance, and it is not a barge-in
+    assert.deepEqual(barge.admit('Tomorrow', quiet), { admit: true, stop: false, bargeIn: false });
   });
 
   await test('"Interrupt by voice" off: nothing interrupts audible speech (tap instead), but thinking can be interrupted', () => {
-    assert.deepEqual(barge.admit('Skip this one', { ...busy, voiceInterrupt: false, agentWords: [] }), { admit: false, reason: 'voice_interrupt_off' });
-    assert.equal(barge.admit('Skip this one', { agentBusy: true, agentAudible: false, voiceInterrupt: false, agentWords: [] }).admit, true);
+    assert.deepEqual(barge.admit('Skip this one', { ...busy, voiceInterrupt: false }), { admit: false, reason: 'voice_interrupt_off' });
+    assert.equal(barge.admit('Skip this one', { ...busy, agentAudible: false, voiceInterrupt: false }).admit, true);
   });
 
   await test('stop words', () => {
@@ -121,18 +191,87 @@ export async function run({ test, load, assert }) {
     assert.equal(barge.leadingStopWords(['stop', 'skip', 'this']), 1);
     assert.equal(barge.leadingStopWords(['okay', 'hold', 'on']), 3);
     assert.equal(barge.leadingStopWords(["don't", 'stop']), 0);
-    assert.equal(barge.admit('Stop', { ...busy, agentWords: [] }).stop, true);
+    assert.equal(barge.admit('Stop', busy).stop, true);
+  });
+
+  // ── stop while a send is pending (reviewer finding 2) ──────────────────────
+  const { SendGuard } = await load('src/lib/voice/send-guard.ts');
+
+  await test('cancel phrases: stop words, "no", "cancel", "undo", "don\'t send" call a pending send off', () => {
+    for (const s of ['Stop!', 'Wait', 'No', 'Nope', 'Cancel that', 'Undo', "Don't send it", 'Oh no', 'Hold on', 'Please stop', 'No, change the subject']) assert.equal(barge.startsWithCancel(s), true, s);
+    for (const s of ['Now send it', 'Archive it', 'Yes', 'Not yet maybe', 'Say undo to take it back']) assert.equal(barge.startsWithCancel(s), false, s);
+    for (const s of ['No.', 'Cancel that.', "Don't send it", 'Undo', 'Wait, stop', "No, don't send that yet", 'Undo that please']) assert.equal(barge.isCancelOnly(s), true, s);
+    for (const s of ['No, change the subject', 'Undo and archive it', 'Wait, who is it to?']) assert.equal(barge.isCancelOnly(s), false, s);
+  });
+
+  await test('send guard: "Stop!" / "Wait" while a send is pending undoes it at once, on interim text, exactly once per utterance', async () => {
+    const state = { pending: true, undos: 0 };
+    const guard = new SendGuard({
+      pending: () => state.pending,
+      undo: async () => {
+        state.undos += 1;
+        state.pending = false; // send_cancelled arrived
+      },
+    });
+    assert.equal(guard.heard('Archive'), false);
+    assert.equal(state.undos, 0);
+    assert.equal(guard.heard('Wait'), true); // interim text: no final, no model, no server turn needed
+    assert.equal(state.undos, 1);
+    assert.ok(guard.inFlight);
+    assert.equal(guard.heard('Wait no'), true);
+    assert.equal(guard.finish('Wait, no.', true), false); // the undo was the whole answer: nothing goes to the brain
+    assert.equal(state.undos, 1);
+    await guard.inFlight;
+    assert.equal(guard.inFlight, null);
+
+    // the user goes on: the send is undone first, then the utterance is sent verbatim
+    state.pending = true;
+    assert.equal(guard.heard('No'), true);
+    assert.equal(guard.finish('No, change the subject to Friday.', true), true);
+    assert.equal(state.undos, 2);
+
+    // "Stop." (handled locally: send=false) still undoes when it only arrives as a final
+    state.pending = true;
+    assert.equal(guard.finish('Stop.', false), false);
+    assert.equal(state.undos, 3);
+
+    // a failing undo never throws into the engine
+    state.pending = true;
+    const failing = new SendGuard({ pending: () => true, undo: () => Promise.reject(new Error('offline')) });
+    assert.equal(failing.heard('Undo'), true);
+    await failing.inFlight;
+  });
+
+  await test('send guard: outside a pending send stop words behave as before, and "No." goes to the brain', () => {
+    let undos = 0;
+    const guard = new SendGuard({ pending: () => false, undo: async () => void (undos += 1) });
+    assert.equal(guard.heard('Stop'), false);
+    assert.equal(guard.finish('Stop.', false), false);
+    assert.equal(guard.finish('No.', true), true);
+    assert.equal(undos, 0);
+    // an utterance that was dropped does not leak its state into the next one
+    const pending = { on: true };
+    const g = new SendGuard({ pending: () => pending.on, undo: async () => void (undos += 1) });
+    assert.equal(g.heard('Wait'), true);
+    g.drop();
+    pending.on = false;
+    assert.equal(g.finish('Archive it.', true), true);
+    assert.equal(undos, 1);
   });
 
   // ── turn manager ──────────────────────────────────────────────────────────
   function manager(opts = {}) {
     const clock = { t: 0 };
-    const agent = { words: [] };
-    const m = new TurnManager({ now: () => clock.t, recentAgentWords: () => agent.words }, { profile: profileFor(opts.provider ?? 'deepgram-flux'), voiceInterrupt: opts.voiceInterrupt ?? true });
+    const agent = { ref: null };
+    const m = new TurnManager({ now: () => clock.t, echoReference: () => (agent.ref ? { ...agent.ref, now: clock.t } : null) }, { profile: profileFor(opts.provider ?? 'deepgram-flux'), voiceInterrupt: opts.voiceInterrupt ?? true });
     m.handle({ type: 'connect' });
     m.handle({ type: 'ready' });
     return { m, clock, agent };
   }
+  const speaking = (x) => {
+    x.m.handle({ type: 'turnStarted' });
+    x.m.handle({ type: 'speech', pending: true, audible: true });
+  };
   const types = (effects) => effects.map((e) => e.type);
 
   await test('deriveState covers every state', () => {
@@ -180,69 +319,208 @@ export async function run({ test, load, assert }) {
     assert.deepEqual(m.handle({ type: 'sttFinal', text: '...' }), []);
     m.handle({ type: 'sttInterim', text: 'Hmm' });
     assert.deepEqual(m.handle({ type: 'sttFinal', text: 'Hmm.' }), [{ type: 'userDiscard', reason: 'garbage' }, { type: 'state', state: 'listening' }]);
-    // "Um." looks like the start of something: it is held, and dropped when nothing follows.
+    // "Um." ends with a period: it is complete (finding 8) — and it is filler, so it is dropped at once, not held.
     m.handle({ type: 'sttInterim', text: 'Um' });
-    assert.deepEqual(m.handle({ type: 'sttFinal', text: 'Um.' }), [{ type: 'userInterim', text: 'Um.' }]);
+    assert.deepEqual(m.handle({ type: 'sttFinal', text: 'Um.' }), [{ type: 'userDiscard', reason: 'garbage' }, { type: 'state', state: 'listening' }]);
+    // "Um" with no punctuation looks like the start of something: held, and dropped when nothing follows.
+    m.handle({ type: 'sttInterim', text: 'Um' });
+    assert.deepEqual(m.handle({ type: 'sttFinal', text: 'Um' }), [{ type: 'userInterim', text: 'Um' }]);
     clock.t = 700;
     assert.deepEqual(m.handle({ type: 'tick' }), [{ type: 'userDiscard', reason: 'garbage' }, { type: 'state', state: 'listening' }]);
   });
 
-  await test('turn manager: barge-in while speaking interrupts first, then shows the words; echo is ignored', () => {
-    const { m, agent } = manager();
-    m.handle({ type: 'turnStarted' });
-    m.handle({ type: 'speech', pending: true, audible: true });
-    agent.words = ['archived', 'klarna', 'next', 'up', 'is', 'parth', 'about', 'thanksgiving'];
-    assert.deepEqual(m.handle({ type: 'sttInterim', text: 'next up is Parth' }), [{ type: 'ignored', reason: 'echo', text: 'next up is Parth' }]);
-    assert.equal(m.state, 'speaking');
-    const effects = m.handle({ type: 'sttInterim', text: 'Parth about snooze till Monday' });
-    assert.deepEqual(effects, [
+  await test('turn manager: echo is ignored (and traced); a barge-in interrupts first and the words are shown and sent VERBATIM', () => {
+    const x = manager();
+    speaking(x);
+    x.clock.t = 10_200;
+    x.agent.ref = ref('Archived Klarna. Next up is Parth about Thanksgiving');
+    assert.deepEqual(x.m.handle({ type: 'sttInterim', text: 'next up is Parth' }), [{ type: 'ignored', reason: 'echo', text: 'next up is Parth', final: false }]);
+    assert.equal(x.m.state, 'speaking');
+    // The user talks over it: nothing is stripped — the turn is either all echo or sent as heard.
+    const heard = 'next up is Parth about Thanksgiving snooze till Monday';
+    assert.deepEqual(x.m.handle({ type: 'sttInterim', text: heard }), [
       { type: 'interrupt', reason: 'voice' },
-      { type: 'userInterim', text: 'snooze till Monday' }, // the echoed prefix is neither shown nor sent
+      { type: 'userInterim', text: heard },
       { type: 'state', state: 'hearing' },
     ]);
-    assert.deepEqual(m.handle({ type: 'sttFinal', text: 'Parth about snooze till Monday.' })[0], { type: 'userFinal', text: 'snooze till Monday.', send: true });
+    assert.deepEqual(x.m.handle({ type: 'sttFinal', text: 'Next up is Parth about Thanksgiving. Snooze till Monday.' })[0], {
+      type: 'userFinal',
+      text: 'Next up is Parth about Thanksgiving. Snooze till Monday.',
+      send: true,
+    });
+  });
+
+  await test('turn manager: a long agent sentence leaking into the mic never interrupts itself — interims and the late final are all echo', () => {
+    const x = manager();
+    speaking(x);
+    const sentence = 'Want me to reply, or should I send a quick no? It is a long note, so I can also just read the first part of it to you now';
+    const spoken = words(sentence);
+    const effects = [];
+    // The provider's cumulative interim grows as the agent talks (one word per 300 ms, heard 250 ms late).
+    for (let n = 3; n <= spoken.length; n += 3) {
+      x.clock.t = 1000 + n * 300 + 250;
+      x.agent.ref = { active: true, words: spoken.slice(0, n).map((word, i) => ({ word, at: 1000 + (i + 1) * 300 })) };
+      effects.push(...x.m.handle({ type: 'sttInterim', text: spoken.slice(0, n).join(' ') }));
+    }
+    assert.ok(effects.length >= 8);
+    assert.ok(effects.every((e) => e.type === 'ignored' && e.reason === 'echo'), JSON.stringify(effects.filter((e) => e.type !== 'ignored')));
+    assert.equal(x.m.state, 'speaking');
+    // The agent finishes; the provider's end-of-turn comes 2.5 s later — outside the tail, still this echoed turn.
+    x.m.handle({ type: 'turnEnded' });
+    x.m.handle({ type: 'speech', pending: false, audible: false });
+    x.clock.t += 2500;
+    x.agent.ref = { ...x.agent.ref, active: false };
+    assert.deepEqual(x.m.handle({ type: 'sttFinal', text: `${sentence}.` }), [{ type: 'ignored', reason: 'echo', text: `${sentence}.`, final: true }]);
+    assert.equal(x.m.state, 'listening');
+    // …and the next thing the user says is theirs, word for word, even though the agent said the same words.
+    x.clock.t += 400;
+    assert.deepEqual(x.m.handle({ type: 'sttInterim', text: 'Reply' }), [{ type: 'userInterim', text: 'Reply' }, { type: 'state', state: 'hearing' }]);
+    assert.deepEqual(x.m.handle({ type: 'sttFinal', text: 'Reply no.' })[0], { type: 'userFinal', text: 'Reply no.', send: true });
+  });
+
+  await test('turn manager: "Archive it." right after the agent said "Archived." is sent verbatim; so are "Archive." and "Snooze it until Monday."', () => {
+    // 0.5 s after the audio stopped (inside the echo tail)
+    const a = manager();
+    a.clock.t = 10_800;
+    a.agent.ref = ref('Archived.', { end: 10_000 });
+    assert.deepEqual(a.m.handle({ type: 'sttInterim', text: 'Archive it' }), [{ type: 'userInterim', text: 'Archive it' }, { type: 'state', state: 'hearing' }]);
+    assert.deepEqual(a.m.handle({ type: 'sttFinal', text: 'Archive it.' }), [{ type: 'userFinal', text: 'Archive it.', send: true }, { type: 'state', state: 'listening' }]);
+    // the agent is silent (tail over): nothing at all is filtered
+    for (const said of ['Archive.', 'Archived.', 'Snooze it until Monday.']) {
+      const b = manager();
+      b.clock.t = 12_000;
+      b.agent.ref = ref('Archived. Snoozed it until Monday.', { end: 10_000, active: false });
+      assert.deepEqual(b.m.handle({ type: 'sttFinal', text: said }), [{ type: 'userFinal', text: said, send: true }], said);
+    }
   });
 
   await test('turn manager: "stop" on INTERIM text stops speech with no server turn; "Stop. Skip this one." is sent', () => {
     const a = manager();
-    a.m.handle({ type: 'turnStarted' });
-    a.m.handle({ type: 'speech', pending: true, audible: true });
+    speaking(a);
     assert.deepEqual(a.m.handle({ type: 'sttInterim', text: 'Stop' }), [{ type: 'interrupt', reason: 'stopword' }, { type: 'userInterim', text: 'Stop' }, { type: 'state', state: 'hearing' }]);
     a.m.handle({ type: 'turnEnded' });
     assert.deepEqual(a.m.handle({ type: 'sttFinal', text: 'Stop.' }), [{ type: 'userFinal', text: 'Stop.', send: false }, { type: 'state', state: 'listening' }]);
 
     const b = manager();
-    b.m.handle({ type: 'turnStarted' });
-    b.m.handle({ type: 'speech', pending: true, audible: true });
+    speaking(b);
     b.m.handle({ type: 'sttInterim', text: 'Stop' });
     b.m.handle({ type: 'turnEnded' });
     assert.deepEqual(b.m.handle({ type: 'sttFinal', text: 'Stop. Skip this one.' })[0], { type: 'userFinal', text: 'Stop. Skip this one.', send: true });
+
+    // Scribe commits "Stop." and "Skip this one." separately: the first is local, the second is a turn.
+    const c = manager({ provider: 'elevenlabs-scribe' });
+    speaking(c);
+    c.m.handle({ type: 'sttInterim', text: 'Stop' });
+    c.m.handle({ type: 'turnEnded' });
+    assert.deepEqual(c.m.handle({ type: 'sttFinal', text: 'Stop.' })[0], { type: 'userFinal', text: 'Stop.', send: false });
+    c.m.handle({ type: 'sttInterim', text: 'Skip this' });
+    assert.deepEqual(c.m.handle({ type: 'sttFinal', text: 'Skip this one.' })[0], { type: 'userFinal', text: 'Skip this one.', send: true });
   });
 
-  await test('turn manager: one non-command word does not interrupt; with voice interrupt off nothing does while audible', () => {
-    const a = manager();
-    a.m.handle({ type: 'turnStarted' });
-    a.m.handle({ type: 'speech', pending: true, audible: true });
-    assert.deepEqual(types(a.m.handle({ type: 'sttInterim', text: 'Hmm' })), ['ignored']);
-    assert.deepEqual(a.m.handle({ type: 'sttFinal', text: 'Hmm.' }).map((e) => e.type), ['ignored']);
-    assert.equal(a.m.state, 'speaking');
+  await test('turn manager: stop while a send is pending — the agent\'s own "say undo" is echo, the user\'s "Stop" undoes at once', async () => {
+    const x = manager();
+    speaking(x);
+    x.clock.t = 10_200;
+    x.agent.ref = ref('Sent to Dana. Say undo to take it back');
+    let undos = 0;
+    const guard = new SendGuard({ pending: () => undos === 0, undo: async () => void (undos += 1) });
+    const feed = (input) => {
+      const sent = [];
+      for (const effect of x.m.handle(input)) {
+        if (effect.type === 'userInterim') guard.heard(effect.text);
+        if (effect.type === 'userFinal' && guard.finish(effect.text, effect.send)) sent.push(effect.text);
+      }
+      return sent;
+    };
+    feed({ type: 'sttInterim', text: 'say undo to take it' });
+    feed({ type: 'sttFinal', text: 'Say undo to take it back.' });
+    assert.equal(undos, 0); // the speaker saying "undo" is not the user
+    x.clock.t = 11_400;
+    feed({ type: 'sttInterim', text: 'Stop' });
+    assert.equal(undos, 1); // before any final
+    assert.deepEqual(feed({ type: 'sttFinal', text: 'Stop!' }), []);
+    assert.equal(undos, 1);
+  });
 
+  await test('turn manager: a short final over the agent is never dropped silently — it counts if the agent goes quiet within 1.5 s, else it is traced', () => {
+    const a = manager();
+    speaking(a);
+    assert.deepEqual(a.m.handle({ type: 'sttInterim', text: 'Tomorrow' }), [{ type: 'ignored', reason: 'too_short', text: 'Tomorrow', final: false }]);
+    assert.deepEqual(a.m.handle({ type: 'sttFinal', text: 'Tomorrow.' }), []); // kept, not dropped
+    assert.equal(a.m.deadline(), 1500);
+    assert.equal(a.m.state, 'speaking');
+    a.clock.t = 900;
+    a.m.handle({ type: 'turnEnded' });
+    assert.deepEqual(a.m.handle({ type: 'speech', pending: false, audible: false }), [{ type: 'userFinal', text: 'Tomorrow.', send: true }, { type: 'state', state: 'listening' }]);
+    assert.equal(a.m.deadline(), null);
+
+    // the agent keeps talking: after 1.5 s the word is given up — with a trace
+    const b = manager();
+    speaking(b);
+    b.m.handle({ type: 'sttFinal', text: 'Tomorrow.' });
+    b.clock.t = 1499;
+    assert.deepEqual(b.m.handle({ type: 'tick' }), []);
+    b.clock.t = 1500;
+    assert.deepEqual(b.m.handle({ type: 'tick' }), [{ type: 'ignored', reason: 'too_short', text: 'Tomorrow.', final: true }]);
+
+    // the user goes on within the window: the kept word is the start of the utterance
+    const c = manager();
+    speaking(c);
+    c.m.handle({ type: 'sttFinal', text: 'Tomorrow.' });
+    c.clock.t = 600;
+    assert.deepEqual(c.m.handle({ type: 'sttInterim', text: 'morning please' }), [
+      { type: 'interrupt', reason: 'voice' },
+      { type: 'userInterim', text: 'Tomorrow. morning please' },
+      { type: 'state', state: 'hearing' },
+    ]);
+
+    // "Yeah." / "No." are command words now: they interrupt at once
+    const d = manager();
+    speaking(d);
+    assert.deepEqual(types(d.m.handle({ type: 'sttFinal', text: 'Yeah.' })), ['interrupt', 'userFinal', 'state']);
+  });
+
+  await test('turn manager: with voice interrupt off nothing interrupts while audible; tap does', () => {
     const b = manager({ voiceInterrupt: false });
-    b.m.handle({ type: 'turnStarted' });
-    b.m.handle({ type: 'speech', pending: true, audible: true });
+    speaking(b);
     assert.deepEqual(types(b.m.handle({ type: 'sttInterim', text: 'Skip this one' })), ['ignored']);
     assert.deepEqual(b.m.handle({ type: 'tap' }), [{ type: 'interrupt', reason: 'tap' }, { type: 'state', state: 'thinking' }]);
   });
 
-  await test('turn manager: tap while hearing sends what is shown now; tap while thinking interrupts', () => {
+  await test('turn manager: tap while hearing sends what is shown now and skips the rest of that provider turn; tap while thinking interrupts', () => {
     const a = manager();
     a.m.handle({ type: 'sttInterim', text: 'Snooze it till Monday' });
     assert.deepEqual(a.m.handle({ type: 'tap' }), [{ type: 'forceEndOfTurn' }, { type: 'userFinal', text: 'Snooze it till Monday', send: true }, { type: 'state', state: 'listening' }]);
-    assert.deepEqual(a.m.handle({ type: 'sttFinal', text: 'Snooze it till Monday.' }), []); // the provider's late final is not a second turn
+    a.clock.t = 300;
+    assert.deepEqual(a.m.handle({ type: 'sttInterim', text: 'Snooze it till Monday morning at nine' }), []); // not a second utterance ("morning at nine")
+    a.clock.t = 800;
+    assert.deepEqual(a.m.handle({ type: 'sttFinal', text: 'Snooze it till Monday morning at nine.' }), []);
+    a.clock.t = 1200;
+    assert.deepEqual(a.m.handle({ type: 'sttInterim', text: 'Thanks' }), [{ type: 'userInterim', text: 'Thanks' }, { type: 'state', state: 'hearing' }]);
 
     const b = manager();
     b.m.handle({ type: 'turnStarted' });
     assert.deepEqual(b.m.handle({ type: 'tap' }), [{ type: 'interrupt', reason: 'tap' }]);
+  });
+
+  // Reviewer finding 12: a typed or navigation turn replaces what the user was saying.
+  await test('turn manager: reset drops the half-heard utterance, anything kept for later, and the rest of that provider turn', () => {
+    const a = manager();
+    a.m.handle({ type: 'sttInterim', text: 'Archive th' });
+    assert.deepEqual(a.m.handle({ type: 'reset' }), [{ type: 'userDiscard', reason: 'replaced' }, { type: 'state', state: 'listening' }]);
+    assert.equal(a.m.liveText, '');
+    a.clock.t = 200;
+    assert.deepEqual(a.m.handle({ type: 'sttInterim', text: 'Archive this one' }), []);
+    assert.deepEqual(a.m.handle({ type: 'sttFinal', text: 'Archive this one.' }), []); // not sent on top of the typed turn
+    a.clock.t = 900;
+    assert.deepEqual(types(a.m.handle({ type: 'sttInterim', text: 'Skip' })), ['userInterim', 'state']);
+
+    const b = manager();
+    speaking(b);
+    b.m.handle({ type: 'sttFinal', text: 'Tomorrow.' }); // kept for 1.5 s
+    assert.deepEqual(b.m.handle({ type: 'reset' }), []);
+    b.m.handle({ type: 'turnEnded' });
+    assert.deepEqual(b.m.handle({ type: 'speech', pending: false, audible: false }), [{ type: 'state', state: 'listening' }]); // not replayed
   });
 
   await test('turn manager: pause drops a half-heard utterance and goes to paused', () => {

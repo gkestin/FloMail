@@ -5,10 +5,13 @@
  *   window.__voiceGrants   VoiceGrants | VoiceGrants[] | (request) => VoiceGrants
  *   ?grants=<base64 JSON>  the same, for LIVE runs with real short-lived tokens
  *   window.__mockTurn      (request) => Array<{ delayMs, event }>
+ *   window.__mockAction    (kind) => { ok, events, spoken? }   (POST /api/agent/action)
+ *   window.__openThread    (id | null) → "the user opened this thread by hand"
  */
 import type { TurnRequest } from '@/lib/agent-client';
 import type { UIEvent } from '@/lib/agent/types';
 import type { VoiceGrants, VoiceTokenRequest } from '@/lib/voice/contract';
+import type { UndoSendResult } from '@/lib/voice/engine';
 
 export interface MockStep {
   delayMs: number;
@@ -21,12 +24,27 @@ declare global {
   interface Window {
     __voiceGrants?: GrantSource;
     __mockTurn?: (request: TurnRequest) => MockStep[];
+    __mockAction?: (kind: string) => UndoSendResult | Promise<UndoSendResult>;
+    __openThread?: (threadId: string | null) => void;
     __voiceTrace?: Array<Record<string, unknown>>;
     __voiceProbe?: () => unknown;
   }
 }
 
 const NOTHING: VoiceGrants = { available: { stt: [], tts: [] } };
+
+/** The harness "mailbox": enough to show a header and to navigate. */
+export const HARNESS_THREADS: Record<string, { sender: string; subject: string }> = {
+  t1: { sender: 'Klarna', subject: 'Use Klarna everywhere' },
+  t2: { sender: 'Parth Nikumbh', subject: 'Thanksgiving dinner' },
+};
+
+/** POST /api/agent/action in the harness: scripted by the run, otherwise "nothing was pending". */
+export async function mockAction(kind: string): Promise<UndoSendResult> {
+  const scripted = window.__mockAction;
+  if (!scripted) return { ok: false, events: [] };
+  return scripted(kind);
+}
 
 function fromQuery(): GrantSource | undefined {
   const raw = new URLSearchParams(window.location.search).get('grants');

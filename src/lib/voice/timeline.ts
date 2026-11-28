@@ -53,6 +53,13 @@ export class UtteranceTimeline {
   logged = 0;
   /** When the first text of this utterance went to the provider (stall watchdog). */
   fedAt: number | null = null;
+  /** Audio (or self-clocked play time) on hand when text was last fed: no growth since = the provider is not answering. */
+  heardAtFeed = 0;
+  /**
+   * The provider was lost mid-utterance: characters before this offset were played to the
+   * end of their sentence, the rest was handed to the next voice. Positions freeze here.
+   */
+  lostAt: number | null = null;
   private cum: number[] = [0];
   private starts: number[] = [];
   private ends: number[] = [];
@@ -136,15 +143,30 @@ export class UtteranceTimeline {
    */
   finish(): number | null {
     this.done = true;
-    if (this.exact || this.failed || this.cancelled) return null;
+    if (this.exact || this.failed || this.cancelled || this.lostAt !== null) return null;
     if (this.receivedMs <= 0) return null;
     this.addAnchor(this.speech.length, this.receivedMs);
     return this.receivedMs >= 800 ? this.cum[this.speech.length] / (this.receivedMs / 1000) : null;
   }
 
+  /** Characters whose timing the provider has delivered (alignment only). */
+  get alignedChars(): number {
+    return this.aligned;
+  }
+
+  /**
+   * Characters whose audio has (at most) arrived. Exact with alignment; without
+   * timestamps a liberal bound — nobody speaks faster than `maxCharsPerSec` — so
+   * the feeder can never wait for audio that is already here.
+   */
+  coveredChars(heardMs: number, maxCharsPerSec: number): number {
+    if (this.exact) return this.aligned;
+    return Math.min(this.speech.length, Math.floor((heardMs / 1000) * maxCharsPerSec));
+  }
+
   /** Every received sample has been played (or will never come). */
   finishedAt(playedMs: number): boolean {
-    if (this.sealed || this.failed || this.cancelled) return true;
+    if (this.sealed || this.failed || this.cancelled || this.lostAt !== null) return true;
     if (this.done && playedMs >= this.receivedMs - 30) this.sealed = true;
     return this.sealed;
   }
@@ -152,6 +174,7 @@ export class UtteranceTimeline {
   /** Number of characters whose audio has STARTED by `playedMs` (caption reveal). */
   startedBy(playedMs: number): number {
     const total = this.speech.length;
+    if (this.lostAt !== null) return this.lostAt;
     if (this.failed || this.sealed) return total;
     if (this.done && playedMs >= this.receivedMs - 30) return total;
     if (playedMs <= 0) return 0;
@@ -161,6 +184,7 @@ export class UtteranceTimeline {
 
   /** Number of characters whose audio has ENDED by `playedMs` (what was actually heard). */
   endedBy(playedMs: number): number {
+    if (this.lostAt !== null) return this.lostAt;
     if (this.sealed || (this.done && playedMs >= this.receivedMs - 30)) return this.speech.length;
     if (playedMs <= 0) return 0;
     if (this.exact) {

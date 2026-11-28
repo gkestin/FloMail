@@ -21,17 +21,20 @@ export async function run({ test, load, assert }) {
     }
   });
 
+  // Reviewer finding 8: a sentence that ENDS is complete, whatever its last word is.
+  await test('looksIncomplete: terminal punctuation ends the utterance even after a dangling word', () => {
+    for (const s of ['Um.', 'Who is it from?', 'Archive it and.', 'What is this about?', 'Read me the.', 'So!', 'Go on then.', 'That is the one I was waiting for.']) {
+      assert.equal(t.looksIncomplete(s), false, s);
+    }
+    // …but a trailing comma, colon, dash or ellipsis still means more is coming
+    for (const s of ['Archive it, and then,', 'Reply saying:', 'Tell her —', 'Well...', 'So…']) assert.equal(t.looksIncomplete(s), true, s);
+  });
+
   await test('isFillerOnly', () => {
     assert.equal(t.isFillerOnly('Um.'), true);
     assert.equal(t.isFillerOnly('uh, hmm'), true);
     assert.equal(t.isFillerOnly('Um, archive it'), false);
     assert.equal(t.isFillerOnly('...'), false);
-  });
-
-  await test('dropLeadingWords keeps the rest verbatim', () => {
-    assert.equal(t.dropLeadingWords('Archived Klarna. Skip this one.', 2), 'Skip this one.');
-    assert.equal(t.dropLeadingWords('archive it', 2), '');
-    assert.equal(t.dropLeadingWords('Skip this', 0), 'Skip this');
   });
 
   await test('sentence chunker: streamed deltas come out as whole sentences that re-concatenate exactly', () => {

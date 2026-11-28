@@ -1,4 +1,5 @@
 /** timeline.ts, speech-queue.ts, playback.ts (ledger): sentence feeding, caption pacing, truncation. */
+import { mock } from 'node:test';
 
 /** Scripted TTS: records what it was asked to say; the test delivers the audio. */
 function fakeTts({ hasAlignment }) {
@@ -41,14 +42,16 @@ function voice({ msPerChar = 60, sentencePause = 300, commaPause = 120 } = {}) {
 }
 
 export async function run({ test, load, assert }) {
-  const { SpeechQueue, LOOKAHEAD_CHARS } = await load('src/lib/voice/speech-queue.ts');
+  const { SpeechQueue, BUFFER_AHEAD_MS, PENDING_CHARS, STARVE_NUDGE_MS, STARVE_FAIL_MS } = await load('src/lib/voice/speech-queue.ts');
+  const barge = await load('src/lib/voice/barge.ts');
+  const { words } = await load('src/lib/voice/text.ts');
   const { UtteranceTimeline } = await load('src/lib/voice/timeline.ts');
-  const { PlaybackLedger, JITTER_LEAD_S } = await load('src/lib/voice/playback.ts');
+  const { PlaybackLedger, PcmPlayback, JITTER_LEAD_S } = await load('src/lib/voice/playback.ts');
 
   function rig({ hasAlignment = true, speak = voice() } = {}) {
     const tts = fakeTts({ hasAlignment });
-    const state = { now: 0, played: new Map(), truth: new Map() };
-    const queue = new SpeechQueue({ tts: () => (state.noTts ? null : tts), playedMs: (id) => state.played.get(id) ?? 0, now: () => state.now });
+    const state = { now: 0, played: new Map(), truth: new Map(), stalls: [] };
+    const queue = new SpeechQueue({ tts: () => (state.noTts ? null : tts), playedMs: (id) => state.played.get(id) ?? 0, now: () => state.now, onStall: (id) => state.stalls.push(id) });
     /** Vendor delivers all audio for what was fed so far (faster than real time). */
     const deliver = (id) => {
       const u = tts.utterances.get(id);
@@ -135,21 +138,108 @@ export async function run({ test, load, assert }) {
     assert.deepEqual(tts.spoken(), ['Let me look that up for']);
   });
 
-  await test('queue: long read-aloud is fed a few seconds ahead of playback, with a sync checkpoint per paragraph', () => {
+  // Reviewer finding 7: the gate is real audio (received − played) and text nobody has answered yet — never the caption estimate.
+  await test('queue: long read-aloud is fed a few seconds ahead of playback (buffered audio / unanswered text), with a sync checkpoint per paragraph', () => {
     const { tts, queue, deliver, play } = rig();
     queue.beginTurn();
     const paragraph = 'This paragraph is exactly long enough to matter for the test of pacing. ';
     for (let i = 0; i < 12; i++) queue.pushSpeak(`r1#${i}`, paragraph.repeat(2));
     queue.endTurn();
+    // No audio has come back yet: a couple of sentences are out (about 4 s worth), however much text is waiting.
     const fedBefore = tts.spoken().join(' ').length;
-    assert.ok(fedBefore <= LOOKAHEAD_CHARS + paragraph.length * 2, `fed ${fedBefore} chars up front`);
-    assert.ok(tts.spoken().length < 24);
+    assert.ok(fedBefore >= 100 && fedBefore <= PENDING_CHARS, `fed ${fedBefore} chars up front`);
+    assert.ok(tts.spoken().length >= 2 && tts.spoken().length <= 4);
     assert.equal(tts.calls.some((c) => c[0] === 'end'), false);
+    // The vendor answers (far faster than real time) but nothing has played: > 4 s is buffered, so feeding waits.
     const a = deliver('u1');
-    play('u1', a.totalMs); // playback catches up → more text is released
+    assert.ok(a.totalMs > BUFFER_AHEAD_MS);
+    queue.tick();
+    assert.equal(tts.spoken().join(' ').length, fedBefore);
+    // Playback moves on → the next sentences go out, and never more than the buffer allows.
+    play('u1', a.totalMs - 1000);
     queue.tick();
     assert.ok(tts.spoken().join(' ').length > fedBefore);
     assert.ok(tts.calls.some((c) => c[0] === 'checkpoint'));
+  });
+
+  await test('queue: a 3,950-character paragraph is spoken to the end — pacing never depends on the caption estimate (no timestamps, slow estimate)', () => {
+    // A vendor without timestamps whose voice is much FASTER than the caption estimate assumes.
+    const { tts, queue, state, deliver, play } = rig({ hasAlignment: false, speak: voice({ msPerChar: 38, sentencePause: 120, commaPause: 40 }) });
+    const sentence = 'The committee reviewed the proposal in detail and asked for two changes before the next meeting, which is on Thursday. ';
+    const text = sentence.repeat(Math.ceil(3950 / sentence.length)).slice(0, 3950).trim();
+    queue.beginTurn();
+    queue.pushSpeak('r1#0', text);
+    queue.endTurn();
+    let played = 0;
+    let maxAhead = 0;
+    for (let step = 0; step < 4000 && queue.pending; step++) {
+      state.now += 60;
+      const audio = deliver('u1'); // the vendor has answered everything fed so far
+      played = Math.min(audio.totalMs, played + 60);
+      play('u1', played);
+      queue.tick();
+      maxAhead = Math.max(maxAhead, audio.totalMs - played);
+    }
+    assert.equal(queue.pending, false, 'the read-aloud stalled');
+    assert.equal(tts.spoken().join(' '), text);
+    assert.equal(tts.calls.filter((c) => c[0] === 'end').length, 1);
+    assert.deepEqual(state.stalls, []);
+    assert.deepEqual(queue.revealed('r1#0'), { chars: text.length, status: 'done' });
+    // never more than the buffer plus the one sentence a gate opening adds
+    assert.ok(maxAhead <= BUFFER_AHEAD_MS + sentence.length * 38 + 1000, `buffered ${maxAhead} ms ahead`);
+  });
+
+  await test('queue watchdog: text owed, nothing buffered, nothing playing — 1.5 s → nudge (next sentence + flush), 4 s → the provider is reported', () => {
+    // The vendor swallowed the first 250 characters and never answered.
+    const { tts, queue, state } = rig();
+    queue.beginTurn();
+    const paragraph = 'This paragraph is exactly long enough to matter for the test of pacing. ';
+    for (let i = 0; i < 8; i++) queue.pushSpeak(`r1#${i}`, paragraph.repeat(2));
+    queue.endTurn();
+    const fed = tts.spoken().length;
+    state.now = STARVE_NUDGE_MS - 100;
+    queue.tick();
+    assert.equal(tts.spoken().length, fed);
+    state.now = STARVE_NUDGE_MS + 60;
+    queue.tick();
+    assert.equal(tts.spoken().length, fed + 1, 'the nudge pushes one more sentence past the gate');
+    assert.equal(tts.calls[tts.calls.length - 1][0], 'checkpoint'); // …and asks the vendor to flush
+    assert.deepEqual(state.stalls, []);
+    state.now = STARVE_FAIL_MS - 100;
+    queue.tick();
+    assert.deepEqual(state.stalls, []);
+    state.now = STARVE_FAIL_MS + 60;
+    queue.tick();
+    assert.deepEqual(state.stalls, ['u1']);
+
+    // Audio that keeps flowing is never a stall, however long the reply.
+    const ok = rig();
+    ok.queue.beginTurn();
+    ok.queue.pushSpeak('c1', 'One sentence. Another sentence. And a third one here.');
+    ok.queue.endTurn();
+    const audio = ok.deliver('u1');
+    for (let t = 0; t <= audio.totalMs + 6000; t += 60) {
+      ok.state.now = t;
+      ok.play('u1', Math.min(t, audio.totalMs));
+      ok.queue.tick();
+    }
+    assert.deepEqual(ok.state.stalls, []);
+    assert.equal(ok.queue.pending, false);
+
+    // No voice connected at all while text waits: reported with no utterance (the engine opens a connection).
+    const none = rig();
+    none.state.noTts = true;
+    none.queue.beginTurn();
+    none.queue.pushSpeak('c1', 'Archived — Klarna promo.');
+    none.queue.endTurn();
+    none.queue.tick();
+    none.state.now = STARVE_FAIL_MS + 60;
+    none.queue.tick();
+    assert.deepEqual(none.state.stalls, [null]);
+    assert.equal(none.queue.pending, true); // still owed: it is spoken as soon as a voice connects
+    none.state.noTts = false;
+    none.queue.tick();
+    assert.deepEqual(none.tts.spoken(), ['Archived — Klarna promo.']);
   });
 
   // ── caption pacing ────────────────────────────────────────────────────────
@@ -311,17 +401,67 @@ export async function run({ test, load, assert }) {
     assert.equal(b.tts.calls.some((c) => c[0] === 'cancel'), false);
   });
 
-  await test('provider lost mid-utterance: text that had not started goes to the next adapter; silent mode shows everything', () => {
-    const { queue, tts, deliver, play } = rig();
+  // Reviewer finding 4: a lost voice connection — nothing spoken twice, nothing claimed that was not spoken.
+  await test('provider lost mid-utterance: fully played sentences stay; the rest is re-fed from the first sentence not played to its end', () => {
+    const { queue, tts, state, deliver, play } = rig();
+    const s1 = 'First sentence here.';
+    const s2 = 'Second sentence here.';
+    const s3 = 'Third sentence here.';
     queue.beginTurn();
-    queue.pushSpeak('c1', 'First sentence here. Second sentence here.');
-    const a = deliver('u1'); // the turn is still open: the vendor has not finished this utterance
-    play('u1', a.startMs[5]);
-    queue.onTtsLost();
+    queue.pushSpeak('c1', `${s1} ${s2} ${s3}`);
+    const a = deliver('u1'); // all three sentences are synthesized and buffered (6 s of audio)
+    // The socket dies while the SECOND sentence is half played.
+    play('u1', a.startMs[s1.length + 1 + 10]);
     queue.tick();
-    assert.deepEqual(tts.spoken(), ['First sentence here.', 'Second sentence here.', 'Second sentence here.']);
+    assert.equal(queue.spokenSoFar(), 'First sentence here. Second');
+    const lost = queue.onTtsLost();
+    assert.deepEqual(lost, ['u1']); // the engine stops this audio now: otherwise s2 and s3 play on and are then spoken again
+    // What was heard: the first sentence. The half-played one is NOT claimed — it will be spoken again from its start.
+    assert.equal(queue.spokenSoFar(), s1);
+    assert.equal(queue.revealed('c1').chars <= s1.length + 1, true);
+    assert.equal(queue.pending, true);
+    queue.tick(); // the next connection is ready
+    assert.deepEqual(tts.spoken(), [s1, s2, s3, s2, s3]);
     assert.equal(tts.calls.filter((c) => c[0] === 'begin').length, 2);
+    // The old utterance's clock no longer moves anything (its audio was cancelled, late chunks are ignored).
+    queue.onAudio({ pcm: new Int16Array(0), sampleRate: 24000, utteranceId: 'u1' }, 500);
+    play('u1', a.totalMs);
+    queue.tick();
+    assert.equal(queue.spokenSoFar(), s1);
+    // The new connection speaks the rest; the caption completes; an interruption reports exactly what was heard.
+    queue.endTurn();
+    const b = deliver('u2');
+    play('u2', b.startMs[s2.length + 1 + 5]);
+    state.now += 60;
+    queue.tick();
+    assert.equal(queue.interrupt().spokenText, `${s1} ${s2} Third`);
+  });
 
+  await test('provider lost before a sentence finished: everything is re-fed once; lost after all audio played: nothing is', () => {
+    const a = rig();
+    a.queue.beginTurn();
+    a.queue.pushSpeak('c1', 'First sentence here. Second sentence here.');
+    const audio = a.deliver('u1');
+    a.play('u1', audio.startMs[5]);
+    assert.deepEqual(a.queue.onTtsLost(), ['u1']);
+    assert.equal(a.queue.spokenSoFar(), '');
+    a.queue.tick();
+    assert.deepEqual(a.tts.spoken(), ['First sentence here.', 'Second sentence here.', 'First sentence here.', 'Second sentence here.']);
+
+    const b = rig();
+    b.queue.beginTurn();
+    b.queue.pushSpeak('c1', 'First sentence here.');
+    b.queue.endTurn();
+    const done = b.deliver('u1'); // the vendor finished the utterance
+    b.play('u1', done.totalMs);
+    b.queue.tick();
+    assert.deepEqual(b.queue.onTtsLost(), []); // idle-closed socket after the reply: nothing to redo
+    b.queue.tick();
+    assert.deepEqual(b.tts.spoken(), ['First sentence here.']);
+    assert.equal(b.queue.pending, false);
+  });
+
+  await test('silent mode shows everything as text and speaks none of it later', () => {
     const s = rig();
     s.queue.setSilent(true);
     s.queue.beginTurn();
@@ -335,9 +475,17 @@ export async function run({ test, load, assert }) {
     s.queue.tick();
     assert.deepEqual(s.tts.spoken(), []);
     assert.deepEqual(s.queue.revealed('a1'), { chars: 'No voice available. Shown as text.'.length, status: 'done' });
+    // Going silent mid-reply hands back the utterances whose audio must stop (their text is on screen now).
+    const m = rig();
+    m.queue.beginTurn();
+    m.queue.pushSpeak('c1', 'First sentence here. Second sentence here.');
+    const audio = m.deliver('u1');
+    m.play('u1', audio.startMs[30]);
+    assert.deepEqual(m.queue.setSilent(true), ['u1']);
+    assert.equal(m.queue.revealed('c1').chars, 'First sentence here. Second sentence here.'.length);
   });
 
-  await test('voice that never produces audio: after 4 s the reply is shown as text and the stall is reported', () => {
+  await test('voice that never produces audio: after 4 s the stall is reported; if nobody takes over, the reply is shown as text', () => {
     const tts = fakeTts({ hasAlignment: true });
     const state = { now: 0, stalls: [] };
     const queue = new SpeechQueue({ tts: () => tts, playedMs: () => 0, now: () => state.now, onStall: (id) => state.stalls.push(id) });
@@ -356,27 +504,85 @@ export async function run({ test, load, assert }) {
     assert.deepEqual(state.stalls, ['u1']); // reported once
   });
 
-  await test('echo window: words the agent spoke in the last 6 s, by the playback clock', () => {
+  await test('stall → failover: the engine drops the provider inside onStall and the unspoken text goes to the next voice', () => {
+    const first = fakeTts({ hasAlignment: true });
+    const second = fakeTts({ hasAlignment: false });
+    const state = { now: 0, tts: first, stalls: 0 };
+    const queue = new SpeechQueue({
+      tts: () => state.tts,
+      playedMs: () => 0,
+      now: () => state.now,
+      onStall: () => {
+        state.stalls += 1;
+        queue.onTtsLost(); // links.ttsStalled() → dropTts → handlers.ttsLost()
+        state.tts = second;
+      },
+    });
+    queue.beginTurn();
+    queue.pushSpeak('c1', 'Archived — Klarna promo.');
+    queue.endTurn();
+    state.now = STARVE_FAIL_MS + 100;
+    queue.tick();
+    assert.equal(state.stalls, 1);
+    assert.deepEqual(queue.revealed('c1'), { chars: 0, status: 'pending' }); // not shown as text: a voice is about to say it
+    queue.tick();
+    assert.deepEqual(second.spoken(), ['Archived — Klarna promo.']);
+    assert.equal(queue.pending, true);
+  });
+
+  // Reviewer finding 1: the echo reference is what is audibly playing, in order, with the time each word was played.
+  await test('echo reference: words in play order with their play time; active only while audible (+1.2 s); nothing once the agent is silent', () => {
     const { queue, state, deliver, play } = rig();
+    assert.equal(queue.echoReference(), null);
     queue.beginTurn();
     queue.pushSpeak('c1', 'Archived the Klarna promo. Next up is Parth.');
     queue.endTurn();
     const a = deliver('u1');
-    play('u1', a.startMs['Archived the Klarna'.length]);
+    assert.equal(queue.echoReference(), null); // synthesized, but nothing has been played
     state.now = 1000;
+    play('u1', a.startMs['Archived the Klarna'.length]);
     queue.tick();
-    assert.deepEqual(queue.recentWords(), ['archived', 'the', 'klarna']);
-    play('u1', a.totalMs);
+    let ref = queue.echoReference();
+    assert.equal(ref.active, true);
+    assert.deepEqual(ref.words.filter((w) => w.at <= state.now).map((w) => w.word), ['archived', 'the', 'klarna']);
+    assert.ok(ref.words.every((w, i) => i === 0 || w.at >= ref.words[i - 1].at)); // play order
+    assert.equal(barge.isEcho(words('archived the Klarna'), ref), true);
+    assert.equal(barge.isEcho(words('Klarna the archived'), ref), false); // a bag of the same words is not an echo
+    // the rest plays out
     state.now = 3000;
+    play('u1', a.totalMs);
     queue.tick();
-    assert.ok(queue.recentWords().includes('parth'));
-    state.now = 7500; // "archived the klarna" is now older than the window
+    ref = queue.echoReference();
+    assert.deepEqual(ref.words.map((w) => w.word), ['archived', 'the', 'klarna', 'promo', 'next', 'up', 'is', 'parth']);
+    assert.equal(barge.isEcho(words('next up is Parth'), ref), true);
+    assert.equal(barge.isEcho(words('Archive it'), ref, { strict: true }), false); // "Archived" was 2 s ago: this is the user
+    // audio stopped: active for the 1.2 s tail, then the filter is off
+    state.now = 3000 + barge.ECHO_TAIL_MS - 100;
     queue.tick();
-    assert.equal(queue.recentWords().includes('klarna'), false);
-    assert.ok(queue.recentWords().includes('parth'));
-    state.now = 10000;
+    assert.equal(queue.echoReference().active, true);
+    state.now = 3000 + barge.ECHO_TAIL_MS + 200;
     queue.tick();
-    assert.deepEqual(queue.recentWords(), []);
+    assert.equal(queue.echoReference().active, false);
+    // a late final of the echoed turn can still be matched for a while (sticky), then the stretch is forgotten
+    state.now = 3000 + 9000;
+    queue.tick();
+    assert.equal(queue.echoReference(), null);
+  });
+
+  await test('echo reference: a provider without timestamps is given a few words of look-ahead (its estimate can lag the real voice)', () => {
+    const { queue, state, deliver, play } = rig({ hasAlignment: false });
+    queue.beginTurn();
+    queue.pushSpeak('c1', 'Archived the Klarna promo. Next up is a note from Parth Nikumbh about Thanksgiving dinner on Thursday.');
+    queue.endTurn();
+    const a = deliver('u1');
+    state.now = 1500;
+    play('u1', a.totalMs / 3);
+    queue.tick();
+    const ref = queue.echoReference();
+    const played = ref.words.filter((w) => w.at <= state.now).length;
+    assert.ok(played >= 2);
+    assert.ok(ref.words.length > played, 'upcoming words are part of the reference');
+    assert.ok(ref.words.length < words('Archived the Klarna promo. Next up is a note from Parth Nikumbh about Thanksgiving dinner on Thursday.').length, 'but not the whole reply');
   });
 
   // ── timeline ──────────────────────────────────────────────────────────────
@@ -452,6 +658,65 @@ export async function run({ test, load, assert }) {
     assert.equal(p.schedule('u1', 500, s1 + 0.3), null);
     assert.equal(p.schedule('u9', 500, s1 + 0.3), null); // audio that arrives late for a cancelled utterance
     assert.notEqual(p.schedule('u2', 500, s1 + 0.3), null);
+  });
+
+  await test('playback ledger: cancel(ids) stops only those utterances — the next one starts right away, late audio for them is dropped', () => {
+    const p = new PlaybackLedger();
+    const s1 = p.schedule('u1', 3000, 0);
+    p.schedule('u1', 3000, 0); // 6 s buffered for an utterance whose connection then dies
+    p.cancel(['u1'], s1 + 1.2);
+    assert.ok(Math.abs(p.playedMs('u1', s1 + 5) - 1200) < 1e-6); // frozen where it was heard
+    assert.equal(p.schedule('u1', 500, s1 + 1.3), null);
+    const s2 = p.schedule('u2', 800, s1 + 1.3);
+    assert.ok(Math.abs(s2 - (s1 + 1.3 + JITTER_LEAD_S)) < 1e-9, 'the re-fed sentence does not wait for the cancelled audio');
+    // an utterance that was NOT cancelled keeps its queue position
+    const q = new PlaybackLedger();
+    const a1 = q.schedule('a', 1000, 0);
+    q.schedule('b', 1000, 0);
+    q.cancel(['a'], a1 + 0.2);
+    assert.ok(Math.abs(q.playedMs('b', a1 + 1.5) - 500) < 1e-6);
+    assert.ok(Math.abs(q.schedule('b', 400, a1 + 0.3) - (a1 + 2)) < 1e-9);
+  });
+
+  // Found by the echo E2E run: the page's clock can trail the audio thread when the last source ends.
+  await test('playback: the last source ending a few ms "early" by the page clock still ends the speaking state', () => {
+    mock.timers.enable({ apis: ['setTimeout'] });
+    try {
+      const sources = [];
+      const node = () => ({ connect() {}, disconnect() {}, gain: { value: 1, cancelScheduledValues() {}, setValueAtTime() {}, linearRampToValueAtTime() {} } });
+      const ctx = {
+        currentTime: 10,
+        destination: {},
+        createGain: node,
+        createBuffer: (_channels, length) => ({ getChannelData: () => new Float32Array(length) }),
+        createBufferSource: () => {
+          const source = { ...node(), playbackRate: { value: 1 }, onended: null, start(at) { this.at = at; }, stop() {} };
+          sources.push(source);
+          return source;
+        },
+      };
+      const playback = new PcmPlayback(ctx, { elementRoute: false });
+      const seen = [];
+      playback.onStarted(() => seen.push('started'));
+      playback.onDrained(() => seen.push('drained'));
+      playback.enqueue('u1', new Int16Array(24000), 24000); // 1 s of audio
+      assert.equal(sources.length, 1);
+      mock.timers.tick(JITTER_LEAD_S * 1000 + 1);
+      ctx.currentTime = sources[0].at + 0.001;
+      mock.timers.tick(1);
+      assert.deepEqual(seen, ['started']);
+      assert.equal(playback.isPlaying(), true);
+      // The audio thread reports the end while the page still reads a time 3 ms before it.
+      ctx.currentTime = sources[0].at + 1 - 0.003;
+      sources[0].onended();
+      assert.equal(playback.isPlaying(), true); // not yet…
+      ctx.currentTime = sources[0].at + 1 + 0.005;
+      mock.timers.tick(10);
+      assert.equal(playback.isPlaying(), false, 'stuck in "speaking": no audio_stopped would ever come');
+      assert.deepEqual(seen, ['started', 'drained']);
+    } finally {
+      mock.timers.reset();
+    }
   });
 
   await test('playback ledger: playback rate shortens wall time, not audio time', () => {

@@ -45,7 +45,7 @@ export type TranscriptItem =
   | { kind: 'user'; id: string; text: string; at: number; interim?: boolean }
   | { kind: 'assistant'; id: string; text: string; at: number; streaming: boolean }
   /** Voice: verbatim read-aloud of an email / draft (`speak` events), one paragraph per part. */
-  | { kind: 'reading'; id: string; source: 'email' | 'draft'; label?: string; ref?: SpeakRef; parts: string[]; total?: number; at: number }
+  | { kind: 'reading'; id: string; source: 'email' | 'draft'; label?: string; ref?: SpeakRef; parts: string[]; total?: number; /** ref.part of parts[0]: > 0 for a "keep reading" batch. */ firstPart?: number; at: number }
   /** `cancelled`: the turn was interrupted before the tool reported back (it may still have finished). */
   | { kind: 'tool'; id: string; name: string; label: string; status: 'running' | 'done' | 'failed' | 'cancelled'; summary?: string; at: number }
   | { kind: 'action'; id: string; action: UndoableActionKind | 'unsubscribe'; label: string; threadIds: string[]; undoUntil?: number; undone?: boolean; at: number }
@@ -191,7 +191,7 @@ function applySpeak(state: AgentViewState, event: Extract<UIEvent, { type: 'spea
   }
   const [id, next] = nextId(closed, 'reading');
   return {
-    ...push(next, { kind: 'reading', id, source: event.kind, label: event.label, ref: event.ref, parts: [event.text], total: event.ref?.parts, at: Date.now() }),
+    ...push(next, { kind: 'reading', id, source: event.kind, label: event.label, ref: event.ref, parts: [event.text], total: event.ref?.parts, firstPart: event.ref?.part ?? 0, at: Date.now() }),
     busy: true,
     lastCaption: { itemId: id, part: 0, key: captionKey(id, 0) },
   };

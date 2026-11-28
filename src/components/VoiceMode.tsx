@@ -7,9 +7,11 @@
  * screen state comes from the ONE reducer (useAgentTurn), which also owns the
  * undo-send clock.
  *
- * One continuous `voice:{uuid}` session per tab across threads. When the user
- * opens another thread by hand the brain gets `event:'focus_changed'` and
- * introduces it; navigation the brain asked for is not echoed back.
+ * One continuous `voice:{uuid}` session per tab across threads — and across the
+ * inbox: with no thread open the header says "Inbox" and the brief / intel
+ * cards land in the transcript. When the user opens another thread by hand the
+ * brain gets `event:'focus_changed'` and introduces it; navigation the brain
+ * asked for is not echoed back, and "back to the inbox" keeps the session.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -21,6 +23,7 @@ import { VoiceBanners } from './voice/VoiceBanners';
 import { VoiceControls } from './voice/VoiceControls';
 import { VoiceHeader } from './voice/VoiceHeader';
 import { ThinkingDots, VoiceTranscript } from './voice/VoiceTranscript';
+import { useVoiceNavigation } from './voice/useVoiceNavigation';
 import type { EmailDraft, EmailThread } from '@/types';
 import { useAuth } from '@/contexts/AuthContext';
 import { useAgentTurn } from '@/hooks/useAgentTurn';
@@ -33,7 +36,6 @@ import {
   userTz,
   voiceSessionId,
   type AgentViewState,
-  type NavigateTarget,
   type TranscriptItem,
 } from '@/lib/agent-client';
 import type { AgentSession, UIEvent } from '@/lib/agent/types';
@@ -47,6 +49,7 @@ export interface VoiceModeProps {
   navQueue?: string[];
   onPreviousEmail?: () => void;
   onNextEmail?: () => void;
+  /** The brain said "back to the inbox": close the thread but KEEP voice mode (this component stays mounted, `thread` goes away). */
   onGoToInbox?: () => void;
   onNavigateToThread?: (threadId: string) => void;
   /** The brain already executed an action: keep lists and caches in sync. */
@@ -98,9 +101,6 @@ export function VoiceMode({ thread, folder = 'inbox', navQueue, onPreviousEmail,
   propsRef.current = { thread, folder, navQueue, onPreviousEmail, onNextEmail, onGoToInbox, onNavigateToThread, onAgentAction, voiceAgentModel };
   const prevThreadIdRef = useRef<string | undefined>(thread?.id);
   const draftRef = useRef<EmailDraft | null>(null);
-  // Thread ids the BRAIN told us to open: when that thread arrives as a prop the brain already
-  // knows (and is introducing it) — only navigation by hand sends `focus_changed`.
-  const serverNavigatedRef = useRef<Set<string>>(new Set());
 
   const focusOf = useCallback(() => {
     const p = propsRef.current;
@@ -108,22 +108,11 @@ export function VoiceMode({ thread, folder = 'inbox', navQueue, onPreviousEmail,
     return { folder: p.folder, threadId: p.thread?.id, queue, index: p.thread?.id ? queue.indexOf(p.thread.id) : -1, queueSource: 'folder' as const };
   }, []);
 
-  const onNavigate = useCallback((target: NavigateTarget) => {
+  // Threads the BRAIN asked to open are not reported back to it; only navigation by hand is.
+  const nav = useVoiceNavigation(() => {
     const p = propsRef.current;
-    if (target.kind === 'next' || target.kind === 'previous') {
-      // Relative navigation: the list decides which thread; the next turn's `focus` tells the brain.
-      serverNavigatedRef.current.add('*');
-      if (target.kind === 'next') p.onNextEmail?.();
-      else p.onPreviousEmail?.();
-    } else if (target.kind === 'inbox') {
-      serverNavigatedRef.current.add('');
-      p.onGoToInbox?.();
-    } else if (target.kind === 'thread') {
-      serverNavigatedRef.current.add(target.threadId);
-      if (p.onNavigateToThread) p.onNavigateToThread(target.threadId);
-      else if (p.thread?.id !== target.threadId) p.onNextEmail?.();
-    }
-  }, []);
+    return { threadId: p.thread?.id, onNextEmail: p.onNextEmail, onPreviousEmail: p.onPreviousEmail, onGoToInbox: p.onGoToInbox, onNavigateToThread: p.onNavigateToThread };
+  });
 
   // The reducer + undo-send clock. Voice turns arrive through `dispatch` (from the engine).
   const agent = useAgentTurn({
@@ -132,7 +121,7 @@ export function VoiceMode({ thread, folder = 'inbox', navQueue, onPreviousEmail,
     mode: 'voice',
     getFocus: focusOf,
     getDraft: () => draftRef.current,
-    onNavigate,
+    onNavigate: nav.onNavigate,
     onEvent: (event: UIEvent) => {
       if (event.type === 'action') propsRef.current.onAgentAction?.({ action: event.action, threadIds: event.threadIds, label: event.label });
       if (event.type === 'undone') propsRef.current.onAgentAction?.({ action: 'undo', threadIds: [], label: event.label });
@@ -154,6 +143,9 @@ export function VoiceMode({ thread, folder = 'inbox', navQueue, onPreviousEmail,
     prefs,
     // A spoken "undo" inside the send window must win over the client commit timer.
     onUserSpeech: () => agentRef.current.extendCommit(SPEECH_UNDO_GRACE_MS),
+    // "Stop!" / "Wait" / "No" while a send is pending: undo it now (same bookkeeping as the Undo button);
+    // the engine shows the result and speaks its line.
+    undoSend: (apply) => agentRef.current.performAction('undo_send', undefined, (res) => apply({ ok: res.ok, events: res.events, spoken: res.spoken })),
   });
   const sessionRef = useRef(session);
   sessionRef.current = session;
@@ -195,14 +187,15 @@ export function VoiceMode({ thread, folder = 'inbox', navQueue, onPreviousEmail,
     agentRef.current.addItem({ kind: 'context', text: thread ? `Now viewing: ${threadHeadline(thread)}` : 'Now viewing: the inbox' });
     setHeaderExpanded(false);
     prefetchAhead();
-    const key = id ?? '';
-    if (serverNavigatedRef.current.has(key) || serverNavigatedRef.current.has('*')) {
-      serverNavigatedRef.current.delete(key);
-      serverNavigatedRef.current.delete('*');
-      return;
-    }
-    sessionRef.current.focusChanged();
-  }, [thread, prefetchAhead]);
+    if (nav.arrivedByHand(id)) sessionRef.current.focusChanged();
+  }, [thread, prefetchAhead, nav]);
+
+  // The agent's turn is over (or was interrupted): navigation it asked for that turned out to be a
+  // no-op must not swallow the next navigation by hand.
+  const agentBusy = session.state === 'thinking' || session.state === 'acting' || session.state === 'speaking';
+  useEffect(() => {
+    if (!agentBusy) nav.turnEnded();
+  }, [agentBusy, nav]);
 
   // ── Draft card (server-owned draft; edits are PATCHed back, debounced) ──
   const draftAction = useCallback(async (kind: 'send' | 'save_draft' | 'discard_draft', draft: EmailDraft) => {

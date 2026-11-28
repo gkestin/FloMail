@@ -45,7 +45,12 @@ export interface VoiceSettings {
   instantCommands: boolean;
   /** Show the per-turn latency line under the voice controls. */
   showTimings: boolean;
+  /** Voice mode pauses itself (mic + connections closed) after this many minutes without anyone speaking. 0 = never. */
+  autoPauseMinutes: AutoPauseMinutes;
 }
+
+export const AUTO_PAUSE_CHOICES = [2, 5, 15, 0] as const;
+export type AutoPauseMinutes = (typeof AUTO_PAUSE_CHOICES)[number];
 
 export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   voiceId: DEFAULT_VOICE_ID,
@@ -58,6 +63,7 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   voiceInterrupt: true,
   instantCommands: true,
   showTimings: false,
+  autoPauseMinutes: 5,
 };
 
 const STT_CHOICES: readonly SttChoice[] = ['auto', 'deepgram-flux', 'elevenlabs-scribe', 'webspeech'];
@@ -81,6 +87,7 @@ export function voicePrefsFrom(settings: VoiceSettings): VoicePrefs {
     speed: settings.speed,
     voiceInterrupt: settings.voiceInterrupt,
     reflex: settings.instantCommands,
+    idlePauseMs: settings.autoPauseMinutes * 60_000,
   };
 }
 
@@ -118,6 +125,7 @@ export function coerceVoiceSettings(input: unknown): VoiceSettings {
     voiceInterrupt: bool(o.voiceInterrupt, d.voiceInterrupt),
     instantCommands: bool(o.instantCommands, d.instantCommands),
     showTimings: bool(o.showTimings, d.showTimings),
+    autoPauseMinutes: (AUTO_PAUSE_CHOICES as readonly unknown[]).includes(o.autoPauseMinutes) ? (o.autoPauseMinutes as AutoPauseMinutes) : d.autoPauseMinutes,
   };
 }
 

@@ -1,12 +1,15 @@
 /**
  * The live STT and TTS connections of a session: connect with grants, fall back
  * to the next provider when one is unavailable (with a notice, once), reconnect
- * a dropped STT socket with backoff, and reopen the TTS socket on demand with a
- * pre-minted grant. No React, no audio graph — the engine wires the events.
+ * a dropped STT socket with backoff, and reopen the TTS socket — at once while
+ * speech is owed, otherwise on demand with a pre-minted grant. When the token
+ * route itself is down the browser's own speech takes over WITH a notice, and
+ * the route is asked again every 30 s; the session moves back to the server's
+ * providers between turns. No React, no audio graph — the engine wires the events.
  */
 import type { SttGrant, SttProviderId, TtsGrant, TtsProviderId } from './contract';
 import type { VoiceProviderError } from './emitter';
-import { GrantBroker, fallbackNotice } from './providers';
+import { GrantBroker, fallbackNotice, type BrokerResult } from './providers';
 import { createSttAdapter, type SttAdapter, type SttEndOfTurn, type SttInterim } from './stt';
 import type { TraceFn } from './trace';
 import { createTtsAdapter, type TtsAdapter, type TtsAudio, type TtsMark } from './tts';
@@ -30,6 +33,10 @@ export interface LinkHandlers {
   ttsSilent(): void;
   /** Shown once per `key` in the transcript. */
   notice(key: string, text: string): void;
+  /** Text is waiting to be spoken: a lost voice connection is replaced immediately. */
+  speechOwed(): boolean;
+  /** Nobody is talking and no turn is in flight: providers may be switched without anyone noticing. */
+  idle(): boolean;
 }
 
 export interface LinkDeps {
@@ -43,6 +50,10 @@ export interface LinkDeps {
 const STT_BACKOFF_MS = [0, 300, 800, 2000, 4000];
 /** A socket that opens and drops again this fast, twice in a row, is treated as unavailable. */
 const QUICK_DROP_MS = 3000;
+/** While the token route is down it is asked again this often. */
+export const ROUTE_RECOVERY_MS = 30_000;
+/** The route is back but a turn is in flight: look again this soon. */
+const RECOVERY_BUSY_MS = 2000;
 
 /** A short, human reason for a notice ("payment required"), from whatever the provider said. */
 export function reasonOf(e: unknown): string {
@@ -50,7 +61,8 @@ export function reasonOf(e: unknown): string {
   if (/payment|paid.?plan|subscription/i.test(message)) return 'payment required';
   if (/quota|rate.?limit|resource_exhausted/i.test(message)) return 'quota used up';
   if (/unauthor|forbidden|invalid.?(api|token)|expired/i.test(message)) return 'not authorised';
-  if (/did not answer|could not connect|closed the connection|keeps dropping|could not open/i.test(message)) return 'connection failed';
+  // …including what browsers say when a fetch never reaches the server (Chrome / Safari / Firefox).
+  if (/did not answer|could not connect|closed the connection|keeps dropping|could not open|failed to fetch|load failed|networkerror/i.test(message)) return 'connection failed';
   const trimmed = message.replace(/^[^:]{0,40}:\s*/, '');
   return trimmed.length > 60 ? `${trimmed.slice(0, 57)}…` : trimmed;
 }
@@ -68,25 +80,41 @@ export class ProviderLinks {
   private sttTimer: ReturnType<typeof setTimeout> | null = null;
   private ttsConnecting: Promise<void> | null = null;
   private ttsGaveUp = false;
+  /** The token route failed: the session runs on whatever the browser has until it answers again. */
+  private routeDown = false;
+  private routeEpoch = 0;
+  private recoveryTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(private readonly deps: LinkDeps) {}
 
+  /** True while the session runs on local fallbacks because the token route cannot be reached. */
+  get degraded(): boolean {
+    return this.routeDown;
+  }
+
   /** Grants for both layers, then both sockets in parallel. */
-  async open(): Promise<void> {
+  open(): Promise<void> {
     this.generation += 1;
     const gen = this.generation;
     this.sttAttempts = 0;
     this.ttsGaveUp = false;
-    const grants = await this.deps.broker.request(['stt', 'tts']);
-    if (gen !== this.generation) return;
-    this.report(grants.notes, grants.routeError);
-    await Promise.all([this.connectStt(grants.stt, gen), this.trackTts(this.connectTts(grants.tts, gen))]);
+    this.routeDown = false;
+    const run = async (): Promise<void> => {
+      const grants = await this.grants(['stt', 'tts'], gen);
+      if (gen !== this.generation) return;
+      await Promise.all([this.connectStt(grants.stt, gen), this.connectTts(grants.tts, gen)]);
+    };
+    // Tracked as the TTS connect in flight: `ensureTts` joins it instead of opening a second socket.
+    return this.trackTts(run());
   }
 
   close(): void {
     this.generation += 1;
     if (this.sttTimer) clearTimeout(this.sttTimer);
+    if (this.recoveryTimer) clearTimeout(this.recoveryTimer);
     this.sttTimer = null;
+    this.recoveryTimer = null;
+    this.routeDown = false;
     this.dropStt();
     this.dropTts();
     this.ttsConnecting = null;
@@ -111,7 +139,7 @@ export class ProviderLinks {
     const gen = this.generation;
     this.dropStt();
     this.deps.handlers.sttReplaced();
-    const grants = await this.deps.broker.request(['stt']);
+    const grants = await this.grants(['stt'], gen);
     if (gen === this.generation) await this.connectStt(grants.stt, gen);
   }
 
@@ -122,12 +150,73 @@ export class ProviderLinks {
     const gen = this.generation;
     const run = async (): Promise<void> => {
       const spare = this.deps.broker.takeSpareTts();
-      const grant = spare ?? (await this.deps.broker.request(['tts'])).tts;
+      const grant = spare ?? (await this.grants(['tts'], gen)).tts;
       if (gen !== this.generation) return;
       this.dropTts();
       await this.connectTts(grant, gen);
     };
     return this.trackTts(run());
+  }
+
+  /**
+   * The token route was down: ask it once more. When it answers, move to the
+   * providers it offers — only while nobody is talking and no turn is in flight.
+   */
+  async recover(): Promise<void> {
+    const { broker, handlers, trace } = this.deps;
+    const gen = this.generation;
+    if (!this.routeDown) return;
+    if (!handlers.idle()) return this.scheduleRecovery(RECOVERY_BUSY_MS);
+    const result = await broker.request(['stt', 'tts'], 1);
+    if (gen !== this.generation || !this.routeDown) return;
+    if (result.routeError) {
+      trace('route_retry', { ok: false, reason: reasonOf(result.routeError) });
+      return this.scheduleRecovery(ROUTE_RECOVERY_MS);
+    }
+    // A turn started while we were asking: these grants are short-lived, so ask again right after it.
+    if (!handlers.idle()) return this.scheduleRecovery(RECOVERY_BUSY_MS);
+    this.routeDown = false;
+    this.routeEpoch += 1;
+    const stt = result.stt && result.stt.provider !== this.sttProvider ? result.stt : undefined;
+    const tts = result.tts && result.tts.provider !== this.tts?.provider ? result.tts : undefined;
+    trace('route_retry', { ok: true, stt: stt?.provider ?? null, tts: tts?.provider ?? null });
+    handlers.notice(`route-back:${this.routeEpoch}`, 'Voice services are back.');
+    const work: Array<Promise<void>> = [];
+    if (stt) {
+      this.dropStt();
+      handlers.sttReplaced();
+      work.push(this.connectStt(stt, gen));
+    }
+    if (tts) {
+      this.dropTts();
+      handlers.ttsLost();
+      this.ttsGaveUp = false;
+      work.push(this.trackTts(this.connectTts(tts, gen)));
+    }
+    await Promise.all(work);
+  }
+
+  private scheduleRecovery(delay: number): void {
+    if (this.recoveryTimer || !this.routeDown) return;
+    const gen = this.generation;
+    this.recoveryTimer = setTimeout(() => {
+      this.recoveryTimer = null;
+      if (gen === this.generation) void this.recover();
+    }, delay);
+  }
+
+  /** Every grant request of the session goes through here: a route failure is never silent. */
+  private async grants(want: Array<'stt' | 'tts'>, gen: number): Promise<BrokerResult> {
+    const result = await this.deps.broker.request(want);
+    if (gen !== this.generation) return result;
+    for (const note of result.notes) this.deps.handlers.notice(`note:${note}`, note);
+    if (result.routeError) {
+      this.deps.trace('route_error', { want, reason: reasonOf(result.routeError) });
+      this.deps.handlers.notice(`route:${this.routeEpoch}`, `Voice services couldn't be reached (${reasonOf(result.routeError)}) — using this browser's own speech for now.`);
+      this.routeDown = true;
+      this.scheduleRecovery(ROUTE_RECOVERY_MS);
+    }
+    return result;
   }
 
   /** One TTS (re)connect at a time: `ensureTts` joins whatever is already in flight. */
@@ -196,7 +285,7 @@ export class ProviderLinks {
     broker.exclude('stt', from);
     this.dropStt();
     handlers.sttReplaced();
-    const grants = await broker.request(['stt']);
+    const grants = await this.grants(['stt'], gen);
     if (gen !== this.generation) return;
     const to = grants.stt?.provider ?? null;
     trace('provider_switch', { kind: 'stt', from, to, reason });
@@ -206,7 +295,7 @@ export class ProviderLinks {
 
   /** The socket dropped mid-session: fresh grant, same provider if it still works, with backoff. */
   private scheduleSttReconnect(): void {
-    const { handlers, broker, trace } = this.deps;
+    const { handlers, trace } = this.deps;
     const gen = this.generation;
     const provider = this.sttProvider;
     this.sttQuickDrops = Date.now() - this.sttOpenedAt < QUICK_DROP_MS ? this.sttQuickDrops + 1 : 0;
@@ -226,7 +315,7 @@ export class ProviderLinks {
     trace('stt_reconnect', { attempt: this.sttAttempts, delay });
     this.sttTimer = setTimeout(() => {
       this.sttTimer = null;
-      void broker.request(['stt']).then((grants) => this.connectStt(grants.stt, gen));
+      void this.grants(['stt'], gen).then((grants) => this.connectStt(grants.stt, gen));
     }, delay);
   }
 
@@ -265,9 +354,11 @@ export class ProviderLinks {
       }),
       adapter.on('close', (e) => {
         if (this.tts !== adapter || e.expected) return;
-        // Idle timeout or network drop: reopen lazily (ensureTts) — unfinished speech is re-fed then.
+        // Idle timeout or network drop. Unfinished speech goes to the next connection: opened now
+        // when text is waiting, otherwise lazily (ensureTts, when the user starts talking).
         this.dropTts();
         handlers.ttsLost();
+        if (handlers.speechOwed()) void this.ensureTts();
       }),
     ];
     // The adapter must be reachable before `connect` resolves: providers answer "payment required" on the open socket.
@@ -298,7 +389,7 @@ export class ProviderLinks {
     broker.exclude('tts', from);
     this.dropTts();
     handlers.ttsLost();
-    const grants = await broker.request(['tts']);
+    const grants = await this.grants(['tts'], gen);
     if (gen !== this.generation) return;
     const to = grants.tts?.provider ?? null;
     trace('provider_switch', { kind: 'tts', from, to, reason });
@@ -312,10 +403,5 @@ export class ProviderLinks {
     const adapter = this.tts;
     this.tts = null;
     adapter?.close();
-  }
-
-  private report(notes: string[], routeError: string | undefined): void {
-    for (const note of notes) this.deps.handlers.notice(`note:${note}`, note);
-    if (routeError) this.deps.handlers.notice('route', `Voice services couldn't be reached (${reasonOf(routeError)}) — using this browser's own speech.`);
   }
 }

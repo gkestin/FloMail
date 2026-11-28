@@ -172,7 +172,11 @@ export class DeepgramAuraTts implements TtsAdapter {
         }
         if (!this.closing && ev.code === 1008) this.events.emit('error', { kind: 'unavailable', message: `Deepgram voice is not available (${ev.reason || ev.code})` });
         this.clearTimers();
-        for (const u of [...this.active]) this.finish(u);
+        // Unfinished utterances are lost, not done: `close` tells the owner to re-feed them elsewhere.
+        this.active = [];
+        this.flushes = [];
+        this.current = null;
+        this.last = null;
         this.events.emit('close', { code: ev.code, reason: ev.reason, expected: this.closing });
       };
     });

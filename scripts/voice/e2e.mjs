@@ -21,8 +21,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildTimeline } from './e2e-audio.mjs';
-import { MOCK_URLS, installAura, installElevenLabsTts, installFlux, installScribe } from './e2e-mocks.mjs';
-import { checkBargeIn, checkCaptions, checkControls, checkFallback, checkMetrics, checkOrder } from './e2e-checks.mjs';
+import { MOCK_URLS, createEcho, installAura, installElevenLabsTts, installFlux, installScribe } from './e2e-mocks.mjs';
+import { checkA11y, checkBargeIn, checkCaptions, checkControls, checkFallback, checkMetrics, checkOrder } from './e2e-checks.mjs';
+import { checkAutoPause, checkEcho, checkInboxNavigation, checkUndoSend } from './e2e-checks-review.mjs';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
@@ -108,6 +109,9 @@ async function runScenario(base, scenario, liveGrants) {
   });
   const vendorLog = [];
   const consoleLog = [];
+  // Scenario-driven "user speech" (flux.say) and the agent's voice leaking into the recogniser (echo).
+  const flux = { say: () => undefined };
+  const echo = scenario.echo ? createEcho() : undefined;
   try {
     const context = await browser.newContext({ permissions: ['microphone'], viewport: { width: 420, height: 800 } });
     const page = await context.newPage();
@@ -119,9 +123,9 @@ async function runScenario(base, scenario, liveGrants) {
       params.set('grants', Buffer.from(JSON.stringify(liveGrants)).toString('base64'));
     } else {
       const state = { fluxFails: scenario.fluxFails ?? 0, elevenPaymentRequired: !!scenario.elevenPaymentRequired };
-      await installFlux(page, { utterances: timeline.utterances, log: vendorLog, fail: () => state.fluxFails-- > 0 });
-      await installScribe(page, { utterances: timeline.utterances, log: vendorLog });
-      await installElevenLabsTts(page, { log: vendorLog, paymentRequired: () => state.elevenPaymentRequired });
+      await installFlux(page, { utterances: timeline.utterances, log: vendorLog, fail: () => state.fluxFails-- > 0, control: flux, echo });
+      await installScribe(page, { utterances: timeline.utterances, log: vendorLog, splitCommits: !!scenario.scribeSplitCommits });
+      await installElevenLabsTts(page, { log: vendorLog, paymentRequired: () => state.elevenPaymentRequired, echo });
       await installAura(page, { log: vendorLog });
       // The token route: first provider in the scenario's order that the client has not excluded.
       await page.addInitScript(
@@ -159,6 +163,11 @@ async function runScenario(base, scenario, liveGrants) {
         window.__domLog.push({
           t: performance.now(),
           state: document.querySelector('[data-testid="voice-state"]')?.getAttribute('data-state') ?? null,
+          label: document.querySelector('[data-testid="voice-state"]')?.textContent ?? null,
+          title: document.querySelector('[data-testid="voice-title"]')?.getAttribute('data-title') ?? null,
+          pendingSend: !!document.querySelector('[data-testid="harness-pending-send"]'),
+          announce: document.querySelector('[data-testid="voice-announcer"]')?.textContent ?? null,
+          statusRegions: document.querySelectorAll('[role="status"]').length,
           items: [...document.querySelectorAll('[data-voice-item]')].map((el) => ({
             kind: el.getAttribute('data-voice-item'),
             id: el.getAttribute('data-item-id'),
@@ -180,11 +189,35 @@ async function runScenario(base, scenario, liveGrants) {
       : null;
 
     const marks = {};
-    if (scenario.drive) await scenario.drive(page, { waitFor: (predicate, ms = 20_000) => waitFor(page, predicate, ms), mark: async (name) => (marks[name] = await page.evaluate(() => performance.now())), sleep });
+    const tools = {
+      waitFor: (predicate, ms = 20_000) => waitFor(page, predicate, ms),
+      mark: async (name) => (marks[name] = await page.evaluate(() => performance.now())),
+      sleep,
+      marks,
+      vendorLog,
+      flux,
+      /** Polls a Node-side condition (what the mock vendors saw). */
+      until: async (condition, ms = 20_000) => {
+        const deadline = Date.now() + ms;
+        while (!condition() && Date.now() < deadline) await sleep(50);
+        return condition();
+      },
+    };
+    if (scenario.drive) await scenario.drive(page, tools);
     const done = await waitFor(page, scenario.until, scenario.timeoutMs ?? 45_000);
     await sleep(scenario.settleMs ?? 400);
     if (shots) clearInterval(shots);
-    const data = await page.evaluate(() => ({ trace: window.__voiceTrace, dom: window.__domLog, probe: window.__voiceProbe(), timings: document.querySelector('[data-testid="voice-timings"]')?.textContent ?? null }));
+    const data = await page.evaluate(() => ({
+      trace: window.__voiceTrace,
+      dom: window.__domLog,
+      probe: window.__voiceProbe(),
+      timings: document.querySelector('[data-testid="voice-timings"]')?.textContent ?? null,
+      a11y: {
+        transcriptLive: document.querySelector('[data-testid="voice-transcript"]')?.getAttribute('aria-live') ?? null,
+        transcriptRelevant: document.querySelector('[data-testid="voice-transcript"]')?.getAttribute('aria-relevant') ?? null,
+        announcerLive: document.querySelector('[data-testid="voice-announcer"]')?.getAttribute('aria-live') ?? null,
+      },
+    }));
     return { ...data, vendorLog, consoleLog, timeline, marks, completed: done };
   } finally {
     await browser.close();
@@ -240,7 +273,7 @@ const scenarios = [
     query: { autostart: '1' },
     until: turnFinished(2),
     timeoutMs: 70_000,
-    checks: (run) => [...checkOrder(run, { live: LIVE }), ...checkCaptions(run, { alignment: run.probe.tts === 'elevenlabs', live: LIVE }), ...checkMetrics(run)],
+    checks: (run) => [...checkOrder(run, { live: LIVE }), ...checkCaptions(run, { alignment: run.probe.tts === 'elevenlabs', live: LIVE }), ...checkMetrics(run), ...checkA11y(run)],
   },
   {
     id: 'barge',
@@ -250,6 +283,64 @@ const scenarios = [
     until: turnFinished(3),
     timeoutMs: 80_000,
     checks: (run) => checkBargeIn(run, { live: LIVE }),
+  },
+  {
+    id: 'barge-scribe',
+    mockOnly: true,
+    title: 'Barge-in on Scribe: "Stop." and "Skip this one." arrive as two commits — the first is local, the second is the turn',
+    audio: [{ silence: 2500 }, { say: 'short' }, { silence: 5200 }, { say: 'stop' }, { silence: 60_000 }],
+    providers: { stt: ['elevenlabs-scribe'], tts: ['elevenlabs', 'deepgram-aura'] },
+    scribeSplitCommits: true,
+    brain: slowReadingBrain,
+    until: turnFinished(3),
+    timeoutMs: 80_000,
+    checks: (run) => checkBargeIn(run, { live: false, twoCommits: true }),
+  },
+  {
+    id: 'echo',
+    mockOnly: true,
+    title: 'Echo: a long reply leaks into the recogniser and never interrupts itself; "Archive it." right after "Archived…" is sent verbatim',
+    audio: [{ silence: 2500 }, { say: 'short' }, { silence: 120_000 }],
+    echo: true,
+    brain: echoBrain,
+    drive: driveEcho,
+    until: turnFinished(3),
+    settleMs: 1500, // the recogniser ends the last echoed turn 0.7 s after the agent's last word
+    timeoutMs: 80_000,
+    checks: (run) => checkEcho(run),
+  },
+  {
+    id: 'undo',
+    mockOnly: true,
+    title: '"Stop!" while a send is pending: undone at once on interim text, shown and spoken, no model turn',
+    audio: [{ silence: 2500 }, { say: 'short' }, { silence: 120_000 }],
+    brain: sendBrain,
+    drive: driveUndo,
+    until: `(trace) => trace.some((e) => e.type === 'undo_result') && trace.filter((e) => e.type === 'state').at(-1)?.state === 'listening'`,
+    timeoutMs: 60_000,
+    checks: (run) => checkUndoSend(run),
+  },
+  {
+    id: 'idle',
+    mockOnly: true,
+    title: 'Auto-pause: idle and hidden tab close the mic and the sockets; one tap resumes; voice mode on the inbox',
+    audio: [{ silence: 120_000 }],
+    query: { idle: '3000', hidden: '1500', thread: '0' },
+    drive: driveIdle,
+    until: `(trace) => trace.filter((e) => e.type === 'auto_pause').length >= 2`,
+    timeoutMs: 40_000,
+    checks: (run) => checkAutoPause(run),
+  },
+  {
+    id: 'inbox',
+    mockOnly: true,
+    title: 'The brain navigates to the inbox: voice mode stays up and nothing is echoed back; a thread opened by hand is',
+    audio: [{ silence: 2500 }, { say: 'short' }, { silence: 120_000 }],
+    brain: inboxBrain,
+    drive: driveInbox,
+    until: turnFinished(5),
+    timeoutMs: 70_000,
+    checks: (run) => checkInboxNavigation(run),
   },
   {
     id: 'controls',
@@ -282,6 +373,127 @@ const scenarios = [
     checks: (run) => [...checkFallback(run, { kind: 'stt', from: 'deepgram-flux', to: 'elevenlabs-scribe', notice: /Deepgram Flux isn't available.*ElevenLabs Scribe/ }), ...checkOrder(run, {})],
   },
 ];
+
+// ── reviewer scenarios: brains (run in the page) and drivers ────────────────────
+/** A reply longer than 8 s that begins with "Archived." and contains "reply", "send" and "no". */
+function echoBrain() {
+  const turnDone = { delayMs: 5, event: { type: 'turn_done' } };
+  let spoken = 0;
+  window.__mockTurn = (request) => {
+    if (request.event === 'open') return [{ delayMs: 100, event: { type: 'speak', kind: 'canned', text: 'Ready.' } }, turnDone];
+    spoken += 1;
+    if (spoken > 1) return [{ delayMs: 150, event: { type: 'speak', kind: 'canned', text: 'That one is gone too.' } }, turnDone];
+    const reply = 'Archived. Next up is a long note from Parth Nikumbh about Thanksgiving dinner on Thursday, and you can reply to it, send a quick no, or snooze it until Monday morning, so just tell me which.';
+    const steps = [
+      { delayMs: 150, event: { type: 'tool_started', name: 'archive_thread', label: 'Archiving…' } },
+      { delayMs: 200, event: { type: 'action', action: 'archive', threadIds: ['t1'], label: "Archived — Klarna: 'Use Klarna everywhere'", undoUntil: Date.now() + 5000 } },
+      { delayMs: 10, event: { type: 'tool_finished', name: 'archive_thread', label: 'Archived', ok: true } },
+    ];
+    (reply.match(/\S+\s*/g) || [reply]).forEach((text, i) => steps.push({ delayMs: i === 0 ? 300 : 25, event: { type: 'assistant_text', text, final: false } }));
+    steps.push({ delayMs: 20, event: { type: 'assistant_text', text: reply, final: true } });
+    steps.push(turnDone);
+    return steps;
+  };
+}
+
+async function driveEcho(page, { waitFor, mark, flux, vendorLog, until }) {
+  await waitFor(turnFinished(2), 40_000); // greeting, then the long reply, played to its end
+  await mark('replyEnded');
+  // The recogniser closes the echoed turn ~0.7 s after the agent's last word; the user speaks right then.
+  await until(() => vendorLog.some((v) => v.vendor === 'flux' && v.event === 'EchoEndOfTurn' && /which\.$/.test(v.text)), 5000);
+  flux.say('Archive it.', 600);
+  await mark('userSpoke');
+}
+
+/** A turn that arms a send (9 s undo window) and says so; the harness answers the undo action. */
+function sendBrain() {
+  const turnDone = { delayMs: 5, event: { type: 'turn_done' } };
+  const draft = { to: ['dana@example.com'], subject: 'Budget', body: 'Hi Dana — approved. Greg', type: 'new' };
+  window.__actions = [];
+  window.__mockAction = (kind) => {
+    window.__actions.push({ kind, t: performance.now() });
+    return { ok: true, events: [{ type: 'send_cancelled', draftId: 'd1' }, { type: 'draft', draft }], spoken: 'Okay — not sent. The draft is still here.' };
+  };
+  window.__mockTurn = (request) => {
+    if (request.event === 'open') return [{ delayMs: 100, event: { type: 'speak', kind: 'canned', text: 'Ready.' } }, turnDone];
+    window.__commitAt = Date.now() + 9000;
+    return [
+      { delayMs: 150, event: { type: 'tool_started', name: 'send_email', label: 'Sending…' } },
+      { delayMs: 150, event: { type: 'send_pending', pending: { draftId: 'd1', to: ['dana@example.com'], subject: 'Budget', commitAt: window.__commitAt } } },
+      { delayMs: 10, event: { type: 'tool_finished', name: 'send_email', label: 'Sending in 9 s', ok: true } },
+      { delayMs: 20, event: { type: 'speak', kind: 'canned', text: 'Sending to Dana. Say undo to take it back, or tell me what is next whenever you are ready for it.' } },
+      turnDone,
+    ];
+  };
+}
+
+async function driveUndo(page, { waitFor, mark, sleep, flux }) {
+  await waitFor(`(trace) => trace.some((e) => e.type === 'event' && e.event === 'send_pending')`, 30_000);
+  await waitFor(`(trace) => { const p = trace.findIndex((e) => e.type === 'event' && e.event === 'send_pending'); return trace.slice(p).some((e) => e.type === 'audio_started'); }`);
+  await sleep(700); // the agent is in the middle of "Sending to Dana. Say undo…"
+  await mark('stop');
+  flux.say('Stop!', 900);
+  await waitFor(`(trace) => trace.some((e) => e.type === 'undo_result')`);
+  // Stay past the original commit time: the cancelled send must never be committed.
+  const remaining = await page.evaluate(() => window.__commitAt - Date.now());
+  await sleep(Math.max(0, remaining) + 1200);
+  await mark('afterCommitTime');
+}
+
+async function driveIdle(page, { waitFor, mark, sleep, marks, vendorLog }) {
+  const pauses = (n) => `(trace) => trace.filter((e) => e.type === 'auto_pause').length >= ${n}`;
+  const lastState = (s) => `(trace) => trace.filter((e) => e.type === 'state').at(-1)?.state === '${s}'`;
+  await waitFor(pauses(1), 25_000);
+  await mark('idlePause');
+  await sleep(400);
+  const bytes = vendorLog.audio ?? 0;
+  await sleep(1500);
+  marks.micBytesWhilePaused = (vendorLog.audio ?? 0) - bytes; // what the recogniser received while "paused"
+  await mark('quietEnd');
+  await page.click('[data-testid="voice-mic"]'); // ONE tap resumes
+  await waitFor(lastState('listening'));
+  await mark('resumed');
+  await sleep(300);
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await mark('hidden');
+  await waitFor(pauses(2), 10_000);
+  await mark('hiddenPause');
+}
+
+/** "Back to the inbox" as a brain decision; a thread opened by hand gets an intro. */
+function inboxBrain() {
+  const turnDone = { delayMs: 5, event: { type: 'turn_done' } };
+  let turns = 0;
+  window.__mockTurn = (request) => {
+    if (request.event === 'open') return [{ delayMs: 100, event: { type: 'speak', kind: 'canned', text: 'Ready.' } }, turnDone];
+    if (request.event === 'focus_changed') {
+      const intro = request.focus?.threadId === 't2' ? 'Parth Nikumbh, about Thanksgiving dinner.' : 'Klarna, a promotion.';
+      return [{ delayMs: 150, event: { type: 'speak', kind: 'intro', text: intro } }, turnDone];
+    }
+    turns += 1;
+    if (turns === 1) return [{ delayMs: 150, event: { type: 'navigate', target: { kind: 'inbox' } } }, { delayMs: 30, event: { type: 'speak', kind: 'canned', text: 'Back in the inbox. Two are unread.' } }, turnDone];
+    // "Next" on the last thread of the list: the navigation changes nothing.
+    return [{ delayMs: 150, event: { type: 'navigate', target: { kind: 'next' } } }, { delayMs: 30, event: { type: 'speak', kind: 'canned', text: 'That was the last one.' } }, turnDone];
+  };
+}
+
+async function driveInbox(page, { waitFor, mark, sleep, flux }) {
+  await waitFor(turnFinished(2), 40_000); // greeting; "Archive it." → the brain goes to the inbox
+  await mark('inInbox');
+  await sleep(1200);
+  await page.evaluate(() => window.__openThread('t2')); // the user opens the last thread by hand
+  await mark('byHand');
+  await waitFor(turnFinished(3));
+  flux.say('Next.', 900); // the brain navigates "next" — there is none
+  await waitFor(turnFinished(4));
+  await mark('noop');
+  await sleep(4600); // longer than the marker grace
+  await page.evaluate(() => window.__openThread('t1')); // …and later the user opens another thread by hand
+  await mark('byHandAgain');
+}
 
 /** Keyboard, tap-to-interrupt, Pause, a typed turn while paused, Resume — the controls, with no speech at all. */
 async function driveControls(page, { waitFor, mark, sleep }) {

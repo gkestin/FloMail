@@ -161,8 +161,11 @@ export class ElevenLabsTts implements TtsAdapter {
         if (!this.closing && elevenLabsUnavailable(text, ev.code)) {
           this.events.emit('error', { kind: 'unavailable', message: `ElevenLabs voice is not available (${text || ev.code})` });
         }
-        // Whatever was in flight will never finish on this socket.
-        for (const ctx of [...this.contexts.values()]) this.finish(ctx);
+        // Whatever was in flight will never finish on this socket. It is NOT done: the owner
+        // learns it from `close` and hands the unspoken sentences to the next connection.
+        for (const ctx of this.contexts.values()) if (ctx.timer) clearTimeout(ctx.timer);
+        this.contexts.clear();
+        this.current = null;
         this.events.emit('close', { code: ev.code, reason: text, expected: this.closing });
       };
     });

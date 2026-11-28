@@ -2,18 +2,18 @@
 
 /**
  * Voice mode header: state chip + "Sender — Subject (N)" that expands to the
- * thread. While an email is being read aloud its message is highlighted and
+ * thread ("Inbox" when the session has no thread open). While an email is being read aloud its message is highlighted and
  * scrolled into view (docs/VOICE-V3.md §3.9: say the gist, show the detail).
  */
 import { useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { ChevronDown, X } from 'lucide-react';
 import { ProfessionalEmailRenderer } from '../ProfessionalEmailRenderer';
 import type { EmailThread } from '@/types';
 import type { VoiceState } from '@/lib/voice/turn-manager';
-import { VoiceStateChip } from './VoiceStatus';
+import { VoiceHeaderBar } from './VoiceHeaderBar';
 
 export interface VoiceHeaderProps {
+  /** Absent = voice mode on the inbox (no thread open). */
   thread?: EmailThread;
   state: VoiceState;
   /** Running tool label ("Archiving…"). */
@@ -30,6 +30,7 @@ export function VoiceHeader({ thread, state, activity, onLevel, expanded, onTogg
   const last = thread?.messages[thread.messages.length - 1];
   const sender = last?.from?.name || last?.from?.email?.split('@')[0] || '';
   const readingRef = useRef<HTMLDivElement | null>(null);
+  const title = thread && thread.messages.length > 0 ? { sender, subject: thread.subject || '', count: thread.messages.length } : null;
 
   useEffect(() => {
     if (expanded && readingMessageId) readingRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -37,29 +38,7 @@ export function VoiceHeader({ thread, state, activity, onLevel, expanded, onTogg
 
   return (
     <div className="flex-shrink-0" style={{ borderBottom: '1px solid var(--border-subtle)' }}>
-      <div className="flex items-center gap-2.5 px-4 py-2.5">
-        <VoiceStateChip state={state} label={state === 'acting' ? activity : null} onLevel={onLevel} compact />
-        {thread && thread.messages.length > 0 ? (
-          <button onClick={onToggle} className="flex-1 flex items-center gap-1.5 min-w-0 text-left" aria-expanded={expanded}>
-            <span className="text-xs font-medium flex-shrink-0" style={{ color: 'rgb(147, 197, 253)' }}>{sender}</span>
-            <span className="text-xs mx-0.5 opacity-30" style={{ color: 'var(--text-muted)' }}>—</span>
-            <span className="text-xs truncate" style={{ color: 'var(--text-secondary)' }}>{thread.subject || '(No Subject)'}</span>
-            {thread.messages.length > 1 && (
-              <span className="text-[10px] px-1.5 py-0.5 rounded-full flex-shrink-0" style={{ background: 'rgba(147,197,253,0.1)', color: 'rgba(147,197,253,0.7)' }}>
-                {thread.messages.length}
-              </span>
-            )}
-            <motion.div animate={{ rotate: expanded ? 180 : 0 }} transition={{ duration: 0.2 }} className="flex-shrink-0 ml-1">
-              <ChevronDown className="w-3.5 h-3.5" style={{ color: 'var(--text-muted)' }} />
-            </motion.div>
-          </button>
-        ) : (
-          <p className="flex-1 text-xs" style={{ color: 'var(--text-muted)' }}>Voice mode</p>
-        )}
-        <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-white/5 transition-colors flex-shrink-0" style={{ color: 'var(--text-muted)' }} aria-label="End voice mode">
-          <X className="w-4 h-4" />
-        </button>
-      </div>
+      <VoiceHeaderBar title={title} state={state} activity={activity} onLevel={onLevel} expanded={expanded} onToggle={onToggle} onClose={onClose} />
 
       <AnimatePresence>
         {expanded && thread && thread.messages.length > 0 && (

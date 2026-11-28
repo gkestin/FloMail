@@ -25,6 +25,8 @@ export interface VoiceControlsProps {
   onEnd: () => void;
   onSendText: (text: string) => void;
   onTyping: () => void;
+  /** No header chip on this screen: the chip under the mic is the status region. */
+  announceState?: boolean;
 }
 
 const ROUND_BUTTON = 'p-2.5 rounded-full transition-colors';
@@ -61,7 +63,7 @@ function MicIcon({ state }: { state: VoiceState }) {
   return <Mic className={cls} />;
 }
 
-export function VoiceControls({ state, activity, needsGesture = false, timings, showTimings, onLevel, onTap, onPause, onResume, onEnd, onSendText, onTyping }: VoiceControlsProps) {
+export function VoiceControls({ state, activity, needsGesture = false, timings, showTimings, onLevel, onTap, onPause, onResume, onEnd, onSendText, onTyping, announceState = false }: VoiceControlsProps) {
   const [showInput, setShowInput] = useState(false);
   const [typed, setTyped] = useState('');
   const color = STATE_COLOR[state];
@@ -137,7 +139,7 @@ export function VoiceControls({ state, activity, needsGesture = false, timings, 
           >
             <MicIcon state={needsGesture ? 'idle' : state} />
           </button>
-          <VoiceStateChip state={state} label={label} onLevel={onLevel} compact />
+          <VoiceStateChip state={state} label={label} onLevel={onLevel} compact announce={announceState} />
         </div>
 
         <div className="flex-1 flex justify-end">

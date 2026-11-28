@@ -1,63 +1,190 @@
 /**
  * Barge-in, echo and local stop-word rules (docs/VOICE-V3.md §3.6–3.7). Pure.
  *
- *  - Echo: interim text whose words all appear in what the agent said in the
- *    last few seconds is the speaker leaking into the mic — ignore it.
- *  - Barge-in while the agent is busy needs >= 2 fresh words, or one command word.
+ *  - Echo: the agent's own voice leaking from the speaker into the mic. It is
+ *    only looked for while agent audio is audible (plus a short tail), and it
+ *    is recognised as an in-order contiguous RUN of what was just played —
+ *    not as a bag of words. Text is either all echo (dropped) or the user's
+ *    (kept verbatim): nothing is ever stripped from what is shown and sent.
+ *    When the agent is silent nothing is filtered.
+ *  - Barge-in while the agent is busy needs >= 2 words, or one command word.
  *  - "stop / wait / pause / quiet / hold on" act locally on INTERIM text.
  */
 import { words } from './text';
 
-/** One of these alone is enough to interrupt the agent. */
+/** One of these alone is enough to interrupt the agent (commands and short answers). */
 const COMMAND_WORDS = new Set([
-  'archive', 'skip', 'next', 'snooze', 'read', 'reply', 'send', 'undo', 'yes', 'no', 'yep', 'nope',
-  'stop', 'wait', 'pause', 'quiet', 'cancel', 'delete', 'star', 'back', 'previous', 'repeat', 'continue',
-  'discard', 'forward', 'open', 'summarize', 'unsubscribe', 'done',
+  'archive', 'skip', 'next', 'snooze', 'read', 'reply', 'send', 'undo', 'stop', 'wait', 'pause', 'quiet', 'cancel',
+  'delete', 'star', 'back', 'previous', 'repeat', 'continue', 'discard', 'forward', 'open', 'summarize', 'unsubscribe', 'done',
+  'yes', 'yeah', 'yep', 'sure', 'okay', 'ok', 'correct', 'right', 'thanks', 'no', 'nope',
 ]);
 
 const STOP_CORE = new Set(['stop', 'wait', 'pause', 'quiet', 'shh', 'shush', 'enough']);
+/** While a send is inside its undo window these also mean "do not send". */
+const CANCEL_CORE = new Set([...STOP_CORE, 'no', 'nope', 'cancel', 'undo', "don't", 'dont']);
 const POLITE_LEAD = new Set(['ok', 'okay', 'please', 'hey', 'oh', 'alright', 'uh', 'um', 'no', 'just']);
 /** Words that may surround a stop phrase without turning it into a request. */
 const STOP_PADDING = new Set([
   'ok', 'okay', 'please', 'hey', 'oh', 'alright', 'uh', 'um', 'no', 'just', 'it', 'that', 'now', 'there', 'reading',
   'talking', 'be', 'thanks', 'thank', 'you', 'a', 'one', 'second', 'sec', 'minute', 'moment', "that's", 'right',
 ]);
+const CANCEL_PADDING = new Set([...STOP_PADDING, 'send', 'sending', 'do', 'not', 'the', 'email', 'message', 'yet', 'this']);
 
 export function isCommandWord(word: string): boolean {
   return COMMAND_WORDS.has(word);
 }
 
-/** True when `word` is (a form of) something the agent just said: "archive" ~ "archived". */
-export function echoMatch(word: string, agentWords: readonly string[]): boolean {
-  for (const a of agentWords) {
-    if (a === word) return true;
-    if (word.length >= 4 && a.length >= 4 && (a.startsWith(word) || word.startsWith(a))) return true;
+/** Same word, or a form of it: "archive" ~ "archived", "read" ~ "reading". */
+export function wordsAlike(a: string, b: string): boolean {
+  if (a === b) return true;
+  return a.length >= 4 && b.length >= 4 && (a.startsWith(b) || b.startsWith(a));
+}
+
+// ---------------------------------------------------------------------------
+// Echo
+// ---------------------------------------------------------------------------
+
+export interface EchoWord {
+  word: string;
+  /** Wall-clock ms when the word started playing; later than `now` for words about to play. */
+  at: number;
+}
+
+/** What the agent has audibly said in the current stretch of speech, in play order. */
+export interface EchoReference {
+  /** Agent audio is audible now, or stopped less than ECHO_TAIL_MS ago. */
+  active: boolean;
+  words: readonly EchoWord[];
+  now: number;
+}
+
+/** After audio stops, late transcripts of it are still expected for this long. */
+export const ECHO_TAIL_MS = 1200;
+/** An echoed word reaches the recogniser (as interim text) within this of being played. */
+export const ECHO_RECENT_MS = 1500;
+/** A final transcript also waits for the provider's end-of-turn silence. */
+export const ECHO_RECENT_FINAL_MS = 3000;
+/**
+ * Text of a provider turn that already contained echo (its cumulative
+ * transcript, its late final). Wider, but still bounded: a word the agent said
+ * ten seconds ago is the user's, whatever came before it in the turn.
+ */
+export const ECHO_RECENT_STICKY_MS = 4000;
+
+interface RunMatch {
+  errors: number;
+  /** Index (in the reference) of the last word the run matched; -1 when nothing matched. */
+  lastRef: number;
+  /** Indices of heard words that matched nothing. */
+  unmatched: number[];
+}
+
+/**
+ * Best alignment of `heard` against ANY contiguous stretch of `ref` (Sellers'
+ * approximate substring matching), preferring the most recent stretch on ties.
+ */
+function alignRun(heard: readonly string[], ref: readonly EchoWord[]): RunMatch {
+  const n = heard.length;
+  const m = ref.length;
+  const width = m + 1;
+  const dist = new Uint16Array((n + 1) * width);
+  for (let i = 1; i <= n; i++) dist[i * width] = i;
+  for (let i = 1; i <= n; i++) {
+    for (let j = 1; j <= m; j++) {
+      const sub = dist[(i - 1) * width + (j - 1)] + (wordsAlike(heard[i - 1], ref[j - 1].word) ? 0 : 1);
+      const ins = dist[(i - 1) * width + j] + 1; // heard word that is not in the reference
+      const del = dist[i * width + (j - 1)] + 1; // reference word the recogniser skipped
+      dist[i * width + j] = Math.min(sub, ins, del);
+    }
+  }
+  let end = 0;
+  for (let j = 1; j <= m; j++) if (dist[n * width + j] <= dist[n * width + end]) end = j;
+  const unmatched: number[] = [];
+  let lastRef = -1;
+  let i = n;
+  let j = end;
+  while (i > 0) {
+    const here = dist[i * width + j];
+    if (j > 0 && wordsAlike(heard[i - 1], ref[j - 1].word) && here === dist[(i - 1) * width + (j - 1)]) {
+      if (lastRef < 0) lastRef = j - 1;
+      i -= 1;
+      j -= 1;
+    } else if (j > 0 && here === dist[(i - 1) * width + (j - 1)] + 1) {
+      unmatched.push(i - 1);
+      i -= 1;
+      j -= 1;
+    } else if (here === dist[(i - 1) * width + j] + 1) {
+      unmatched.push(i - 1);
+      i -= 1;
+    } else {
+      j -= 1;
+    }
+  }
+  return { errors: dist[n * width + end], lastRef, unmatched };
+}
+
+/** Character edit distance (the recogniser re-spelling one of the agent's words: "banks giving" for "Thanksgiving"). */
+function editDistance(a: string, b: string): number {
+  let row = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i];
+    for (let j = 1; j <= b.length; j++) next.push(Math.min(row[j] + 1, next[j - 1] + 1, row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)));
+    row = next;
+  }
+  return row[b.length];
+}
+
+/**
+ * The words at the end of `heard` that matched nothing: are they the agent's
+ * next words mis-heard (same sounds, different spelling), or the user talking?
+ */
+function tailIsMisheard(tail: readonly string[], ref: readonly EchoWord[], after: number): boolean {
+  const said = tail.join('');
+  for (const count of [tail.length - 1, tail.length, tail.length + 1]) {
+    if (count < 1 || after + count > ref.length) continue;
+    const meant = ref.slice(after, after + count).map((w) => w.word).join('');
+    if (editDistance(said, meant) <= Math.floor(Math.max(said.length, meant.length) / 3)) return true;
   }
   return false;
 }
 
-export interface EchoAnalysis {
-  /** Words the agent did not say recently. */
-  fresh: string[];
-  /** Leading words that are echo (stripped from what is shown and sent). */
-  echoPrefix: number;
+export interface EchoOptions {
+  /** Earlier text of this provider turn was judged echo: its last words may be a little older. */
+  sticky?: boolean;
+  /** `heard` is a final transcript (it arrives later than interim text does). */
+  final?: boolean;
+  /**
+   * The agent has stopped talking (echo tail): short text must match word for
+   * word. "Archive it." right after "Archived." is the user, not the speaker.
+   */
+  strict?: boolean;
 }
 
-export function analyzeEcho(heard: readonly string[], agentWords: readonly string[]): EchoAnalysis {
-  if (!agentWords.length) return { fresh: [...heard], echoPrefix: 0 };
-  const fresh: string[] = [];
-  let echoPrefix = 0;
-  let leading = true;
-  for (const w of heard) {
-    if (echoMatch(w, agentWords)) {
-      if (leading) echoPrefix += 1;
-    } else {
-      leading = false;
-      fresh.push(w);
-    }
-  }
-  return { fresh, echoPrefix };
+/**
+ * Is `heard` the agent's own speech coming back? It must run, in order, through
+ * what was just played (a recogniser slip or two is tolerated), end at words
+ * played a moment ago, and contain nothing of the user's: no unmatched command
+ * word and no two trailing words that are not the agent's.
+ */
+export function isEcho(heard: readonly string[], reference: EchoReference, options: EchoOptions = {}): boolean {
+  const { sticky = false, strict = false, final = false } = options;
+  const n = heard.length;
+  if (!n || !reference.words.length) return false;
+  const match = alignRun(heard, reference.words);
+  const allowed = strict ? (n <= 3 ? 0 : Math.floor(n / 4)) : n === 1 ? 0 : Math.max(1, Math.floor(n / 3));
+  if (match.errors > allowed || match.lastRef < 0) return false;
+  if (match.unmatched.some((i) => isCommandWord(heard[i]))) return false;
+  let trailing = 0;
+  while (match.unmatched.includes(n - 1 - trailing)) trailing += 1;
+  // Two or more words at the end that are not the agent's: the user is talking over it.
+  if (trailing >= 2 && !tailIsMisheard(heard.slice(n - trailing), reference.words, match.lastRef + 1)) return false;
+  const recent = sticky ? ECHO_RECENT_STICKY_MS : final ? ECHO_RECENT_FINAL_MS : ECHO_RECENT_MS;
+  return reference.words[match.lastRef].at >= reference.now - recent;
 }
+
+// ---------------------------------------------------------------------------
+// Stop / cancel phrases
+// ---------------------------------------------------------------------------
 
 /** Number of leading words that form a stop phrase ("okay stop", "hold on"), else 0. */
 export function leadingStopWords(heard: readonly string[]): number {
@@ -70,27 +197,52 @@ export function leadingStopWords(heard: readonly string[]): number {
   return 0;
 }
 
-/** The whole utterance is a stop phrase: nothing for the brain to do. */
-export function isStopOnly(text: string): boolean {
+function phraseOnly(text: string, core: ReadonlySet<string>, padding: ReadonlySet<string>): boolean {
   const w = words(text);
   if (!w.length) return false;
-  let core = false;
+  let found = false;
   for (let i = 0; i < w.length; i++) {
-    if (STOP_CORE.has(w[i])) {
-      core = true;
+    if (core.has(w[i])) {
+      found = true;
     } else if ((w[i] === 'hold' && w[i + 1] === 'on') || (w[i] === 'shut' && w[i + 1] === 'up')) {
-      core = true;
+      found = true;
       i += 1;
-    } else if (!STOP_PADDING.has(w[i])) {
+    } else if (!padding.has(w[i])) {
       return false;
     }
   }
-  return core;
+  return found;
 }
+
+/** The whole utterance is a stop phrase: nothing for the brain to do. */
+export function isStopOnly(text: string): boolean {
+  return phraseOnly(text, STOP_CORE, STOP_PADDING);
+}
+
+/**
+ * While a send is waiting in its undo window: does this (interim or final)
+ * text start by calling it off — "Stop!", "Wait", "No", "Cancel that", "Undo"?
+ */
+export function startsWithCancel(text: string): boolean {
+  const w = words(text);
+  if (leadingStopWords(w) > 0) return true;
+  let i = 0;
+  while (i < w.length && (w[i] === 'oh' || w[i] === 'uh' || w[i] === 'um' || w[i] === 'please' || w[i] === 'hey')) i += 1;
+  return i < w.length && CANCEL_CORE.has(w[i]);
+}
+
+/** Nothing but calling the send off ("No.", "Cancel that.", "Don't send it") — the undo is the whole answer. */
+export function isCancelOnly(text: string): boolean {
+  return phraseOnly(text, CANCEL_CORE, CANCEL_PADDING);
+}
+
+// ---------------------------------------------------------------------------
+// Admission
+// ---------------------------------------------------------------------------
 
 export type Admission =
   | { admit: false; reason: 'empty' | 'echo' | 'too_short' | 'voice_interrupt_off' }
-  | { admit: true; echoPrefix: number; stop: boolean; bargeIn: boolean };
+  | { admit: true; stop: boolean; bargeIn: boolean };
 
 export interface AdmissionContext {
   /** The agent is speaking, thinking or running a tool. */
@@ -99,22 +251,25 @@ export interface AdmissionContext {
   agentAudible: boolean;
   /** Settings → "Interrupt by voice". */
   voiceInterrupt: boolean;
-  /** Words the agent spoke in the last ~6 s. */
-  agentWords: readonly string[];
+  /** What the agent just said (null: nothing was played recently). */
+  echo: EchoReference | null;
+  /** Earlier text of this provider turn was judged echo. */
+  echoTurn: boolean;
+  /** The text is a final transcript. */
+  final?: boolean;
 }
 
 /** Should this piece of STT text start (or count as) a user utterance? */
 export function admit(text: string, ctx: AdmissionContext): Admission {
   const heard = words(text);
   if (!heard.length) return { admit: false, reason: 'empty' };
-  const { fresh, echoPrefix } = analyzeEcho(heard, ctx.agentWords);
-  if (!fresh.length) return { admit: false, reason: 'echo' };
-  const stop = leadingStopWords(fresh) > 0;
-  if (!ctx.agentBusy) return { admit: true, echoPrefix, stop: false, bargeIn: false };
+  // The filter exists only while the agent can be heard (or for a turn that began as echo).
+  if (ctx.echo && (ctx.echo.active || ctx.echoTurn) && isEcho(heard, ctx.echo, { sticky: ctx.echoTurn, strict: !ctx.agentAudible, final: ctx.final })) {
+    return { admit: false, reason: 'echo' };
+  }
+  const stop = leadingStopWords(heard) > 0;
+  if (!ctx.agentBusy) return { admit: true, stop: false, bargeIn: false };
   if (ctx.agentAudible && !ctx.voiceInterrupt) return { admit: false, reason: 'voice_interrupt_off' };
-  const command = stop || fresh.some(isCommandWord);
-  // Mostly the agent's own words with a couple of mis-heard ones is still echo, not a new request.
-  if (!command && fresh.length * 2 < heard.length) return { admit: false, reason: 'echo' };
-  if (command || fresh.length >= 2) return { admit: true, echoPrefix, stop, bargeIn: true };
+  if (stop || heard.length >= 2 || heard.some(isCommandWord)) return { admit: true, stop, bargeIn: true };
   return { admit: false, reason: 'too_short' };
 }

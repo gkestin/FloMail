@@ -234,7 +234,13 @@ export function checkMetrics(run) {
 }
 
 // ── barge-in ──────────────────────────────────────────────────────────────────
-export function checkBargeIn(run, { live = false }) {
+/**
+ * `twoCommits`: the recogniser must deliver "Stop." and "Skip this one." as two
+ * finals (Scribe does, live): the first is handled locally, the second is the turn.
+ * Either shape is accepted everywhere else — what matters is that the words that
+ * are SENT are exactly the words that were finalized for sending.
+ */
+export function checkBargeIn(run, { live = false, twoCommits = false }) {
   const { trace, dom, probe } = run;
   const barge = trace.find((e) => e.type === 'barge_in' && (e.reason === 'stopword' || e.reason === 'voice'));
   if (!barge) return [check('the user interrupted the agent by voice', false, 'no barge_in in the trace')];
@@ -268,7 +274,12 @@ export function checkBargeIn(run, { live = false }) {
   out.push(check('the caption is cut to what was spoken and marked "— interrupted"', cut.length > 0 && marked && isPrefix, `interrupted reveals=${cut.length} marked=${marked} prefix=${isPrefix} caption=${JSON.stringify(cutCaption?.text)}`));
 
   const next = trace.slice(bargeIndex).find((e) => e.type === 'turn_request');
-  const final = trace.slice(bargeIndex).find((e) => e.type === 'final');
+  // Flux ends the turn once ("Stop. Skip this one."). Scribe commits twice: "Stop." is answered
+  // locally (no turn), "Skip this one." is the turn.
+  const finals = trace.slice(bargeIndex).filter((e) => e.type === 'final' && e.source === 'voice');
+  const final = finals.find((e) => e.send);
+  const local = final ? finals.slice(0, finals.indexOf(final)) : finals;
+  const heardAll = squash([...local, ...(final ? [final] : [])].map((e) => e.text).join(' '));
   const shownOfCutTurn = squash(
     end.items
       .filter((i) => (i.kind === 'assistant' && i.reveal !== 'static') || i.kind === 'reading')
@@ -285,7 +296,13 @@ export function checkBargeIn(run, { live = false }) {
       `spokenText=${JSON.stringify(spoken.slice(0, 80))} shown=${JSON.stringify(shownOfCutTurn.slice(0, 80))}`,
     ),
   );
-  out.push(check('the interrupting words become the next turn, verbatim', !!next && !!final && next.text === final.text && (live || final.text === 'Stop. Skip this one.'), `final=${JSON.stringify(final?.text)} request=${JSON.stringify(next?.text)}`));
+  out.push(
+    check(
+      `the interrupting words become the next turn, verbatim${local.length ? ` ("${local.map((e) => e.text).join(' ')}" handled locally, "${final?.text}" sent)` : ''}`,
+      !!next && !!final && next.text === final.text && local.every((e) => !e.send) && (live || heardAll === 'Stop. Skip this one.') && (!twoCommits || (local.length === 1 && local[0].text === 'Stop.' && final.text === 'Skip this one.')),
+      `finals=${JSON.stringify(finals.map((e) => [e.text, e.send]))} request=${JSON.stringify(next?.text)}`,
+    ),
+  );
 
   // The turn in flight was aborted client-side: none of its later words reach the screen or the speaker.
   const aborted = sinceHeard.find((e) => e.type === 'turn_end');
@@ -295,6 +312,25 @@ export function checkBargeIn(run, { live = false }) {
 
   const captions = live && probe.tts !== 'elevenlabs' ? [] : checkCaptions(run, { alignment: probe.tts === 'elevenlabs', live }).slice(0, 1);
   return [...out, ...captions];
+}
+
+// ── screen reader output ───────────────────────────────────────────────────────
+/** One status region; the transcript is not live; the announcer only ever holds final, unspoken items. */
+export function checkA11y(run) {
+  const { dom, a11y, probe } = run;
+  const regions = new Set(dom.map((s) => s.statusRegions));
+  const interims = new Set(dom.flatMap((s) => s.items.filter((i) => i.kind === 'user').map((i) => i.text.trim())));
+  const captions = probe.transcript.filter((i) => i.kind === 'assistant').map((i) => i.text);
+  const announced = [...new Set(dom.map((s) => (s.announce ?? '').trim()).filter(Boolean))];
+  const allowed = new Set(probe.transcript.filter((i) => i.kind === 'action' || i.kind === 'notice').map((i) => (i.kind === 'action' ? i.label : i.text)));
+  const leaked = announced.filter((text) => !allowed.has(text) || interims.has(text) || captions.includes(text));
+  return [
+    check(
+      'screen reader: ONE status region, the transcript is not live, only final unspoken items are announced (never interim words or captions)',
+      regions.size === 1 && regions.has(1) && a11y?.transcriptLive === 'off' && a11y?.transcriptRelevant === null && a11y?.announcerLive === 'polite' && announced.length >= 1 && leaked.length === 0,
+      `status regions=${[...regions]} transcript aria-live=${a11y?.transcriptLive} aria-relevant=${a11y?.transcriptRelevant} announced=${JSON.stringify(announced)} leaked=${JSON.stringify(leaked)}`,
+    ),
+  ];
 }
 
 // ── provider fallback ─────────────────────────────────────────────────────────

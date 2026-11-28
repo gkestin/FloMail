@@ -7,12 +7,12 @@
  * live user bubble, finalize it and send exactly that text, interrupt the agent.
  */
 import { UtteranceAssembler, profileFor, type AssemblerOut, type AssemblerProfile } from './assembler';
-import { admit, isStopOnly } from './barge';
+import { admit, isStopOnly, type EchoReference } from './barge';
 import { hasWords, isFillerOnly } from './text';
 
 export type VoiceState = 'idle' | 'connecting' | 'listening' | 'hearing' | 'thinking' | 'acting' | 'speaking' | 'paused' | 'error';
 
-export type InterruptReason = 'voice' | 'stopword' | 'tap' | 'typed' | 'navigate' | 'pause';
+export type InterruptReason = 'voice' | 'stopword' | 'tap' | 'typed' | 'navigate' | 'pause' | 'replaced';
 
 export type TurnInput =
   | { type: 'connect' }
@@ -25,6 +25,8 @@ export type TurnInput =
   | { type: 'sttReplaced' }
   | { type: 'tick' }
   | { type: 'tap' }
+  /** A typed or navigation turn replaces whatever the user was saying. */
+  | { type: 'reset' }
   | { type: 'turnStarted' }
   | { type: 'toolStarted' }
   | { type: 'toolFinished' }
@@ -38,17 +40,18 @@ export type TurnEffect =
   /** The utterance is final. `send` → start a turn with exactly this text. */
   | { type: 'userFinal'; text: string; send: boolean }
   /** Nothing usable was heard: remove the live bubble. */
-  | { type: 'userDiscard'; reason: 'garbage' | 'empty' }
+  | { type: 'userDiscard'; reason: 'garbage' | 'empty' | 'replaced' }
   /** Stop agent audio now, cut captions, abort (or drain) the turn in flight. */
   | { type: 'interrupt'; reason: InterruptReason }
   /** Ask the STT adapter to close the current utterance (tap-to-send). */
   | { type: 'forceEndOfTurn' }
-  | { type: 'ignored'; reason: string; text: string };
+  /** Provider text that did not become (part of) an utterance — never silent: the engine traces it. */
+  | { type: 'ignored'; reason: string; text: string; final: boolean };
 
 export interface TurnManagerDeps {
   now(): number;
-  /** Words the agent audibly spoke in the last ~6 s (echo filter). */
-  recentAgentWords(): readonly string[];
+  /** What the agent audibly said in the current stretch of speech (echo filter); null when nothing was played. */
+  echoReference(): EchoReference | null;
 }
 
 export interface TurnManagerOptions {
@@ -56,6 +59,9 @@ export interface TurnManagerOptions {
   /** Settings → "Interrupt by voice". Off = tap to interrupt while the agent speaks. */
   voiceInterrupt: boolean;
 }
+
+/** A short final heard while the agent was busy is kept this long: if the agent goes idle, it counts. */
+export const DEFERRED_FINAL_MS = 1500;
 
 type Phase = 'idle' | 'connecting' | 'live' | 'paused' | 'error';
 
@@ -82,6 +88,9 @@ export class TurnManager {
   private assembler: UtteranceAssembler;
   private current: VoiceState = 'idle';
   private voiceInterrupt: boolean;
+  /** Earlier text of the provider's current turn was judged echo. */
+  private echoTurn = false;
+  private deferred: { text: string; turnProbability?: number; until: number } | null = null;
 
   constructor(
     private readonly deps: TurnManagerDeps,
@@ -110,7 +119,11 @@ export class TurnManager {
 
   /** Epoch ms at which `handle({type:'tick'})` must be called; null = nothing pending. */
   deadline(): number | null {
-    return this.flags.phase === 'live' ? this.assembler.deadline : null;
+    if (this.flags.phase !== 'live') return null;
+    const hold = this.assembler.deadline;
+    const deferred = this.deferred?.until ?? null;
+    if (hold === null) return deferred;
+    return deferred === null ? hold : Math.min(hold, deferred);
   }
 
   handle(input: TurnInput): TurnEffect[] {
@@ -128,6 +141,8 @@ export class TurnManager {
       case 'end':
         if (f.hearing) effects.push({ type: 'userDiscard', reason: 'empty' });
         this.assembler.reset();
+        this.deferred = null;
+        this.echoTurn = false;
         Object.assign(f, { phase: input.type === 'pause' ? 'paused' : input.type === 'fail' ? 'error' : 'idle', hearing: false, turnActive: false, tools: 0, speechPending: false, audible: false });
         break;
       case 'sttInterim':
@@ -138,12 +153,23 @@ export class TurnManager {
         break;
       case 'sttReplaced':
         if (f.hearing) this.assembler.carryOver(this.deps.now());
+        this.echoTurn = false;
         break;
       case 'tick':
-        if (f.phase === 'live') this.apply(this.assembler.tick(this.deps.now()), effects);
+        if (f.phase === 'live') {
+          this.apply(this.assembler.tick(this.deps.now()), effects);
+          this.expireDeferred(effects);
+        }
         break;
       case 'tap':
         this.onTap(effects);
+        break;
+      case 'reset':
+        if (f.hearing) effects.push({ type: 'userDiscard', reason: 'replaced' });
+        f.hearing = false;
+        this.deferred = null;
+        // Whatever the provider still reports for the abandoned utterance is not a new one.
+        this.assembler.abandon(this.deps.now());
         break;
       case 'turnStarted':
         f.turnActive = true;
@@ -164,6 +190,8 @@ export class TurnManager {
         f.audible = input.audible;
         break;
     }
+    // The agent just went quiet: a short answer it talked over ("Tomorrow.") is the user's turn after all.
+    if (this.deferred && f.phase === 'live' && !this.agentBusy && !f.hearing) this.replayDeferred(effects);
     const next = deriveState(f);
     if (next !== this.current) {
       this.current = next;
@@ -178,16 +206,19 @@ export class TurnManager {
   }
 
   /** Decides whether STT text may start an utterance; emits the barge-in when it does. */
-  private admitText(text: string, effects: TurnEffect[]): boolean {
+  private admitText(text: string, final: boolean, effects: TurnEffect[]): boolean {
     if (this.flags.hearing) return true;
     const verdict = admit(text, {
       agentBusy: this.agentBusy,
       agentAudible: this.flags.audible,
       voiceInterrupt: this.voiceInterrupt,
-      agentWords: this.deps.recentAgentWords(),
+      echo: this.deps.echoReference(),
+      echoTurn: this.echoTurn,
+      final,
     });
     if (!verdict.admit) {
-      if (verdict.reason !== 'empty') effects.push({ type: 'ignored', reason: verdict.reason, text });
+      if (verdict.reason === 'echo') this.echoTurn = true;
+      if (verdict.reason !== 'empty') effects.push({ type: 'ignored', reason: verdict.reason, text, final });
       return false;
     }
     if (verdict.bargeIn) {
@@ -196,29 +227,65 @@ export class TurnManager {
       this.flags.audible = false;
       this.flags.speechPending = false;
     }
-    if (verdict.echoPrefix > 0) this.assembler.consume(verdict.echoPrefix);
+    this.echoTurn = false;
     this.flags.hearing = true;
+    // Words that were waiting for the agent to finish belong to this utterance.
+    if (this.deferred) {
+      if (this.deps.now() <= this.deferred.until) this.assembler.prefix(this.deferred.text);
+      else effects.push({ type: 'ignored', reason: 'too_short', text: this.deferred.text, final: true });
+      this.deferred = null;
+    }
     return true;
   }
 
   private onInterim(text: string, effects: TurnEffect[]): void {
-    // Words already sent (tap-to-send) or identified as echo are not new speech.
-    const residual = this.assembler.residual(text);
-    if (!hasWords(residual) || !this.admitText(residual, effects)) return;
-    this.apply(this.assembler.onInterim(text, this.deps.now()), effects);
+    const now = this.deps.now();
+    if (!hasWords(text) || this.assembler.swallow(false, now)) return;
+    if (!this.admitText(text, false, effects)) return;
+    this.apply(this.assembler.onInterim(text, now), effects);
   }
 
   private onFinal(text: string, turnProbability: number | undefined, effects: TurnEffect[]): void {
+    const now = this.deps.now();
+    if (this.assembler.swallow(true, now)) return;
     if (!this.flags.hearing) {
-      // A final with no admitted interim before it: pure echo, the tail of a tapped utterance,
-      // or a provider that only sends finals.
-      const residual = this.assembler.residual(text);
-      if (!hasWords(residual) || !this.admitText(residual, effects)) {
-        this.assembler.endProviderTurn();
+      // A final with no admitted interim before it: echo, or a short word while the agent is busy.
+      if (!hasWords(text)) {
+        this.echoTurn = false;
+        return;
+      }
+      const before = effects.length;
+      if (!this.admitText(text, true, effects)) {
+        const rejected = effects[effects.length - 1];
+        this.echoTurn = false; // the provider turn is over
+        // Too short to interrupt — but if the agent stops within a moment, it was an answer.
+        if (effects.length > before && rejected.type === 'ignored' && rejected.reason === 'too_short') {
+          effects.pop();
+          this.deferred = { text, turnProbability, until: now + DEFERRED_FINAL_MS };
+        }
         return;
       }
     }
-    this.apply(this.assembler.onFinal(text, { turnProbability }, this.deps.now()), effects);
+    this.echoTurn = false;
+    this.apply(this.assembler.onFinal(text, { turnProbability }, now), effects);
+  }
+
+  private replayDeferred(effects: TurnEffect[]): void {
+    const held = this.deferred;
+    if (!held) return;
+    this.deferred = null;
+    if (this.deps.now() > held.until) {
+      effects.push({ type: 'ignored', reason: 'too_short', text: held.text, final: true });
+      return;
+    }
+    if (!this.admitText(held.text, true, effects)) return; // echo after all: traced by admitText
+    this.apply(this.assembler.onFinal(held.text, { turnProbability: held.turnProbability }, this.deps.now()), effects);
+  }
+
+  private expireDeferred(effects: TurnEffect[]): void {
+    if (!this.deferred || this.deps.now() < this.deferred.until) return;
+    effects.push({ type: 'ignored', reason: 'too_short', text: this.deferred.text, final: true });
+    this.deferred = null;
   }
 
   private onTap(effects: TurnEffect[]): void {
@@ -226,7 +293,7 @@ export class TurnManager {
     if (f.phase !== 'live') return;
     if (f.hearing) {
       effects.push({ type: 'forceEndOfTurn' });
-      this.apply(this.assembler.forceCommit(), effects);
+      this.apply(this.assembler.forceCommit(this.deps.now()), effects);
       return;
     }
     if (this.agentBusy) {

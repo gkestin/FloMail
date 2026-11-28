@@ -37,11 +37,16 @@ const DANGLING = new Set([
   'um', 'uh', 'er', 'erm',
 ]);
 
-/** "archive it, and" / "reply saying" / "snooze it until" — the speaker is probably not done. */
+/**
+ * "archive it, and" / "reply saying" / "snooze it until" — the speaker is probably not done.
+ * A sentence the recogniser closed with terminal punctuation IS done, whatever its last
+ * word: "Undo that." / "Reply to her." must not wait.
+ */
 export function looksIncomplete(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed) return false;
   if (/(,|;|:|-|—|–|…|\.\.\.)\s*$/.test(trimmed)) return true;
+  if (endsWithTerminal(trimmed)) return false;
   const w = words(trimmed);
   return w.length > 0 && DANGLING.has(w[w.length - 1]);
 }
@@ -61,20 +66,6 @@ export function joinText(a: string, b: string): string {
   if (!left) return right;
   if (!right) return left;
   return `${left} ${right}`;
-}
-
-/** Removes the first `count` words from `text`, keeping the rest verbatim. */
-export function dropLeadingWords(text: string, count: number): string {
-  if (count <= 0) return text;
-  const re = /[\p{L}\p{N}']+/gu;
-  let seen = 0;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(text))) {
-    if (!/[\p{L}\p{N}]/u.test(m[0])) continue;
-    seen += 1;
-    if (seen === count) return text.slice(m.index + m[0].length).replace(/^[\s.,!?;:…"'”’)\]-]+/, '');
-  }
-  return '';
 }
 
 // ---------------------------------------------------------------------------

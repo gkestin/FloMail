@@ -10,6 +10,7 @@ import { authedBeacon, authedFetch as baseAuthedFetch, getIdToken } from '@/lib/
 import type { CommitStatus } from '@/lib/agent/view-model';
 import type { AgentMode, AgentSession, SessionFocus, UIEvent } from '@/lib/agent/types';
 import type { VoiceGrants, VoiceTokenRequest, VoiceTurnEvent, VoiceTurnExtras } from '@/lib/voice/contract';
+import { withTimeout } from '@/lib/voice/timeout';
 
 // ---------------------------------------------------------------------------
 // Transport
@@ -80,11 +81,24 @@ export async function* streamTurn(body: TurnRequest, signal?: AbortSignal): Asyn
   if (last) yield last;
 }
 
-/** POST /api/voice/token: short-lived STT/TTS grants (asked again on every reconnect). */
-export async function fetchVoiceGrants(request: VoiceTokenRequest, signal?: AbortSignal): Promise<VoiceGrants> {
-  const res = await authedFetch('/api/voice/token', { method: 'POST', body: JSON.stringify(request), signal });
-  if (!res.ok) throw new Error(await readError(res));
-  return (await res.json()) as VoiceGrants;
+/** A token request that has not answered by now never will (the session falls back instead of hanging on "Connecting…"). */
+export const VOICE_TOKEN_TIMEOUT_MS = 8_000;
+
+/**
+ * POST /api/voice/token: short-lived STT/TTS grants (asked again on every reconnect).
+ * `attempt` > 0 is a retry (lib/voice/providers.ts): it starts from a fresh ID token.
+ */
+export async function fetchVoiceGrants(request: VoiceTokenRequest, attempt = 0): Promise<VoiceGrants> {
+  return withTimeout(
+    async (signal) => {
+      if (attempt > 0) await getIdToken(true).catch(() => undefined);
+      const res = await authedFetch('/api/voice/token', { method: 'POST', body: JSON.stringify(request), signal });
+      if (!res.ok) throw new Error(await readError(res));
+      return (await res.json()) as VoiceGrants;
+    },
+    VOICE_TOKEN_TIMEOUT_MS,
+    'The voice service did not answer in time.',
+  );
 }
 
 /** POST /api/agent/prefetch: warm the intros of the next queued threads (fire-and-forget). */
@@ -148,6 +162,8 @@ export interface AgentActionResponse {
   ok: boolean;
   message: string;
   events: UIEvent[];
+  /** Voice: a short line to say for this action ("Okay — not sent."), when the server has one. */
+  spoken?: string;
 }
 
 export async function agentAction(body: AgentActionRequest): Promise<AgentActionResponse> {

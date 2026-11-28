@@ -28,7 +28,7 @@ export const STATE_LABEL: Record<VoiceState, string> = {
   thinking: 'Thinking…',
   acting: 'Working…',
   speaking: 'Speaking',
-  paused: 'Paused',
+  paused: 'Paused — tap to resume',
   error: 'Voice is off',
 };
 
@@ -82,6 +82,12 @@ export interface VoiceStateChipProps {
   label?: string | null;
   onLevel: (fn: (level: number) => void) => () => void;
   compact?: boolean;
+  /**
+   * This chip is the screen's status region. Exactly ONE chip per screen sets it
+   * (a second one would make screen readers say every state twice); the others
+   * are decoration next to a labelled button.
+   */
+  announce?: boolean;
 }
 
 /** The mic is hot in these states: the meter moves. */
@@ -89,15 +95,14 @@ export function micIsLive(state: VoiceState): boolean {
   return state === 'listening' || state === 'hearing' || state === 'thinking' || state === 'acting' || state === 'speaking';
 }
 
-export function VoiceStateChip({ state, label, onLevel, compact }: VoiceStateChipProps) {
+export function VoiceStateChip({ state, label, onLevel, compact, announce = false }: VoiceStateChipProps) {
   const color = STATE_COLOR[state];
   const text = label || STATE_LABEL[state];
   return (
     <span
       className={`inline-flex items-center gap-2 rounded-full ${compact ? 'px-2 py-0.5' : 'px-3 py-1'}`}
       style={{ background: 'rgba(255,255,255,0.04)', border: `1px solid ${color}55`, transition: 'border-color 0.4s ease' }}
-      role="status"
-      aria-live="polite"
+      {...(announce ? { role: 'status', 'aria-live': 'polite' as const } : { 'aria-hidden': true })}
       data-testid="voice-state"
       data-state={state}
     >
