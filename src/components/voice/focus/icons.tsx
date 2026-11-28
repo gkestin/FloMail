@@ -107,6 +107,9 @@ const PATHS: Record<string, ReactElement> = {
   ),
   note: <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />,
   sliders: <path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6" />,
+  /** The AI's mark in the lane (VOICE-UX-V2 §4.1). */
+  wave: <path d="M4 12h1M8 8v8M12 5v14M16 8v8M20 12h0" />,
+  chevU: <path d="M18 15l-6-6-6 6" />,
   undo: (
     <>
       <path d="M9 14L4 9l5-5" />
