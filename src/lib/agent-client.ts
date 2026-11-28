@@ -59,8 +59,8 @@ function parseSseLine(line: string): UIEvent | null {
   }
 }
 
-/** POST /api/agent/turn and yield UIEvents as they stream. */
-export async function* streamTurn(body: TurnRequest, signal?: AbortSignal): AsyncGenerator<UIEvent> {
+/** POST /api/agent/turn and yield UIEvents as they stream. `onActivity` fires on every chunk received. */
+export async function* streamTurn(body: TurnRequest, signal?: AbortSignal, onActivity?: () => void): AsyncGenerator<UIEvent> {
   const res = await authedFetch('/api/agent/turn', { method: 'POST', body: JSON.stringify(body), signal });
   if (!res.ok || !res.body) throw new Error(await readError(res));
   const reader = res.body.getReader();
@@ -69,6 +69,9 @@ export async function* streamTurn(body: TurnRequest, signal?: AbortSignal): Asyn
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
+    // Any bytes prove the stream is alive — including the server's `: keep-alive` comments,
+    // which never become UIEvents (the voice watchdog re-arms on this).
+    onActivity?.();
     buffer += decoder.decode(value, { stream: true });
     const lines = buffer.split('\n');
     buffer = lines.pop() || '';

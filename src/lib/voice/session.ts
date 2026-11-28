@@ -82,7 +82,7 @@ export function useVoiceSession(opts: UseVoiceSessionOptions): VoiceSessionApi {
       sessionId: opts.sessionId,
       transport: {
         fetchGrants: (request, attempt) => optsRef.current.transport.fetchGrants(request, attempt),
-        streamTurn: (request, signal) => optsRef.current.transport.streamTurn(request, signal),
+        streamTurn: (request, signal, onActivity) => optsRef.current.transport.streamTurn(request, signal, onActivity),
       },
       reducer: {
         dispatch: (event) => optsRef.current.reducer.dispatch(event),

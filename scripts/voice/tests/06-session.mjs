@@ -541,6 +541,36 @@ export async function run({ test, load, assert }) {
     assert.equal(live.requests.length, 1);
   });
 
+  await test('turn runner: keep-alive bytes (no events) keep a slow turn alive — the server heartbeats every 10 s while the model thinks', async () => {
+    const applied = [];
+    const ends = [];
+    const requests = [];
+    const r = new TurnRunner({
+      // 150 ms of "thinking" with a keep-alive every 20 ms, then the reply (event timeout is 40 ms).
+      streamTurn: async function* (request, signal, onActivity) {
+        requests.push(request);
+        for (let i = 0; i < 7; i++) {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+          onActivity?.();
+        }
+        yield E('assistant_text', { text: 'Here you go.', final: true }).event;
+        yield E('turn_done').event;
+      },
+      apply: (event) => applied.push(event.type),
+      onStart: () => applied.push('start'),
+      onEnd: (_turn, outcome, error) => ends.push([outcome, error]),
+      onRetry: () => applied.push('retry'),
+      eventTimeoutMs: 40,
+      toolTimeoutMs: 150,
+    });
+    r.start({ sessionId: 's', mode: 'voice', tz: 'UTC', text: 'x', voice: { turnId: 'turn-ka', reflex: true } });
+    await r.whenIdle(2000);
+    assert.equal(requests.length, 1); // never re-sent
+    assert.deepEqual(applied, ['start', 'assistant_text', 'turn_done']);
+    assert.deepEqual(ends, [['done', undefined]]);
+  });
+
   await test('withTimeout: a request that hangs fails with a clear message (and is aborted); a fast one is untouched', async () => {
     let aborted = false;
     await assert.rejects(

@@ -34,7 +34,7 @@ import { webSpeechTtsSupported } from './tts/webspeech';
 export interface VoiceTransport {
   /** `attempt` > 0 is a retry after a failure (refresh the ID token first). */
   fetchGrants(request: VoiceTokenRequest, attempt: number): Promise<VoiceGrants>;
-  streamTurn(request: TurnRequest, signal: AbortSignal): AsyncIterable<UIEvent>;
+  streamTurn(request: TurnRequest, signal: AbortSignal, onActivity?: () => void): AsyncIterable<UIEvent>;
 }
 
 /** What `POST /api/agent/action {kind:'undo_send'}` answered. */
@@ -157,7 +157,7 @@ export class VoiceEngine {
     });
     this.turns = new TurnManager({ now, echoReference: () => this.queue.echoReference() }, { profile: profileFor('deepgram-flux'), voiceInterrupt: opts.prefs().voiceInterrupt });
     this.runner = new TurnRunner({
-      streamTurn: (request, signal) => opts.transport.streamTurn(request, signal),
+      streamTurn: (request, signal, onActivity) => opts.transport.streamTurn(request, signal, onActivity),
       apply: (event, info) => this.applyEvent(event, info.muted),
       onStart: () => {
         this.metrics.requestSent(now());

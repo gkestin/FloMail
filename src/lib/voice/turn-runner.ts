@@ -13,7 +13,8 @@ import type { UIEvent } from '@/lib/agent/types';
 export type TurnOutcome = 'done' | 'aborted' | 'error';
 
 export interface TurnRunnerDeps {
-  streamTurn(request: TurnRequest, signal: AbortSignal): AsyncIterable<UIEvent>;
+  /** `onActivity` (optional) is called whenever bytes arrive, even ones that are not events (keep-alives). */
+  streamTurn(request: TurnRequest, signal: AbortSignal, onActivity?: () => void): AsyncIterable<UIEvent>;
   /** One event of the turn, in arrival order. `muted`: the turn was interrupted — do not speak it. */
   apply(event: UIEvent, info: { turn: number; muted: boolean }): void;
   onStart(turn: number, request: TurnRequest): void;
@@ -127,7 +128,10 @@ export class TurnRunner {
       let failure: unknown;
       this.watch(turn);
       try {
-        for await (const event of this.deps.streamTurn(request, turn.controller.signal)) {
+        const alive = (): void => {
+          if (!turn.ended && !turn.timedOut) this.watch(turn);
+        };
+        for await (const event of this.deps.streamTurn(request, turn.controller.signal, alive)) {
           if (turn.ended || turn.timedOut) break;
           turn.events += 1;
           if (turn.muted) {
