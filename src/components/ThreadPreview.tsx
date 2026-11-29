@@ -5,17 +5,14 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { ChevronDown, ChevronUp, Mail, Maximize2, Minimize2, GripHorizontal, Inbox, Send, Star, FolderOpen, Clock, Shield, ShieldOff, Paperclip, Download, FileText, Image as ImageIcon, Film, Music, FileArchive, FileCode, File, X, Copy, Check } from 'lucide-react';
 import { EmailThread, EmailMessage } from '@/types';
 import { ProfessionalEmailRenderer } from './ProfessionalEmailRenderer';
-import { isHtmlContent, normalizeEmailPlainText, stripBasicHtml } from './EmailHtmlViewer';
-import { getDisplayContent } from '@/lib/email-content-parser';
-import { getMessageBodyClass, getMetadataClass, getQuotedContentClass } from '@/lib/email-styles';
 import { UnsubscribeButton } from './UnsubscribeButton';
-import Linkify from 'linkify-react';
 
 import { Attachment } from '@/types';
 import { useAuth } from '@/contexts/AuthContext';
 import { getAttachment } from '@/lib/gmail';
 import { formatFileSize } from '@/lib/email-parsing';
 import { TTSController } from './TTSController';
+import { previewText } from '@/lib/mail/text';
 
 
 // Get appropriate icon for attachment type
@@ -1403,15 +1400,12 @@ function MessageItem({
               <Paperclip className="w-3 h-3" style={{ color: 'var(--text-muted)' }} />
             )}
           </div>
-          {!isExpanded && (() => {
-            // Use our parser to get clean preview text
-            const { content } = getDisplayContent(message);
-            return (
-              <p className="text-xs truncate mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-                {message.snippet || content.slice(0, 100)}
-              </p>
-            );
-          })()}
+          {!isExpanded && (
+            // Gmail's snippet, else the sender's own words from the mail pipeline (never the raw body)
+            <p className="text-xs truncate mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+              {message.snippet || previewText(message, 100)}
+            </p>
+          )}
         </div>
 
         {/* Expand indicator */}

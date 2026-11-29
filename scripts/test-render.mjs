@@ -475,6 +475,44 @@ await test('final review: legal tails and offer fine print in designed mail; art
   assert.match(article.said, /Register your number/);
 });
 
+// ── one pipeline everywhere an email is shown or read ──────────────────────
+await test('every email preview and every text for the model come from the one mail pipeline', async () => {
+  const { previewText } = await load('src/lib/mail/text.ts');
+  const html = '<div style="display:none">SECRET preheader</div><p>Hi Greg,</p><p>The venue is booked for Friday and the caterer confirmed the menu, so we are all set for the reception at seven.</p><p>Best,<br>Dana</p><div class="gmail_quote">On Mon, Nov 2, 2026 at 9:00 AM Greg &lt;g@example.com&gt; wrote:<blockquote class="gmail_quote">Is the venue booked?</blockquote></div>';
+  const p = previewText({ id: 'pv1', body: '', bodyHtml: html, from: { name: 'Dana', email: 'dana@example.com' } }, 60);
+  assert.ok(p.startsWith('Hi Greg, The venue is booked'), p);
+  assert.ok(p.length <= 61 && p.endsWith('…'), p);
+  assert.doesNotMatch(previewText({ id: 'pv2', body: '', bodyHtml: html }, 1000), /SECRET|Is the venue booked|wrote:/);
+  // the old parallel renderers and text extractors are gone, and their consumers use the pipeline
+  for (const f of ['src/components/EmailHtmlViewer.tsx', 'src/lib/email-content-parser.ts', 'src/lib/email-styles.ts']) assert.ok(!fs.existsSync(path.join(root, f)), `${f} is back`);
+  const uses = {
+    'src/components/ThreadPreview.tsx': /previewText\(/,
+    'src/components/DraftCard.tsx': /mailPreview\(/,
+    'src/components/ChatInterface.tsx': /previewText\(lastMsg/,
+    'src/components/ProfessionalEmailRenderer.tsx': /<EmailBody\b[\s\S]*readerText\(|readerText\([\s\S]*<EmailBody\b/,
+    'src/lib/anthropic.ts': /messageBodyText\(msg\)/,
+    'src/lib/openai.ts': /messageBodyText\(msg\)/,
+    'src/app/api/ai/chat/stream/route.ts': /messageBodyText\(parseGmailMessage\(/,
+    'src/app/api/gmail/search/route.ts': /messageBodyText\(parseGmailMessage\(/,
+    'src/lib/intelligence/style-profile.ts': /parseGmailMessage\(/,
+    'src/lib/agent/prompt.ts': /messageBodyText\(/,
+  };
+  for (const [f, re] of Object.entries(uses)) assert.match(fs.readFileSync(path.join(root, f), 'utf8'), re, `${f} no longer uses the shared pipeline`);
+  // no new HTML→text flattening of mail outside the pipeline (web pages and the last-resort fallback excepted)
+  const allowed = new Set(['src/lib/agent/text.ts', 'src/lib/server/browse.ts']);
+  const offenders = [];
+  const walk = (dir) => {
+    for (const e of fs.readdirSync(path.join(root, dir), { withFileTypes: true })) {
+      const rel = `${dir}/${e.name}`;
+      if (e.isDirectory()) {
+        if (rel !== 'src/lib/mail') walk(rel);
+      } else if (/\.tsx?$/.test(e.name) && !allowed.has(rel) && fs.readFileSync(path.join(root, rel), 'utf8').includes('<style[^>]*>[\\s\\S]*?<\\/style>')) offenders.push(rel);
+    }
+  };
+  walk('src');
+  assert.deepEqual(offenders, [], `HTML flattened outside the mail pipeline: ${offenders.join(', ')}`);
+});
+
 // ── performance ─────────────────────────────────────────────────────────────
 await test('performance: a 150 KB newsletter (1,000+ nested tables) analyzes in < 250 ms cold and memoizes', () => {
   const cell = '<td style="padding:8px;font-family:Arial;color:#333"><p style="margin:0 0 8px">Lorem ipsum dolor sit amet, consectetur adipiscing elit. Sed do eiusmod tempor.</p><a href="https://x.example/a" style="background:#c00;color:#fff;padding:10px 20px;display:inline-block">Shop</a></td>';

@@ -105,6 +105,22 @@ Gmail format=full payload ──► mime.ts extractContent ──► EmailMessag
   PlainBody (plain text), CalendarCard                      agent prompt (messageBodyText)
 ```
 
+**Every place FloMail shows an email or hands one to the model goes through this pipeline** (the non-voice app and voice mode alike; `scripts/test-render.mjs` guards it):
+
+| Where | Uses |
+|---|---|
+| Thread view (text mode), each message | `ProfessionalEmailRenderer` → `EmailBody` / `PlainBody` / `CalendarCard`; Copy and Listen → `readerText` |
+| Thread view, a collapsed message's one-line preview | Gmail's snippet, else `previewText` |
+| Draft card: the original being replied to, its preview line | `ProfessionalEmailRenderer`; `previewText` |
+| Chat: "Archived" / "moved on" card | `previewText` |
+| Voice card (body, "Original"), reading view | read plan (`speak.ts` → `read-plan.ts`) → `ReaderBlocks`; "Original" → `EmailBody` |
+| The model: v2 brain and voice, v1 text-mode brain (Claude and OpenAI), v1 email search | `messageBodyText` → `agentText` (v2 wraps it as `<untrusted_data>`) |
+| Read-aloud tools, intros, excerpts | read plan / `messageBodyText` |
+| Writing-style learning from sent mail | `parseGmailMessage` (one MIME parser) |
+| Render lab, batch screenshots, corpus report | the same entry points |
+
+Not mail rendering, so not here: inbox rows and cards use Gmail's own snippet; web pages (`server/browse.ts`) have their own reader; FloMail's own drafts are read back for editing in `gmail.ts`; reply and forward *composition* (`agent-tools.ts`, `agent/draft-builder.ts`) quotes the original separately — the forward text there still collapses line breaks and stops at 500 characters (a sending change, flagged for the agent/tools owners). The old parallel renderers and extractors (`EmailHtmlViewer.tsx`, `email-content-parser.ts`, `email-styles.ts`, the v1 brain's own HTML flattener, two route-local MIME walkers) are gone.
+
 Files: `src/lib/mail/{mime,eml,html-tree,css,lexicon,html,plain,zoning,analyze,types,speak,text,calendar,color,links,visual}.ts`, `src/components/mail/{EmailBody,EmailFrame,PlainBody,CalendarCard,ReaderBlocks,RenderLab,image-ticket}.tsx`, `src/app/api/mail/{image,image-ticket}`, `src/app/api/dev/render-corpus`, `src/app/dev/render-lab`.
 
 ---

@@ -1297,17 +1297,17 @@ export async function getDraftForThread(accessToken: string, threadId: string): 
               const htmlPart = payload.parts.find((p: any) => p.mimeType === 'text/html');
               
               if (textPart?.body?.data) {
-                const rawText = atob(textPart.body.data.replace(/-/g, '+').replace(/_/g, '/'));
+                const rawText = decodeBase64Url(textPart.body.data);
                 // Even plain text might have HTML entities, decode them
                 body = decodeHtmlEntities(rawText);
               } else if (htmlPart?.body?.data) {
                 // Convert HTML to plain text for editing
-                const html = atob(htmlPart.body.data.replace(/-/g, '+').replace(/_/g, '/'));
+                const html = decodeBase64Url(htmlPart.body.data);
                 body = htmlToPlainText(html);
               }
             } else if (payload.body?.data) {
               // Simple message body - might be HTML or plain text
-              const rawBody = atob(payload.body.data.replace(/-/g, '+').replace(/_/g, '/'));
+              const rawBody = decodeBase64Url(payload.body.data);
               // Check if it looks like HTML
               if (rawBody.includes('<') && rawBody.includes('>')) {
                 body = htmlToPlainText(rawBody);

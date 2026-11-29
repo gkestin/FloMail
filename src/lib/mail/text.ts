@@ -115,3 +115,23 @@ export function agentText(message: AnalyzableMessage): string {
   void inQuote;
   return out.join('\n\n').trim();
 }
+
+/**
+ * One line of the sender's own words for previews (a collapsed message, a draft's original, a chat card):
+ * readerText with whitespace collapsed, cut at a word before `max` characters. Never the raw body, which
+ * can hold hidden text, quoted history and signatures. Gmail's snippet is the caller's first choice when
+ * there is one.
+ */
+export function previewText(message: AnalyzableMessage, max = 150): string {
+  let t = '';
+  try {
+    t = readerText(message);
+  } catch {
+    return '';
+  }
+  t = t.replace(/\s+/g, ' ').trim();
+  if (t.length <= max) return t;
+  const cut = t.slice(0, max);
+  const space = cut.lastIndexOf(' ');
+  return `${(space > max * 0.6 ? cut.slice(0, space) : cut).replace(/[\s,;:.!?–—-]+$/, '')}…`;
+}

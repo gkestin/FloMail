@@ -4,6 +4,7 @@
  *   node scripts/render/shots.mjs                       fixtures (synthetic) → scripts/render/out/ (git-ignored)
  *   RENDER_CORPUS=1 node scripts/render/shots.mjs       + the local corpus (.render-corpus/) → .render-corpus/_shots/
  *   RENDER_ONLY=newsletter                              ids containing a string
+ *   RENDER_IDS=<id>,<id>                                exactly these ids (corpus thread ids or fx:<name>)
  *   RENDER_PANES=thread,card,reading                    panes (default all three)
  *   RENDER_URL=http://localhost:3000                    reuse a running dev server
  *
@@ -30,6 +31,7 @@ const CORPUS = process.env.RENDER_CORPUS === '1';
 const OUT = CORPUS ? path.join(root, '.render-corpus', '_shots') : path.join(root, 'scripts', 'render', 'out');
 fs.mkdirSync(OUT, { recursive: true });
 const ONLY = process.env.RENDER_ONLY;
+const IDS = process.env.RENDER_IDS ? new Set(process.env.RENDER_IDS.split(',').map((x) => x.trim()).filter(Boolean)) : null;
 const PANES = (process.env.RENDER_PANES || 'thread,card,reading').split(',');
 const VIEWPORTS = [
   { name: 'phone', width: 390, height: 844 },
@@ -48,6 +50,7 @@ async function list() {
   const data = await res.json();
   const ids = data.fixtures.map((f) => `fx:${f}`);
   if (CORPUS) ids.push(...data.corpus.map((c) => c.id));
+  if (IDS) return ids.filter((id) => IDS.has(id));
   return ids.filter((id) => !ONLY || id.includes(ONLY) || (CORPUS && data.corpus.find((c) => c.id === id && `${c.subject} ${c.from}`.toLowerCase().includes(ONLY.toLowerCase()))));
 }
 

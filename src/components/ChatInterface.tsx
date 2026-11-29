@@ -25,6 +25,7 @@ import { useAgentTurn } from '@/hooks/useAgentTurn';
 import { composeSessionId, threadSessionId, type NavigateTarget } from '@/lib/agent-client';
 import type { UIEvent as AgentUIEvent, InboxBrief, WaitingOnItem } from '@/lib/agent/types';
 import { AgentBatchPreview, AgentBriefCard, AgentWaitingOnCard } from './AgentIntelCards';
+import { previewText } from '@/lib/mail/text';
 
 // Custom hook for button press animation
 function useButtonAnimation() {
@@ -1157,7 +1158,8 @@ export function ChatInterface({
       isSystemMessage: true,
       systemType: 'archived' as const,
       systemSnippet: lastMsg?.snippet || '',
-      systemPreview: lastMsg?.body || '',
+      // the sender's own words (no hidden text, quoted history or signature): the mail pipeline's preview
+      systemPreview: lastMsg ? previewText(lastMsg, 250) : '',
     }]);
 
     // Fire archive (optimistic - navigates away immediately)
