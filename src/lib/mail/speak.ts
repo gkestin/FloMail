@@ -221,9 +221,15 @@ function bodyBlocks(doc: MailDoc, opts: SpokenOptions): { blocks: SpokenBlock[];
         // punctuation-only lines ("·", "|") are layout; a line that is only contact details (an
         // address, "Name <address>", a phone number) is something to look at, not to hear
         const t = b.text.replace(/\bmailto:/gi, '');
-        if (!/[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(t) || contactOnly(t)) break;
-        // the reader's own name and postal address (a receipt's "Ship to"), and fields with no value
-        if (isOwnDetails(t, opts.toName) || NO_VALUE.test(t.trim())) break;
+        if (!/[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(t)) break;
+        // a line that is only contact details, the reader's own name and postal address (a receipt's
+        // "Ship to"), a field with no value: not said — and neither is the label it was the value of
+        // ("Apple Account:" would otherwise run into whatever comes next)
+        if (contactOnly(t) || isOwnDetails(t, opts.toName) || NO_VALUE.test(t.trim())) {
+          const prev = out[out.length - 1];
+          if (prev?.kind === 'paragraph' && prev.source === doc.blocks[i - 1] && /^[^.!?:\n]{1,40}:$/.test(prev.text.trim())) out.pop();
+          break;
+        }
         out.push({ kind: 'paragraph', text: doc.style === 'designed' ? teaser(t, b, doc.blocks[i + 1]) : t, source: b });
         warnLinks(b, out, opts.fromEmail);
         break;

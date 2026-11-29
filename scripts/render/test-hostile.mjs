@@ -150,6 +150,9 @@ const CASES = [
   { id: 'client-important-ws-e2e', ref: 'P0-1 visual.ts !important, analyze → buildSrcdoc', kind: 'client', e2e: true, input: () => `<p style="color:#111${sp(60000)}x">Hi</p>` },
   { id: 'client-sheet-important', ref: 'visual.ts !important in a <style> rule', kind: 'client', css: true, input: () => `p{color:#111${sp(60000)}x}` },
   { id: 'client-url-paren-run', ref: 'visual.ts cssUrl on url( × 15000', kind: 'client', input: () => `<p style="background:${'url('.repeat(15000)}">Hi</p>` },
+  // comments between tabs rebuild a whitespace run the HTML parser had capped; media-query parsers split on \s+
+  { id: 'media-prelude-comment-ws', ref: 'review 3: css.ts mediaApplies / atViewportWidth split(/\s+and\s+/)', kind: 'mail', input: () => gmail({ html: `<style>@media screen${('\t'.repeat(150) + '/**/').repeat(1600)}x{p{color:red}}</style><p>Hello there friend.</p>` }) },
+  { id: 'client-media-prelude-desktop', ref: 'review 3: visual.ts sanitizeStylesheet(viewport 800) on a comment-rebuilt whitespace run', kind: 'client', css: true, desktop: true, input: () => `@media screen${('\t'.repeat(150) + '/**/').repeat(1600)}x{p{color:red}}` },
 ];
 
 // ── child: load the pipeline once, run cases on request ─────────────────────
@@ -243,7 +246,7 @@ async function child() {
       case 'fn':
         return { out: t('call', () => c.run(m, input)) };
       case 'client': {
-        if (c.css) return { out: t('srcdoc', () => m.visual.buildSrcdoc('<p>Hi</p>', [input], visualOpts)) };
+        if (c.css) return { out: t('srcdoc', () => m.visual.buildSrcdoc('<p>Hi</p>', [input], c.desktop ? { ...visualOpts, theme: 'paper', viewport: 800 } : visualOpts)) };
         if (c.e2e) {
           const doc = t('analyze', () => m.analyze.analyzeMessage(htmlMsg(input)));
           if (!doc.html) return { doc };

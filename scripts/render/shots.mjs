@@ -11,7 +11,7 @@
  * Every message × pane × viewport (phone 390×844, desktop 1280×800) × email theme (dark = the app's
  * default for that email, light = paper). Writes PNGs and scorecard.json:
  *   visual: horizontal overflow at the pane width, zoom applied, smallest effective font, low-contrast
- *           text in dark themes, broken images, load time;
+ *           text in dark themes, broken images, data tables boxed to scroll on their own, load time;
  *   voice:  URLs / e-mail addresses / markup / header lines / boilerplate words in the spoken script,
  *           sentence lengths, number of skipped blocks by zone.
  * Real mail never leaves the machine: corpus output goes to .render-corpus/_shots (git-ignored).
@@ -146,6 +146,8 @@ async function frameMetrics(page) {
         images: imgs.length,
         broken: imgs.filter((i) => i.complete && i.naturalWidth === 0 && i.getAttribute('src')).length,
         height: f.clientHeight,
+        // wide data tables given their own sideways-scrolling box (EmailFrame, docs/RENDERING.md §7.8)
+        scrollBoxes: doc.querySelectorAll('[data-fm-scroll]').length,
       });
     }
     return out;
@@ -180,6 +182,15 @@ for (const id of ids) {
         }
         await page.waitForLoadState('networkidle', { timeout: 15_000 }).catch(() => undefined);
         await page.addStyleTag({ content: 'nextjs-portal, [data-nextjs-toast], [data-next-badge-root] { display: none !important; }' }).catch(() => undefined);
+        // every image decoded and painted before the shot (images are decoding="async": a screenshot taken
+        // right after load can show their boxes empty)
+        await page
+          .evaluate(async () => {
+            const imgs = [...document.querySelectorAll('iframe[data-testid="fm-email-frame"]')].flatMap((f) => [...(f.contentDocument?.images || [])]);
+            await Promise.race([Promise.all(imgs.map((i) => (i.complete && i.naturalWidth ? i.decode().catch(() => undefined) : undefined))), new Promise((r) => setTimeout(r, 8000))]);
+            await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+          })
+          .catch(() => undefined);
         await page.waitForTimeout(400);
         const ms = Date.now() - t0;
         const el = await page.$('[data-testid="lab-solo"]');

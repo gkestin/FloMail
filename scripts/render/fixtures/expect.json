@@ -314,5 +314,18 @@
       "https://"
     ],
     "attachments": []
+  },
+  "24-bounce-wide-table": {
+    "style": "designed",
+    "speak": [
+      "couldn't be delivered",
+      "wasn't found at unknown.example"
+    ],
+    "mute": [
+      "cipher=",
+      "Message hops",
+      "550 5.1.10"
+    ],
+    "attachments": []
   }
 }

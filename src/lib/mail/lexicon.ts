@@ -202,6 +202,8 @@ const FOOTER_RES: RegExp[] = [
   /\b\d{1,6}\s+[\w.]+(\s[\w.]+){0,4},?\s+(street|st|avenue|ave|road|rd|boulevard|blvd|way|lane|ln|drive|dr|plaza|place|pl|suite|ste|floor|fl|parkway|pkwy|court|ct|square|sq)\b\.?(,|\s)/i,
   /\bpo box \d+\b|\bp\.o\. box\b/i,
   /\bto (stop|view this discussion|unsubscribe from this group)\b|\byou received this message because you are subscribed\b/i,
+  // list software footers (Mailman: "X mailing list -- x@lists… / To unsubscribe send an email to x-leave@…")
+  /\bmailing list\s*(--|-|:)\s*[\w.+-]{1,64}@|\bto unsubscribe,? send an? e-?mail to\b|\b[\w.+]{1,64}-(leave|unsubscribe|request)@[\w-]{1,63}\./i,
   /\breply to this email directly\b|\bview it on (github|gitlab)\b|\byou are receiving this because\b/i,
   /\bmember fdic\b|\bequal housing\b|\bnmls\b/i,
   /^\s*(powered by|sent (with|via|using)|email marketing (powered )?by)\b.{0,40}$/i,
@@ -283,7 +285,7 @@ export function isRawHeaders(text: string): boolean {
 }
 
 /** Meeting dial-in / conferencing / calendar-notification boilerplate (never spoken; the card has the facts). */
-const JOIN_RE = /^(join (zoom|teams|the|microsoft teams|google meet|by (phone|telephone|sip))|join with google meet|meeting id|passcode|password|one tap mobile|dial(-| )in|find your local number|international numbers|join by sip|or call|phone conference id|webex|meeting number|access code|tap to join|more phone numbers|reply for [\w.+-]+@|sent by google calendar|invitation from google calendar|view all guest info|forwarding this invitation|learn more about|you are receiving this (email|message) because you are an attendee|to stop receiving future updates|microsoft teams meeting|need help\?|meeting options|\+?\d[\d\s-]{7,}\d(,,\d+#?)?)/i;
+const JOIN_RE = /^(join (zoom|teams|the|microsoft teams|google meet|by (phone|telephone|sip))|join with google meet|meeting id|passcode|password|one tap mobile|dial(-| )in|find your local number|international numbers|join by sip|or call|phone conference id|webex|meeting number|access code|tap to join|more phone numbers|reply for [\w.+-]+@|sent by google calendar|invitation from google calendar|view all guest info|forwarding this invitation|learn more about|you are receiving this (email|message) because you are an attendee|to stop receiving future updates|microsoft teams meeting|need help\?|meeting options|\+\d[\d\s-]{7,}\d|\d{1,4}[\s-]\d[\d\s-]{5,}\d|\d[\d\s-]{7,}\d,,)/i; // dial-in lines: "+1 646…", "646 876 9923", "…,,812#" — not a bare 12-digit receipt number
 
 export function isJoinBoilerplate(text: string): boolean {
   const t = text.trim();

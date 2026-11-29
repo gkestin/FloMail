@@ -14,7 +14,7 @@
  * sentences stay in the DOM, unseen, for the highlight and screen readers), and a one-time code — a short
  * bold block of capitals / digits, or a 4–8 digit code after "code" in a sentence — is shown large with Copy.
  */
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from 'react';
 import type { EmailMessage } from '@/types';
 import { useAuth } from '@/contexts/AuthContext';
 import { getAttachment } from '@/lib/gmail';
@@ -82,6 +82,17 @@ interface PicturePart {
   data?: string;
   mime: string;
   size: number;
+}
+
+/**
+ * A picture no bigger than the sender laid it out (a 2×-resolution badge at its design size), as caps
+ * only — the box keeps the picture's own ratio (no letterboxing) under the card's and the view's limits.
+ */
+function designSize(b: { width?: number; height?: number }, compact?: boolean): CSSProperties | undefined {
+  const cap = compact ? '120px' : '40vh';
+  if (b.width) return { maxWidth: `min(100%, ${b.width}px)` };
+  if (b.height) return { maxHeight: `min(${cap}, ${b.height}px)` };
+  return undefined;
 }
 
 /** The message part behind `cid:<id>` / `att:<attachmentId>` (only image parts). */
@@ -470,7 +481,7 @@ export function ReaderBlocks({ blocks, blockKey, sentenceKey, sentenceClass, pro
           <Fragment key={bi}>
             {imgUrl && (
               // eslint-disable-next-line @next/next/no-img-element
-              <img className={compact ? 'fm-rimg fm-rimg-sm' : 'fm-rimg'} src={imgUrl} alt="" referrerPolicy="no-referrer" loading="lazy" />
+              <img className={compact ? 'fm-rimg fm-rimg-sm' : 'fm-rimg'} src={imgUrl} alt="" referrerPolicy="no-referrer" loading="lazy" style={designSize(b, compact)} />
             )}
             <p {...props} data-bare={layout && !layout.summary.length ? '1' : undefined} data-code={ownCode ? '1' : undefined} style={b.kind === 'list_item' && (b.level ?? 1) > 1 ? { marginLeft: ((b.level ?? 1) - 1) * 16 } : undefined}>
               {prog}

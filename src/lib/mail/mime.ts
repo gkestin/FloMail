@@ -51,6 +51,8 @@ export interface MimeAttachment {
   /** Content-Disposition: inline. Not `Attachment.inline` (a cid: part the HTML shows; see gmail-message.ts). */
   inline?: boolean;
   partId?: string;
+  /** The invitation's own text/calendar part: listed only when no .ics file is attached next to it. */
+  invitation?: true;
 }
 
 export interface MessageContent {
@@ -364,10 +366,14 @@ function walk(part: GmailPart, depth: number): Walked {
         return;
       }
       const sub = walk(k, depth + 1);
+      // A text part after the HTML body (a mailing list's footer, which Mailman adds as its own part; a
+      // note a gateway appended) is shown after it, as Gmail does — as plain text, line breaks kept.
+      if (sawHtml && !sub.html.length && sub.text.some((t) => t.trim())) {
+        for (const t of sub.text) if (t.trim()) w.html.push(`<div style="white-space:pre-wrap">${escapeHtml(t.replace(/\r\n?/g, '\n').trim())}</div>`);
+      }
       if (sub.html.length) sawHtml = true;
       merge(w, sub);
     });
-    // Mixed text + html fragments (rare): keep text fragments visible inside the HTML.
     return w;
   }
 
@@ -393,7 +399,10 @@ function walk(part: GmailPart, depth: number): Walked {
     // an ICS Gmail didn't inline is fetched later by attachmentId — only if it is a sane size (an invite is a few KB)
     const fetchable = text === null && (part.body?.size ?? 0) <= 256_000 ? part.body?.attachmentId : undefined;
     w.calendar = { text: text ?? undefined, method: params.method?.toUpperCase(), attachmentId: fetchable };
-    if (isAttachmentPart(part) || type === 'application/ics') w.attachments.push(attachmentOf(part, 'invite.ics'));
+    // Gmail lists invite.ics once: Google sends the invitation part (named invite.ics too) AND the same file
+    // attached; Outlook sends only the invitation part — then that is the one listed
+    if (dispositionOf(part).type === 'attachment' || type === 'application/ics') w.attachments.push(attachmentOf(part, 'invite.ics'));
+    else if (part.filename || part.body?.attachmentId) w.attachments.push({ ...attachmentOf(part, 'invite.ics'), invitation: true });
     return w;
   }
 
@@ -442,7 +451,14 @@ export function extractContent(payload: GmailPart | undefined | null): MessageCo
   const used = (cid?: string): boolean => !!cid && refs.has(cid.toLowerCase());
   const attachments: MimeAttachment[] = [];
   const seen = new Set<string>();
-  for (const a of w.attachments) {
+  const icsAttached = w.attachments.some((a) => !a.invitation && (/\.ics$/i.test(a.filename) || /^(?:text\/calendar|application\/ics)$/i.test(a.mimeType)));
+  let invitationListed = false;
+  for (const a0 of w.attachments) {
+    // one invitation file: the attached one when there is one, else the first calendar part
+    if (a0.invitation && (icsAttached || invitationListed)) continue;
+    if (a0.invitation) invitationListed = true;
+    const { invitation: _inv, ...a } = a0;
+    void _inv;
     if (used(a.contentId)) continue;
     // Gmail emoji reactions carry a machine part; it is not something a person attached.
     if (/^(application|text)\/(vnd\.google\.email-reaction\+json|pgp-keys|ms-tnef)$/i.test(a.mimeType) || /^winmail\.dat$/i.test(a.filename)) continue;

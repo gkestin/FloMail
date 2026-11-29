@@ -37,10 +37,12 @@ export interface VisualOptions {
    * not resolved the same way by every engine (WebKit in the iOS shell); an explicit origin is.
    */
   imageOrigin?: string;
+  /** The window width the email's width media queries are judged against (desktop); unset: the frame's own. */
+  viewport?: number;
 }
 
 /** The only data-fm-* attributes that may enter the frame: the analyzer's (senders' are stripped in clean()). */
-const ANALYZER_ATTRS = new Set(['data-fm-zone', 'data-fm-body']);
+const ANALYZER_ATTRS = new Set(['data-fm-zone', 'data-fm-body', 'data-fm-button']);
 /** Set by the hooks below, never taken from the input. */
 const HOOK_ATTRS = ['data-fm-suspicious', 'data-fm-blocked', 'data-fm-cid'];
 
@@ -65,9 +67,9 @@ export function baseCss(theme: FrameTheme): string {
   const common = `
 html,body{margin:0;padding:0;height:auto!important;min-height:0!important}
 body{-webkit-text-size-adjust:100%;text-size-adjust:100%;overflow-wrap:break-word;word-wrap:break-word}
-img{max-width:100%;height:auto}
 img[data-fm-blocked],img[data-fm-cid]{background:rgba(127,127,127,.12);min-width:24px;min-height:24px}
-pre{white-space:pre-wrap}
+pre{white-space:pre-wrap!important;overflow-wrap:anywhere}
+:where([data-fm-button]){display:inline-block;box-sizing:border-box;max-width:100%}
 [data-fm-zone=preheader]{display:none!important}
 body:not(.fm-show-quote) [data-fm-zone=quote]{display:none!important}
 .fm-chip{display:inline-flex;align-items:center;gap:6px;margin:10px 0 4px;padding:2px 10px;height:20px;border-radius:10px;font:600 13px/20px ${FONT};letter-spacing:1px;cursor:pointer;border:0}
@@ -80,8 +82,13 @@ body{color:#e6e6e8;font:15px/1.55 ${FONT};padding:2px 0 4px}
 a{color:#7cb4ff}
 blockquote{margin:8px 0;padding:0 0 0 12px;border-left:2px solid rgba(255,255,255,.2);color:rgba(230,230,232,.78)}
 hr{border:0;border-top:1px solid rgba(255,255,255,.12)}
+img{max-width:100%}
 table{border-collapse:collapse;max-width:100%}
 td,th{border-color:rgba(255,255,255,.14)}
+div,p,blockquote,table,td,section,article,header,footer,ul,ol,li{min-width:0!important}
+/* a long link in a cell, and Outlook link-preview cards, may break anywhere; figures never do (a wide table scrolls) */
+td a,th a,[class^=LPBorder] td{overflow-wrap:anywhere}
+div,p,blockquote,table,section,article{max-width:100%!important}
 [data-fm-zone=signature],[data-fm-zone=mua]{opacity:.62;font-size:.92em}
 [data-fm-zone=quote]{opacity:.9}
 [data-fm-zone=forward] blockquote,blockquote[data-fm-zone=forward]{color:inherit;opacity:1;border-left-color:rgba(124,180,255,.45)}
@@ -89,8 +96,14 @@ td,th{border-color:rgba(255,255,255,.14)}
 p.MsoNormal,li.MsoNormal,div.MsoNormal{margin:0}
 `;
   }
+  // Designed mail keeps its images as sized: no percentage max-width inside layout tables (it lets an
+  // auto-width cell collapse to 0 — a logo or icon vanishes) and a height attribute is honoured (an icon
+  // sized by height alone stays that size, as in Gmail). Loose images still fit; the frame zooms to fit
+  // and gives a shrunk image its aspect ratio back.
+  const designedImages = 'img:not(td img){max-width:100%}';
   if (theme === 'sender') {
     return `${common}
+${designedImages}
 :root{color-scheme:dark!important}
 .fm-chip{background:rgba(127,127,127,.25);color:inherit}
 `;
@@ -98,9 +111,10 @@ p.MsoNormal,li.MsoNormal,div.MsoNormal{margin:0}
   // paper / recolor: the email as designed (recolor adapts its colours in the hooks); a small inset so
   // text never touches the card's rounded edge — the page behind it takes the email's own background
   return `${common}
+${designedImages}
 :root{color-scheme:${theme === 'recolor' ? 'dark' : 'light'}!important}
 html{background:${theme === 'recolor' ? '#131316' : '#ffffff'}}
-body{font-family:${FONT};padding:8px 10px!important;color:${theme === 'recolor' ? '#e6e6e8' : '#000000'}}
+body{font-family:${FONT};padding:8px 10px!important;box-sizing:border-box!important;color:${theme === 'recolor' ? '#e6e6e8' : '#000000'}}
 .fm-chip{background:rgba(0,0,0,.08);color:#444}
 `;
 }
@@ -361,6 +375,11 @@ export function buildSrcdoc(annotatedHtml: string, emailCss: string[], opts: Vis
           el.removeAttribute('src');
         }
       } else if (!/^(data:image\/|blob:)/i.test(src)) el.removeAttribute('src');
+      // A small image sized by its width attribute (an icon, a receipt's illustration) keeps that width: with
+      // max-width:100% its min-content width is 0 and an auto-layout table squeezes its cell away (Gmail shows it)
+      const w = parseInt(el.getAttribute('width') || '', 10);
+      const st = el.getAttribute('style') || '';
+      if (w > 0 && w <= 160 && !/max-width/i.test(st)) el.setAttribute('style', `${st}${st && !/;\s*$/.test(st) ? ';' : ''}max-width:none`);
     }
     if (tag === 'a' || tag === 'area') {
       const href = el.getAttribute('href');
@@ -397,7 +416,7 @@ export function buildSrcdoc(annotatedHtml: string, emailCss: string[], opts: Vis
   const body = root ? root.innerHTML : '';
   const pageCss = page.color && (theme === 'paper' || theme === 'sender') ? `html{background:${page.color}}` : '';
   // the sender's dark styles apply only when we render the sender's dark design
-  const sheet = emailCss.map((c) => sanitizeStylesheet(c, transform, 0, theme === 'sender' ? 'dark' : 'light')).join('\n');
+  const sheet = emailCss.map((c) => sanitizeStylesheet(c, transform, 0, theme === 'sender' ? 'dark' : 'light', opts.viewport)).join('\n');
   const self = opts.imageOrigin && /^https?:\/\/[\w.-]+(:\d+)?$/.test(opts.imageOrigin) ? `'self' ${opts.imageOrigin}` : "'self'";
   const imgSrc = opts.directImages ? `${self} https: data: blob:` : `${self} data: blob:`;
   const csp = `default-src 'none'; img-src ${imgSrc}; style-src 'unsafe-inline'; font-src data:; media-src 'none'; base-uri 'none'; form-action 'none'`;

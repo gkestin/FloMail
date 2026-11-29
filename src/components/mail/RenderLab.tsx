@@ -269,7 +269,7 @@ export function RenderLab({ query = {} }: { query?: Record<string, string> }) {
           <div style={{ marginLeft: phone ? 0 : 44 }}>
             <ProfessionalEmailRenderer message={m} bodyProps={{ loadAttachment, theme: frameTheme, directImages: true }} />
           </div>
-          {m.attachments?.length ? <div style={{ fontSize: 12, color: 'rgba(255,255,255,.5)', margin: '6px 4px' }}>📎 {m.attachments.map((a) => a.filename).join(', ')}</div> : null}
+          {m.attachments?.some((a) => !a.inline) ? <div style={{ fontSize: 12, color: 'rgba(255,255,255,.5)', margin: '6px 4px' }}>📎 {m.attachments.filter((a) => !a.inline).map((a) => a.filename).join(', ')}</div> : null}
         </div>
       ))}
     </div>

@@ -77,7 +77,7 @@ export function CalendarSummary({ event }: { event: CalendarEvent }) {
             void openExternal(event.joinUrl!);
           }}
         >
-          Join <span style={{ opacity: 0.7 }}>{joinHost(event.joinUrl)}</span>
+          Join<span style={{ opacity: 0.7, marginLeft: 4 }}>{joinHost(event.joinUrl)}</span>
         </button>
       )}
     </span>
@@ -104,12 +104,12 @@ export function CalendarCard({ event }: { event: CalendarEvent }) {
       )}
       {event.recurrence && <div style={{ fontSize: 13, color: 'rgba(255,255,255,.6)' }}>{event.recurrence}</div>}
       {event.location && !/^https?:\/\//i.test(event.location) && <div style={{ fontSize: 14, color: 'rgba(255,255,255,.75)', marginTop: 4 }}>{event.location}</div>}
-      <div className="flex items-center gap-3 mt-2" style={{ fontSize: 13, color: 'rgba(255,255,255,.6)' }}>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 mt-2" style={{ fontSize: 13, color: 'rgba(255,255,255,.6)' }}>
         {event.organizer && <span>Organizer: {event.organizer.name || event.organizer.email}</span>}
         {guests > 0 && <span>{guests} {guests === 1 ? 'guest' : 'guests'}</span>}
         {event.joinUrl && (
           <button type="button" title={event.joinUrl} onClick={() => void openExternal(event.joinUrl!)} className="ml-auto px-3 py-1 rounded-md" style={{ background: 'rgba(124,180,255,.18)', color: '#a9cdff' }}>
-            Join <span style={{ opacity: 0.7 }}>{joinHost(event.joinUrl)}</span>
+            Join<span style={{ opacity: 0.7, marginLeft: 4 }}>{joinHost(event.joinUrl)}</span>
           </button>
         )}
       </div>

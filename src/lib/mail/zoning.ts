@@ -8,6 +8,9 @@
 import { footerScore, isBanner, isDisclaimer, isJoinBoilerplate, isMuaLine, isRawHeaders, isSignoff, isSocialHost, isSocialWord, isViewOnline, signatureScore } from './lexicon';
 import type { MailBlock, Zone } from './types';
 
+/** A signature's own field labels ("Office:", "Cell:", "E-mail:"), which a receipt's labels are not. */
+const CONTACT_LABEL = /^(?:tel|telephone|phone|ph|office|direct|work|main|cell|cellphone|mobile|mob|fax|e-?mail|web|website|www|skype|t|m|e|w|f|p|o|c)\.?\s*:$/i;
+
 export interface ZoningOptions {
   fromName?: string;
   /** Newsletters / receipts: footers are stronger, the first small image is a logo. */
@@ -251,6 +254,10 @@ export function zoneTextBlocks(input: MailBlock[], opts: ZoningOptions): MailBlo
 /** The sign-off line of a run: the last "Thanks," / "Best," in its last blocks. */
 /** The tail of a run where a sign-off can sit: the last 16 blocks, at most ~1,200 characters of them. */
 function tail(blocks: MailBlock[], run: number[]): number[] {
+  // a list's footer after the signature (Mailman appends its own part) is not part of the window
+  let end = run.length;
+  while (end > 1 && footerScore(blocks[run[end - 1]].text) >= 2) end--;
+  run = run.slice(0, end);
   let chars = 0;
   let k = run.length;
   while (k > 0 && run.length - k < 16) {
@@ -286,17 +293,28 @@ function findSignoff(blocks: MailBlock[], run: number[]): { at: number; line: nu
   // prose right after it means the "sign-off" was mid-message ("Thanks, / The venue works for us. …");
   // a motto or office-hours note at the very end of a long signature is still signature
   const lines2 = after.map((l) => l.trim()).filter(Boolean);
-  const head = lines2.slice(looksLikeName(lines2[0] || '') ? 1 : 0, 3);
+  const named = looksLikeName(lines2[0] || '');
+  const head = lines2.slice(named ? 1 : 0, 3);
+  // a sign-off is followed by a name; "Thank You." followed straight by a sentence was the message's
+  // closing line, and what follows is more of the message (a notice's "Need instructions? Click here:")
+  if (!named && head.length && isProseLine(head[0])) return null;
   if (head.filter(isProseLine).length >= 2 || (head.length && isProseLine(head[0]) && lines2.length <= 2) || after.join(' ').length > 1500) return null;
   return h;
 }
 
-/** A sentence someone wrote (≥ 6 words, ends like a sentence, no contact features, not "Label: value"). */
+/**
+ * A sentence someone wrote (≥ 6 words, ends like a sentence, no contact features, not "Label: value").
+ * A long line that introduces what follows ("Click here for a detailed work instruction:", 8+ words) is
+ * prose too — a signature's colon lines are short ("Office hours:", "Book a time with me:").
+ */
 function isProseLine(l: string): boolean {
   const t = l.trim();
-  if (t.length < 25 || !/[.!?]["')]?$/.test(t) || signatureScore(t) > 0) return false;
+  if (t.length < 25 || signatureScore(t) > 0) return false;
+  const words = t.split(/\s+/).length;
+  const ends = /[.!?]["')]?$/.test(t) ? 6 : /:$/.test(t) ? 8 : 0;
+  if (!ends || words < ends) return false;
   if (/^[\p{L} ]{1,24}:/u.test(t)) return false;
-  return t.split(/\s+/).length >= 6 && !/^p\.?\s?s\.?\b/i.test(t);
+  return !/^p\.?\s?s\.?\b/i.test(t);
 }
 
 /** Splits "Best,\nMaya\nMaya Chen | Director\n+1 617…" after the name: the contact lines become their own block. */
@@ -355,10 +373,13 @@ function signoff(blocks: MailBlock[], run: number[], fromName?: string): void {
   }
   // No sign-off: a trailing run of short contact lines — one block of 2–8 lines, or up to 15 one-line
   // blocks (Outlook) — with enough contact features (phone, address, title, links).
-  let k = run.length;
+  // (a list's footer after the signature — Mailman appends its own part — is skipped, not a stop)
+  let end = run.length;
+  while (end > 1 && footerScore(blocks[run[end - 1]].text) >= 2) end--;
+  let k = end;
   let score = 0;
   let count = 0;
-  while (k > 1 && run.length - k < 15) {
+  while (k > 1 && end - k < 15) {
     const b = blocks[run[k - 1]];
     if (b.kind !== 'paragraph' || !AUTHOR.has(b.zone) || footerScore(b.text) > 0) break;
     const ls = lines(b);
@@ -367,7 +388,14 @@ function signoff(blocks: MailBlock[], run: number[], fromName?: string): void {
     count += ls.length;
     k--;
   }
-  if (k >= 1 && count >= 2 && score >= Math.max(4, Math.ceil(count / 3))) for (const i of run.slice(k)) blocks[i].zone = 'signature';
+  // "Order ID: / Document: / Account:" label/value rows are a receipt's details, not someone's signature;
+  // "Office: / Cell: / Email:" are a signature's own labels
+  const labels = run.slice(k, end).filter((i) => {
+    const t = blocks[i].text.trim();
+    return /^[^:\n]{1,30}:$/.test(t) && !CONTACT_LABEL.test(t);
+  }).length;
+  if (labels >= 2) return;
+  if (k >= 1 && count >= 2 && score >= Math.max(4, Math.ceil(count / 3))) for (const i of run.slice(k, end)) blocks[i].zone = 'signature';
 }
 
 /** The language of an offer's terms. */

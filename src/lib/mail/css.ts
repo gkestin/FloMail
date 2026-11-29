@@ -97,7 +97,7 @@ export function splitBlocks(css: string): { prelude: string; body: string }[] {
     if (open < 0) break;
     if (semi >= 0 && semi < open && /^\s*@/.test(css.slice(i, semi))) {
       // @import / @charset statement
-      out.push({ prelude: css.slice(i, semi).trim(), body: '' });
+      out.push({ prelude: css.slice(i, semi).replace(/\s+/g, ' ').trim(), body: '' });
       i = semi + 1;
       continue;
     }
@@ -113,7 +113,9 @@ export function splitBlocks(css: string): { prelude: string; body: string }[] {
       else if (c === '}') depth--;
       j++;
     }
-    out.push({ prelude: css.slice(i, open).trim(), body: css.slice(open + 1, Math.max(open + 1, j - 1)) });
+    // whitespace runs collapsed: comments stripped between tabs rebuild runs the HTML parser had capped,
+    // and every prelude parser splits on \s+ (quadratic on a 100 KB run)
+    out.push({ prelude: css.slice(i, open).replace(/\s+/g, ' ').trim(), body: css.slice(open + 1, Math.max(open + 1, j - 1)) });
     i = j;
   }
   return out;
@@ -875,6 +877,9 @@ export function sanitizeDeclarations(decls: string, transform?: DeclTransform): 
     if (prop === 'position' && /fixed|sticky/i.test(value)) value = 'static';
     if (prop === 'behavior' || prop === '-moz-binding' || prop.startsWith('-ms-filter')) continue;
     if (prop === 'z-index' && Math.abs(parseInt(value, 10)) > 10) value = '1';
+    // never-wrapping text (a bounce's raw headers, a log pasted in with white-space:pre) wraps, as in
+    // Gmail: one 1,900 px line must not zoom the whole message down to unreadable
+    if (prop === 'white-space' && /^\s*pre\s*(!\s*important)?\s*$/i.test(value)) value = value.replace(/pre/i, 'pre-wrap');
     if (/^(cursor|pointer-events|content)$/.test(prop) && /url\s*\(/i.test(value)) continue;
     if (transform) {
       const v = transform(prop, value);
@@ -928,7 +933,51 @@ function resolveColorScheme(prelude: string, scheme: 'light' | 'dark'): string |
  * its own frame, so they cannot reach the app. The CSP is the security boundary; this keeps the
  * render well-behaved (nothing fixed, no remote fonts).
  */
-export function sanitizeStylesheet(css: string, transform?: DeclTransform, depth = 0, scheme: 'light' | 'dark' = 'light'): string {
+/**
+ * The media query list as a window `width` px wide sees it: queries whose width conditions fail are
+ * dropped, the width conditions of the others are taken as met (removed). null when nothing is left.
+ * Anything we can't read is kept as it is.
+ */
+export function atViewportWidth(prelude: string, width: number): string | null {
+  const list = prelude.replace(/^@media\s*/i, '').trim();
+  if (!list) return prelude;
+  const kept: string[] = [];
+  // a length needs a unit (only 0 may go without): `(min-width:480)` is invalid, and a browser drops the query
+  const px = (n: string, u?: string): number => (!u && parseFloat(n) !== 0 ? NaN : parseFloat(n) * (u && u.toLowerCase() !== 'px' ? 16 : 1));
+  const cmp = (a: number, op: string, b: number): boolean => (op === '<' ? a < b : op === '<=' ? a <= b : op === '>' ? a > b : a >= b);
+  for (const q0 of list.split(',')) {
+    const q = q0.trim();
+    if (/^not\s/i.test(q)) {
+      kept.push(q);
+      continue;
+    }
+    let fails = false;
+    const rest: string[] = [];
+    for (const part of q.split(/\s+and\s+/i)) {
+      const t = part.trim();
+      // width only: device-width is the screen's (a desktop's is ≥ 1024 px), which the frame already reports
+      const f = /^\(\s*(max|min)-width\s*:\s*([\d.]+)(px|em|rem)?\s*\)$/i.exec(t);
+      const r = f ? null : /^\(\s*(?:([\d.]+)(px|em|rem)?\s*(<=|>=|<|>)\s*)?width\s*(?:(<=|>=|<|>)\s*([\d.]+)(px|em|rem)?\s*)?\)$/i.exec(t);
+      if (f) {
+        const v = px(f[2], f[3]);
+        if (Number.isNaN(v) || (f[1].toLowerCase() === 'max' ? width > v : width < v)) fails = true;
+      } else if (r && (r[1] || r[5])) {
+        if ((r[1] && !cmp(px(r[1], r[2]), r[3], width)) || (r[5] && !cmp(width, r[4], px(r[5], r[6])))) fails = true;
+      } else rest.push(t);
+    }
+    if (fails) continue;
+    const kept1 = rest.filter((x) => !/^only$/i.test(x)).join(' and ').replace(/^only\s+/i, '');
+    kept.push(kept1 && !/^and\b/i.test(kept1) ? kept1 : 'all');
+  }
+  return kept.length ? `@media ${kept.join(', ')}` : null;
+}
+
+/**
+ * `viewport`: the window width the email's width media queries are judged against. Gmail web judges them
+ * against the browser window, not the message pane — so a 700 px desktop pane must not get the sender's
+ * phone layout ("@media (max-width: 699px)"); on phones the frame's own width decides, as everywhere.
+ */
+export function sanitizeStylesheet(css: string, transform?: DeclTransform, depth = 0, scheme: 'light' | 'dark' = 'light', viewport?: number): string {
   if (depth > 3) return '';
   const out: string[] = [];
   for (const block of splitBlocks(depth === 0 ? stripComments(css.slice(0, MAX_CSS_CHARS)) : css)) {
@@ -939,10 +988,15 @@ export function sanitizeStylesheet(css: string, transform?: DeclTransform, depth
       const r = resolveColorScheme(p, scheme);
       if (r === null) continue;
       p = r;
+      if (viewport) {
+        const v = atViewportWidth(p, viewport);
+        if (v === null) continue;
+        p = v;
+      }
     }
     if (/^@(media|supports)/i.test(p)) {
       if (/[{}<]/.test(p)) continue;
-      out.push(`${p}{${sanitizeStylesheet(block.body, transform, depth + 1, scheme)}}`);
+      out.push(`${p}{${sanitizeStylesheet(block.body, transform, depth + 1, scheme, viewport)}}`);
       continue;
     }
     if (p.startsWith('@')) continue; // @keyframes, @page, @document …

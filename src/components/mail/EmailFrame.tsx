@@ -71,6 +71,9 @@ const OSCILLATION_FLIPS = 6;
 const OSCILLATION_MS = 3000;
 /** How long (animation frames, ≈ 20 s) srcdoc documents are watched to wire their clicks before their load event. */
 const WIRE_POLL_FRAMES = 1200;
+/** A window at least this wide is a desktop: the email's width media queries see DESKTOP_VIEWPORT. */
+const DESKTOP_WINDOW = 768;
+const DESKTOP_VIEWPORT = 800;
 /** A proxied image that failed is tried again this often (the proxy answers 503 when a user's queue is full). */
 const PROXY_RETRIES = 2;
 
@@ -150,6 +153,21 @@ const FOCUSABLE = 'a[href],area[href],button:not([disabled]),input:not([disabled
 const openSheets: object[] = [];
 /** The page's own overflow / padding while a sheet holds its scroll (put back when the last one closes). */
 let scrollLock: { html: string; body: string; pad: string } | null = null;
+
+/** Whether the app window is desktop-sized (≥ DESKTOP_WINDOW), following resizes across the threshold. */
+function useDesktopWindow(): boolean {
+  const query = `(min-width: ${DESKTOP_WINDOW}px)`;
+  const [desktop, setDesktop] = useState(() => typeof window !== 'undefined' && window.matchMedia?.(query).matches === true);
+  useEffect(() => {
+    const mq = window.matchMedia?.(query);
+    if (!mq) return;
+    const on = (): void => setDesktop(mq.matches);
+    on();
+    mq.addEventListener('change', on);
+    return () => mq.removeEventListener('change', on);
+  }, [query]);
+  return desktop;
+}
 
 /**
  * A modal sheet (the link check, the voice card's Original sheet): focus moves in (`initial`, else the
@@ -477,6 +495,8 @@ export function EmailFrame({ message, analysis, loadAttachment, directImages: di
   const buildTicket = loadImages && needsProxy ? ticket : null;
   const inlineImages = message.inlineImages;
 
+  const desktopWindow = useDesktopWindow();
+
   const result = useMemo(() => {
     const inline = new Map((inlineImages || []).map((i) => [i.contentId.toLowerCase(), i]));
     return buildSrcdoc(analysis.annotatedHtml, analysis.css, {
@@ -489,9 +509,17 @@ export function EmailFrame({ message, analysis, loadAttachment, directImages: di
       rtl: analysis.rtl,
       // img-src names the app's origin explicitly ('self' inside about:srcdoc is not dependable on WebKit).
       imageOrigin: typeof window !== 'undefined' ? window.location.origin : undefined,
+      // On a desktop window the sender's width breakpoints are judged as Gmail web judges them — against a
+      // desktop-sized window, not our message pane (a 690 px pane would get the phone layout); on phones,
+      // against the frame itself.
+      viewport: desktopWindow ? DESKTOP_VIEWPORT : undefined,
     });
-  }, [analysis.annotatedHtml, analysis.css, analysis.lang, analysis.rtl, theme, loadImages, directImages, buildTicket, inlineImages]);
-  const srcdoc = result.srcdoc;
+  }, [analysis.annotatedHtml, analysis.css, analysis.lang, analysis.rtl, theme, loadImages, directImages, buildTicket, inlineImages, desktopWindow]);
+  // Each built document carries its own number, so the frame can tell the new document from the one it
+  // replaces (both are about:srcdoc) and set it up as soon as it is interactive.
+  const builds = useRef(0);
+  const build = useMemo(() => ++builds.current, [result.srcdoc]); // eslint-disable-line react-hooks/exhaustive-deps
+  const srcdoc = useMemo(() => result.srcdoc.replace('<html', `<html data-fm-build="${build}"`), [result.srcdoc, build]);
 
   /**
    * Links (<a> and image-map <area>): opened outside, safely; a warning when text and destination disagree,
@@ -581,6 +609,7 @@ export function EmailFrame({ message, analysis, loadAttachment, directImages: di
       let left = Infinity;
       const sx = win.scrollX;
       for (const el of fixedEls) {
+        if (el.closest('[data-fm-scroll]')) continue;
         const r = el.getBoundingClientRect();
         if (r.width < 1 || r.height < 1) continue;
         if (r.right + sx > right) right = r.right + sx;
@@ -593,10 +622,49 @@ export function EmailFrame({ message, analysis, loadAttachment, directImages: di
       if (z >= 0.999) body.style.removeProperty('zoom');
       else body.style.setProperty('zoom', String(Math.floor(z * 1000) / 1000));
     };
+    // A wide DATA table (a bounce's "Message Hops", a report) scrolls sideways on its own instead of
+    // zooming the whole message down for it — Gmail shows the rest at full size. Only tables that hold
+    // under three quarters of the text, have rows of cells and no pictures: not a designed email's layout table.
+    const chars = (el: Element): number => (el.textContent || '').replace(/\s+/g, '').length;
+    const bodyChars = Math.max(1, chars(body));
+    const dataTables = fixedEls.filter((el): el is HTMLTableElement => {
+      if (el.tagName !== 'TABLE') return false;
+      const rows = (el as HTMLTableElement).rows;
+      if (rows.length < 2 || !Array.from(rows).some((r) => r.cells.length >= 3)) return false;
+      // no pictures: an image larger than an icon, or one whose size is not given (setup runs before
+      // images load, and a blocked image never has a natural size) — a product grid is layout, not data
+      if (Array.from(el.querySelectorAll('img')).some((i) => !(parseFloat(i.getAttribute('width') || '') <= 64))) return false;
+      return chars(el) < bodyChars * 0.75;
+    });
+    const scrollWideData = (avail: number): void => {
+      // together, the boxed tables stay under three quarters of the text (three 600 px sections of a
+      // designed email are its layout: the zoom shows them whole)
+      let boxed = Array.from(body.querySelectorAll('[data-fm-scroll]')).reduce((n, b) => n + chars(b), 0);
+      for (const t of dataTables) {
+        if (t.closest('[data-fm-scroll]')) continue;
+        // wider than the frame AND sticking out of its own container (a table inside a layout cell
+        // widens the cell: that is the layout's width, which the zoom handles); an inline parent
+        // (<font>, <span>) has no width of its own — its block container decides
+        const w = t.getBoundingClientRect().width;
+        if (w <= avail + 1) continue;
+        let parent = t.parentElement;
+        while (parent && parent !== body && /^(inline|contents)$/.test(win.getComputedStyle(parent).display)) parent = parent.parentElement;
+        if (!parent || w <= parent.clientWidth + 1) continue;
+        const c = chars(t);
+        if (boxed + c >= bodyChars * 0.75) continue;
+        boxed += c;
+        const box = doc.createElement('div');
+        box.setAttribute('data-fm-scroll', '');
+        box.style.cssText = 'overflow-x:auto;max-width:100%;';
+        t.parentNode?.insertBefore(box, t);
+        box.appendChild(t);
+      }
+    };
     const fitWidth = (): void => {
       body.style.removeProperty('zoom');
       const avail = root.clientWidth;
       if (avail <= 0) return;
+      if (dataTables.length && root.scrollWidth > avail + 1) scrollWideData(avail);
       const need = Math.max(root.scrollWidth, fixedWidth());
       if (need > avail + 1) {
         let z = Math.max(MIN_ZOOM, avail / need);
@@ -616,9 +684,23 @@ export function EmailFrame({ message, analysis, loadAttachment, directImages: di
       sizing.dir = 0;
       sizing.flips = 0;
     };
+    // An image whose width max-width:100% took down keeps its aspect ratio (its height attribute would
+    // otherwise squash it); the base CSS no longer forces height:auto on every image (icons sized by
+    // height alone stay that size, as in Gmail).
+    const sizedImages = Array.from(body.querySelectorAll<HTMLImageElement>('img[height]')).slice(0, MAX_FIT_ELEMENTS);
+    const keepRatio = (): void => {
+      for (const img of sizedImages) {
+        const w = parseFloat(img.getAttribute('width') || '');
+        if (!img.style.height && Number.isFinite(w) && img.clientWidth > 0 && img.clientWidth + 1 < w) img.style.height = 'auto';
+      }
+    };
     const measure = (): void => {
       if (disposed || frame.contentDocument !== doc || !doc.body) return;
+      keepRatio();
       if (theme !== 'native') fitWidth();
+      // the app theme reflows instead of zooming; whatever still can't (a wide table, a long URL in <pre>)
+      // scrolls sideways — never clipped
+      else root.style.overflowX = root.scrollWidth - root.clientWidth >= MAX_CLIPPED_OVERFLOW ? 'auto' : 'hidden';
       // In-flow content: the root's own box (a block formatting context root, so floats and collapsed margins count).
       const rs = win.getComputedStyle(root);
       const inFlow = Math.ceil(root.getBoundingClientRect().height + (parseFloat(rs.marginTop) || 0) + (parseFloat(rs.marginBottom) || 0));
@@ -815,22 +897,33 @@ export function EmailFrame({ message, analysis, loadAttachment, directImages: di
     // The email's own background picture (a gradient, an image) runs under the inset (visual.ts, `fm-painted`).
     // When its first box is an image at the very top (a logo that hangs from the top edge — Mix), it stays
     // flush, as Gmail shows it: no strip of the background above it.
-    if (body.classList.contains('fm-painted')) {
+    // Setup runs when the document is interactive, before images have loaded: an image with no size yet
+    // decides when it loads.
+    const flushTop = (): void => {
+      if (disposed || !body.classList.contains('fm-painted')) return;
       const inset = parseFloat(win.getComputedStyle(body).paddingTop) || 0;
       const walker = doc.createTreeWalker(body, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
       for (let n = walker.nextNode(), budget = 400; n && budget-- > 0; n = walker.nextNode()) {
         if (n.nodeType === Node.TEXT_NODE) {
           // visible text first: the inset stays
-          if (n.nodeValue?.trim() && n.parentElement?.getClientRects().length) break;
+          if (n.nodeValue?.trim() && n.parentElement?.getClientRects().length) return;
           continue;
         }
         if ((n as Element).localName !== 'img') continue;
-        const r = (n as Element).getBoundingClientRect();
-        if (r.width < 1 || r.height < 1) continue;
+        const img = n as HTMLImageElement;
+        const r = img.getBoundingClientRect();
+        if (r.width < 1 || r.height < 1) {
+          if (!img.complete && img.getAttribute('src')) {
+            img.addEventListener('load', flushTop, { once: true });
+            return;
+          }
+          continue;
+        }
         if (r.top <= inset + 1) body.style.setProperty('padding-top', '0', 'important');
-        break;
+        return;
       }
-    }
+    };
+    flushTop();
     const RO = (win as unknown as { ResizeObserver?: typeof ResizeObserver }).ResizeObserver ?? ResizeObserver;
     const ro = new RO(schedule);
     ro.observe(root);
@@ -853,10 +946,10 @@ export function EmailFrame({ message, analysis, loadAttachment, directImages: di
     later(1200);
   }, [srcdoc, theme, message.id, message.inlineImages, message.attachments, loadAttachment, onVerticalScroll, wireClicks]);
 
-  // Clicks are wired as soon as each srcdoc document is interactive: its load event waits for every image
-  // (proxied ones can take seconds), and until then a link would open straight from the sandbox, unchecked.
-  // When the new document replaces the old one isn't knowable here (it may already have, or not yet), so every
-  // document seen is wired (once — `wired`), until the load event has set up the one on screen.
+  // Each new document is set up as soon as it is interactive, not at its load event, which waits for every
+  // image (seconds on a slow proxy): until then its links would open straight from the sandbox, unchecked,
+  // and the frame would stay at its first height (a sliver of the email). Every document seen is wired
+  // (once — `wired`); the one this build made is also measured; its load event then only re-measures.
   useLayoutEffect(() => {
     const frame = ref.current;
     if (!frame) return;
@@ -867,7 +960,10 @@ export function EmailFrame({ message, analysis, loadAttachment, directImages: di
       const doc = frame.contentDocument;
       if (doc && doc.URL !== 'about:blank' && doc.readyState !== 'loading') {
         wireClicks(doc);
-        if (loaded.has(doc)) return;
+        if (doc.documentElement?.getAttribute('data-fm-build') === String(build) && doc.body) {
+          if (!loaded.has(doc)) onLoad();
+          return;
+        }
       }
       if (++frames < WIRE_POLL_FRAMES) raf = requestAnimationFrame(poll);
     };
@@ -875,7 +971,7 @@ export function EmailFrame({ message, analysis, loadAttachment, directImages: di
     return () => {
       if (raf) cancelAnimationFrame(raf);
     };
-  }, [srcdoc, wireClicks]);
+  }, [srcdoc, build, wireClicks, onLoad]);
 
   // The frame's own size (rotation, a narrower pane): measure again. Unmount: tear down, free the blobs.
   useEffect(() => {

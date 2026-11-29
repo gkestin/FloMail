@@ -50,7 +50,7 @@ export function unwrapRedirect(href: string): string {
  * (substack, ck.page, hs-sites, linkedin posts) or a shortener anyone can point anywhere (t.co, bit.ly):
  * a link through one of those is judged like any other.
  */
-const ESP_TRACKERS = /(^|\.)(list-manage\.com|mcsv\.net|sendgrid\.net|mandrillapp\.com|hubspotlinks\.com|mjt\.lu|rs6\.net|exct\.net|createsend\d*\.com|cmail\d+\.com|mailgun\.org|sparkpostmail\.com|klclick\d*\.com|convertkit-mail\d*\.com|mlsend\.com|customeriomail\.com|iterable\.com|awstrack\.me|pardot\.com|mktossl\.com|acemlna\.com|e2ma\.net)$/;
+const ESP_TRACKERS = /(^|\.)(list-manage\.com|mcsv\.net|sendgrid\.net|mandrillapp\.com|hubspotlinks\.com|mjt\.lu|rs6\.net|exct\.net|createsend\d*\.com|cmail\d+\.com|mailgun\.org|sparkpostmail\.com|klclick\d*\.com|convertkit-mail\d*\.com|mlsend\.com|customeriomail\.com|iterable\.com|awstrack\.me|pardot\.com|mktossl\.com|acemlna\.com|e2ma\.net|adobe-campaign\.com|campaign\.adobe\.com|neolane\.net|sfmc-content\.com|exacttarget\.com|bmetrack\.com)$/;
 
 /** example.co.uk → example.co.uk; mail.news.example.com → example.com (good enough for comparison). */
 export function registrableDomain(host: string): string {

@@ -492,5 +492,29 @@ add(
   ),
 );
 
+// 24 — A delivery-failure report (Outlook NDR style): a 548 px notice, then an 880 px "Message hops" data
+// table whose cells hold long unbreakable tokens. The table scrolls on its own; the notice is not zoomed.
+const HOP = (n, from, to) => `<tr><td>${n}</td><td>11/26/2026 9:0${n}:12 AM</td><td>${from}</td><td>${to}</td><td>Microsoft SMTP Server (version=TLS1_2, cipher=TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384)</td><td>${n} sec</td></tr>`;
+add(
+  '24-bounce-wide-table',
+  message(
+    base('Mail Delivery System <postmaster@outlook.example>', 'greg@example.com', 'Undeliverable: Agenda for Thursday', 'Thu, 26 Nov 2026 09:05:00 +0000', 'ndr24'),
+    leaf('text/html', `<html><head><style>.ndr{font-family:'Segoe UI',Arial,sans-serif;font-size:16px;color:#333}.hops th{background:#f2f2f2;text-align:left}</style></head><body>
+<div class="ndr" style="width:548px"><p style="font-size:21px;color:#c00" data-test="ndr-title">Your message to dana@unknown.example couldn't be delivered.</p>
+<p>dana wasn't found at unknown.example.</p><p style="font-size:21px">More info for email admins</p><p>Status code: 550 5.1.10. The recipient's address doesn't exist.</p></div>
+<p><b>Message hops</b></p>
+<table class="hops" width="880" border="1" cellspacing="0" cellpadding="4" data-test="hops"><tr bgcolor="#f2f2f2"><th>HOP</th><th>TIME (UTC)</th><th>FROM</th><th>TO</th><th>WITH</th><th>RELAY TIME</th></tr>
+${HOP(1, 'AB1PR00MB0001.namprd00.prod.outlook.example', 'AB1PR00MB0001.namprd00.prod.outlook.example')}${HOP(2, 'AB1PR00MB0001.namprd00.prod.outlook.example', 'CD2PR00MB0002.namprd00.prod.outlook.example')}${HOP(3, 'CD2PR00MB0002.namprd00.prod.outlook.example', 'EF3PR00MB0003.namprd00.prod.outlook.example')}</table>
+<p><b>Original message headers:</b></p>
+<pre style="white-space:pre">Received: from AB1PR00MB0001.namprd00.prod.outlook.example (2001:db8::12) by CD2PR00MB0002.namprd00.prod.outlook.example with HTTPS; Thu, 26 Nov 2026 09:04:58 +0000
+ARC-Seal: i=1; a=rsa-sha256; s=arcselector0000; d=microsoft.example; cv=none; b=Q2xh3nVbYkR8fNw0pL6tGm9sZcJ4uEaHd1oKqX7yWiTrBvFgAeMs5Ip2Cn
+Authentication-Results: dkim=none (message not signed) header.d=none;dmarc=none action=none header.from=example.com;
+Content-Type: text/plain; charset="us-ascii"
+Message-ID: &lt;agenda-thursday-0426@example.com&gt;
+Subject: Agenda for Thursday</pre>
+</body></html>`),
+  ),
+);
+
 for (const [name, text] of Object.entries(fixtures)) fs.writeFileSync(path.join(out, `${name}.eml`), text);
 console.log(`wrote ${Object.keys(fixtures).length} fixtures to ${path.relative(process.cwd(), out)}`);

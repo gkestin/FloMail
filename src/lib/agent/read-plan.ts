@@ -56,6 +56,9 @@ export interface ReadBlock {
   /** table: colspans parallel to `rows`, only when some cell spans more than one column. */
   spans?: number[][];
   src?: string;
+  /** image: the size the sender laid it out at (a 2×-resolution badge is shown at its design size). */
+  width?: number;
+  height?: number;
   rtl?: boolean;
 }
 
@@ -191,6 +194,8 @@ function toReadBlock(b: SpokenBlock): ReadBlock | null {
   }
   // https: through the image proxy; cid: from the message's inline parts (the reader resolves both)
   if (b.kind === 'image' && src?.src && /^(?:https?|cid):/i.test(src.src)) extras.src = src.src;
+  if (extras.src && src?.width && src.width >= 16) extras.width = Math.round(src.width);
+  else if (extras.src && src?.height && src.height >= 16) extras.height = Math.round(src.height);
   if (src?.rtl) extras.rtl = true;
   return { kind: b.kind, sentences, ...extras };
 }

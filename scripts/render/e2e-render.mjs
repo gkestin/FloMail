@@ -171,10 +171,31 @@ console.log('▶ links are checked before the images finish loading (fx:23)');
   const state = await f.evaluate(() => document.readyState);
   check('the frame is still waiting for its image (no load event yet)', state !== 'complete', state);
   check('its clicks are already wired', await f.evaluate(() => document.documentElement.hasAttribute('data-fm-wired')));
+  const h = await page.$eval('iframe[data-testid="fm-email-frame"]', (e) => e.getBoundingClientRect().height);
+  check('…and it is already sized to its content (not stuck at its first height)', h > 160, String(h));
   await a.click();
   await page.waitForTimeout(300);
   check('a mismatched link is checked before the frame has loaded', !!(await page.$('[role="dialog"][aria-label="Check this link"]')));
   await ctx.close();
+}
+
+console.log('▶ desktop pane: the sender\'s phone breakpoints are judged against a desktop window (fx:22)');
+{
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const page = await ctx.newPage();
+  await page.goto(`${server.url}/dev/render-lab?id=${encodeURIComponent('fx:22-partial-dark-styles')}&solo=thread&w=640&token=${token}`);
+  await page.waitForFunction(() => window.__fmLab?.ready === true, null, { timeout: 180_000 });
+  await page.waitForSelector('iframe[data-testid="fm-email-frame"]', { timeout: 30_000 });
+  await page.waitForTimeout(900);
+  const f = await (await page.$('iframe[data-testid="fm-email-frame"]')).contentFrame();
+  const pad = await f.evaluate(() => getComputedStyle(document.querySelector('.panel')).paddingTop);
+  check('a 640 px pane on a desktop window keeps the desktop layout (no max-width:600px rules)', pad === '24px', pad);
+  await ctx.close();
+  const phone = await open('fx:22-partial-dark-styles');
+  const fp = await (await phone.page.$('iframe[data-testid="fm-email-frame"]')).contentFrame();
+  const padPhone = await fp.evaluate(() => getComputedStyle(document.querySelector('.panel')).paddingTop);
+  check('…and a phone still gets the phone layout', padPhone === '16px', padPhone);
+  await phone.ctx.close();
 }
 
 console.log('▶ links (fx:13)');
@@ -272,6 +293,30 @@ for (const scheme of ['light', 'dark']) {
     check(`fx_07 (${scheme} OS): the paper behind the first line is light in pixels`, lums.every((l) => l >= 0.4), JSON.stringify(lums.map((l) => +l.toFixed(3))));
   }
   await ctx.close();
+}
+
+console.log('▶ a wide data table scrolls on its own; the notice above it is not zoomed (fx:24)');
+{
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const page = await ctx.newPage();
+  await page.goto(`${server.url}/dev/render-lab?id=${encodeURIComponent('fx:24-bounce-wide-table')}&solo=thread&w=760&token=${token}`);
+  await page.waitForFunction(() => window.__fmLab?.ready === true, null, { timeout: 180_000 });
+  await page.waitForSelector('iframe[data-testid="fm-email-frame"]', { timeout: 30_000 });
+  await page.waitForTimeout(900);
+  const f = await (await page.$('iframe[data-testid="fm-email-frame"]')).contentFrame();
+  const m = await f.evaluate(() => {
+    const box = document.querySelector('table.hops')?.parentElement;
+    return { zoom: parseFloat(document.body.style.zoom || '1'), boxed: !!box?.hasAttribute('data-fm-scroll'), scrolls: box ? box.scrollWidth > box.clientWidth : false, sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth };
+  });
+  check('the hops table is in its own scrolling box', m.boxed && m.scrolls, JSON.stringify(m));
+  check('the message is not zoomed for it (desktop pane, 548 px notice)', m.zoom === 1, String(m.zoom));
+  check('the frame itself does not scroll sideways', m.sw <= m.cw + 8, `${m.sw} > ${m.cw}`);
+  await ctx.close();
+  const phone = await open('fx:24-bounce-wide-table');
+  const fp = await (await phone.page.$('iframe[data-testid="fm-email-frame"]')).contentFrame();
+  const zp = await fp.evaluate(() => parseFloat(document.body.style.zoom || '1'));
+  check('on a phone the notice is zoomed only for its own 548 px (not to the floor)', zp > 0.6, String(zp));
+  await phone.ctx.close();
 }
 
 console.log('▶ partial dark styles under a dark OS (fx:22)');

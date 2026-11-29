@@ -79,7 +79,7 @@ export interface HtmlContext {
 const MAX_BLOCKS = 4000;
 
 const DROP_TAGS = new Set(['script', 'iframe', 'frame', 'frameset', 'object', 'embed', 'applet', 'svg', 'math', 'canvas', 'template', 'audio', 'video', 'source', 'track', 'input', 'select', 'textarea', 'option', 'optgroup', 'datalist', 'meter', 'progress', 'base', 'link', 'meta', 'title', 'portal', 'dialog', 'noembed', 'noframes', 'noscript', 'param', 'xml']);
-const UNWRAP_TAGS = new Set(['form', 'button', 'label', 'fieldset', 'legend', 'output', 'font-face', 'blink', 'marquee', 'nobr']);
+const UNWRAP_TAGS = new Set(['form', 'label', 'fieldset', 'legend', 'output', 'font-face', 'blink', 'marquee', 'nobr']);
 const URL_ATTRS = new Set(['href', 'src', 'action', 'formaction', 'background', 'poster', 'cite', 'longdesc', 'lowsrc', 'dynsrc', 'xlink:href', 'srcset', 'data']);
 
 function badUrl(v: string): boolean {
@@ -97,7 +97,8 @@ function badUrl(v: string): boolean {
  * not yet judged counts as hidden (fail closed) and the sheet is flagged unverified.
  */
 function hiddenEl(el: PElement, sheet?: HideSheet): boolean {
-  if (el.attrs.some((a) => a.name === 'hidden')) return true;
+  // `hidden`, and a `popover` (the browser's own sheet hides it until it is opened — never, in a frame without scripts)
+  if (el.attrs.some((a) => a.name === 'hidden' || a.name === 'popover')) return true;
   const st = computed(el, sheet);
   if (sheet?.budget.exhausted) return true;
   if (hidesElement(st)) return true;
@@ -120,6 +121,22 @@ function hiddenEl(el: PElement, sheet?: HideSheet): boolean {
   }
   if (el.tagName !== 'img' && !el.attrs.some((a) => a.name === 'width') && effFont(el, sheet) < 4 && !readableBelow(el, sheet)) return true;
   return false;
+}
+
+/** The text of a <pre> as laid out: its own line breaks and <br>s, nothing the reader can't see. */
+function preText(el: PElement): string {
+  let out = '';
+  const stack: PNode[] = [...el.childNodes].reverse();
+  while (stack.length) {
+    const n = stack.pop() as PNode;
+    if (isText(n)) {
+      if (!tinyText(n)) out += n.value;
+    } else if (isElement(n)) {
+      if (n.tagName === 'br') out += '\n';
+      else if (!unseen(n)) for (let i = n.childNodes.length - 1; i >= 0; i--) stack.push(n.childNodes[i]);
+    }
+  }
+  return out;
 }
 
 function hasOwnText(el: PElement): boolean {
@@ -314,6 +331,14 @@ function clean(doc: PDocument): { css: string[]; colorScheme?: string; trackers:
       }
       if (tag === 'img' && isTrackingImage(node)) {
         trackers++;
+        // An invisible image that holds a box open (Mix's "padding-top:75%" spacer behind a video
+        // thumbnail) keeps its box — without its request; a plain pixel goes
+        if (/padding(-top|-bottom)?\s*:\s*[\d.]+%|(^|;)\s*width\s*:\s*100%/i.test(attr(node, 'style') || '')) {
+          node.attrs = node.attrs.filter((a) => /^(style|width|height|class|id|border|align)$/i.test(a.name) && !(a.name === 'style' && /expression\s*\(|javascript:|behavior\s*:|-moz-binding|url\s*\(/i.test(a.value)));
+          setAttr(node, 'alt', '');
+          setAttr(node, ZONE, 'technical');
+          continue;
+        }
         drop.add(node);
         continue;
       }
@@ -328,6 +353,17 @@ function clean(doc: PDocument): { css: string[]; colorScheme?: string; trackers:
         return true;
       });
       visit(node);
+      if (tag === 'button') {
+        // a styled call to action (Apple's "Turn Off Renewal Receipt Emails"): keep its box, not its behaviour
+        const n = node as unknown as { tagName: string; nodeName: string };
+        n.tagName = 'span';
+        n.nodeName = 'span';
+        node.attrs = node.attrs.filter((a) => !/^(type|name|value|form|disabled|autofocus|popover)/i.test(a.name));
+        // its box comes from a zero-specificity base rule (visual.ts), so the sender's own classes
+        // (.btn{display:block}, .x{display:none}) still decide — and the analysis sees them
+        setAttr(node, 'data-fm-button', '');
+        continue;
+      }
       if (UNWRAP_TAGS.has(tag) || tag.includes(':')) flat.add(node); // o:p, w:*, st1:* — keep the text
     }
     if (!drop.size && !flat.size) return;
@@ -988,7 +1024,7 @@ function walkBlocks(root: PElement, rules: HideSheet): MailBlock[] {
     }
     if (tag === 'pre') {
       bb.flush();
-      const text = textContent(el).replace(/\r/g, '').replace(/^\n/, '').trimEnd();
+      const text = preText(el).replace(/\r/g, '').replace(/^\n/, '').trimEnd();
       if (text.trim()) bb.push({ kind: 'code', zone: z, text });
       return;
     }

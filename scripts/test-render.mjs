@@ -513,6 +513,87 @@ await test('every email preview and every text for the model come from the one m
   assert.deepEqual(offenders, [], `HTML flattened outside the mail pipeline: ${offenders.join(', ')}`);
 });
 
+// ── side by side with Gmail (57 real threads): what that comparison found ─────
+await test('Gmail comparison: list footers, invite once, wrapping headers, buttons, receipts, closing lines', async () => {
+  const b64 = (t) => Buffer.from(t).toString('base64url');
+  const part = (mimeType, text, headers = []) => ({ mimeType, filename: '', headers: [{ name: 'Content-Type', value: `${mimeType}; charset=utf-8` }, ...headers], body: { data: b64(text), size: text.length } });
+  const msg = (payload) => ({ id: 'gc', threadId: 'gc', labelIds: [], payload: { ...payload, headers: [{ name: 'From', value: 'List <list@example.org>' }, { name: 'Subject', value: 'Seminar' }, ...(payload.headers || [])] } });
+  // Mailman adds its footer as its own text/plain part after the HTML: shown (as Gmail does), never read
+  const mailman = parseGmailMessage(msg({ mimeType: 'multipart/mixed', headers: [{ name: 'Content-Type', value: 'multipart/mixed; boundary=x' }], parts: [
+    { mimeType: 'multipart/alternative', filename: '', headers: [], parts: [part('text/plain', 'Talk at 4 in Jefferson 250.'), part('text/html', '<p>Talk at 4 in Jefferson 250.</p>')] },
+    part('text/plain', '_______________________________________________\nPhysics mailing list -- physics@lists.example.edu\nTo unsubscribe send an email to physics-leave@lists.example.edu'),
+  ] }));
+  assert.match(mailman.bodyHtml, /physics-leave@lists\.example\.edu/);
+  const said = buildReadPlan({ id: 'gc', messages: [mailman] }).messages[0].blocks.flatMap((b) => b.sentences).join(' ');
+  assert.match(said, /Talk at 4/);
+  assert.doesNotMatch(said, /unsubscribe|mailing list/i);
+  // Google's invite: the text/calendar alternative and the attached invite.ics are one attachment
+  const ics = 'BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nSUMMARY:Sync\r\nDTSTART:20261201T150000Z\r\nDTEND:20261201T160000Z\r\nEND:VEVENT\r\nEND:VCALENDAR';
+  const inv = parseGmailMessage(msg({ mimeType: 'multipart/mixed', headers: [{ name: 'Content-Type', value: 'multipart/mixed; boundary=y' }], parts: [
+    { mimeType: 'multipart/alternative', filename: '', headers: [], parts: [part('text/plain', 'Invitation'), part('text/html', '<p>Invitation</p>'), { mimeType: 'text/calendar', filename: 'invite.ics', headers: [{ name: 'Content-Type', value: 'text/calendar; charset=UTF-8; method=REQUEST' }], body: { attachmentId: 'cal1', size: ics.length } }] },
+    { mimeType: 'application/ics', filename: 'invite.ics', headers: [{ name: 'Content-Type', value: 'application/ics; name="invite.ics"' }, { name: 'Content-Disposition', value: 'attachment; filename="invite.ics"' }], body: { attachmentId: 'ics1', size: ics.length } },
+  ] }));
+  assert.equal(inv.attachments.filter((a) => /invite\.ics/.test(a.filename)).length, 1);
+  // Outlook's invite has only the text/calendar part: that one is listed
+  const outlook = parseGmailMessage(msg({ mimeType: 'multipart/alternative', headers: [{ name: 'Content-Type', value: 'multipart/alternative; boundary=z' }], parts: [
+    part('text/plain', 'Invitation'), part('text/html', '<p>Invitation</p>'),
+    { mimeType: 'text/calendar', filename: 'invite.ics', headers: [{ name: 'Content-Type', value: 'text/calendar; charset="utf-8"; method=REQUEST' }], body: { attachmentId: 'cal2', size: ics.length } },
+  ] }));
+  assert.deepEqual(outlook.attachments.map((a) => a.filename), ['invite.ics']);
+  assert.ok(!('invitation' in outlook.attachments[0]));
+  // a bounce's raw headers in white-space:pre wrap instead of zooming the message down
+  assert.match(css.sanitizeDeclarations('white-space:pre;font-family:monospace'), /white-space:pre-wrap/);
+  assert.match(css.sanitizeDeclarations('white-space:nowrap'), /white-space:nowrap/);
+  // a styled <button> keeps its box (Apple's "Turn Off Renewal Receipt Emails")
+  const { analyzeHtml } = await load('src/lib/mail/html.ts');
+  const btn = analyzeHtml('<p><a href="https://example.com/x"><button style="background:#0071e3;color:#fff;padding:8px 14px" type="submit">Turn Off Emails</button></a></p>').annotatedHtml;
+  assert.match(btn, /<span[^>]*data-fm-button[^>]*>Turn Off Emails/);
+  assert.match(btn, /style="background:#0071e3/);
+  // …a box from a zero-specificity rule: the sender's own classes still win (a class-hidden one stays hidden, unread)
+  const { baseCss: base0 } = await load('src/lib/mail/visual.ts');
+  assert.match(base0('paper'), /:where\(\[data-fm-button\]\)\{display:inline-block;box-sizing:border-box;max-width:100%\}/);
+  const hiddenBtn = analyzeMessage({ id: 'hb', body: '', bodyHtml: '<style>.x{display:none}</style><p>Your receipt is attached.</p><p><button class="x">Secret call to action</button></p>' });
+  assert.ok(!hiddenBtn.blocks.some((b) => /Secret call/.test(b.text) && (b.zone === 'body')), JSON.stringify(hiddenBtn.blocks));
+  // a popover is hidden by the browser's own sheet: never read (review 3)
+  const pop = buildReadPlan({ id: 'po', messages: [{ id: 'po', body: '', bodyHtml: '<p>Your parcel ships today.</p><div popover>Popover hidden words</div>', subject: 's', from: { name: 'Shop', email: 'shop@x.example' }, to: [], date: '' }] }).messages[0].blocks.flatMap((b) => b.sentences).join(' ');
+  assert.doesNotMatch(pop, /Popover hidden/);
+  assert.doesNotMatch(btn, /<button|type="submit"/);
+  // a receipt's 12-digit document number is a value, not a dial-in line; a label whose value is the
+  // reader's own address is not said, and doesn't run into the next paragraph
+  const receipt = buildReadPlan({ id: 'rc', messages: [{ id: 'rc', body: '', bodyHtml: '<div><p>Order ID:</p><p>MLB4X7Q2KT</p></div><div><p>Document:</p><p>123456789012</p></div><div><p>Apple Account:</p><p>greg@example.com</p></div><p>Save 3% on all your purchases with the card.</p>', subject: 'Your receipt', from: { name: 'Shop', email: 'no_reply@shop.example' }, to: [{ name: 'Greg', email: 'greg@example.com' }], date: '' }] }).messages[0].blocks.flatMap((b) => b.sentences);
+  assert.ok(receipt.some((t) => /^Document: 123456789012/.test(t)), receipt.join(' | '));
+  assert.ok(!receipt.some((t) => /Apple Account/.test(t)), receipt.join(' | '));
+  // …but "Office: / Cell:" under a name are a signature's labels (review 3)
+  const sig = analyzeMessage({ id: 'sg', body: '', bodyHtml: '<p>Thanks for the update, I will send the contract tomorrow.</p><p>John Smith</p><p>Director, Acme Corp</p><p>Office:</p><p>+1 617 555 0101</p><p>Cell:</p><p>+1 617 555 0199</p><p>john@acme.example</p>', from: { name: 'John Smith', email: 'john@acme.example' } });
+  assert.ok(sig.blocks.filter((b) => /Office:|Cell:|Director/.test(b.text)).every((b) => b.zone === 'signature'), JSON.stringify(sig.blocks.map((b) => [b.zone, b.text])));
+  // "Thank You." followed straight by more of the notice is a closing line, not a sign-off
+  const notice = analyzeMessage({ id: 'nt', body: 'Please do not reply to this email.\n\nThank You.\n\nNeed instructions on approving time in the portal?  Click here for a detailed work instruction:\nhttps://training.example.edu/x\n\nVisit the Employee and Manager Group to view a complete set of self service work instructions:\nhttps://training.example.edu/y\n', bodyHtml: '' });
+  assert.ok(notice.blocks.filter((b) => /Need instructions|Visit the Employee/.test(b.text)).every((b) => b.zone === 'body'), JSON.stringify(notice.blocks.map((b) => b.zone)));
+  // a <pre> keeps its <br> line breaks (a receipt's "Payment Method(s)" / card line)
+  const pre = analyzeMessage({ id: 'pr', body: '', bodyHtml: '<pre>Payment Method(s)<br>Visa *1234    $20.31</pre>' });
+  assert.ok(pre.blocks.some((b) => /Payment Method\(s\)\n/.test(b.text)), JSON.stringify(pre.blocks));
+  // desktop: the sender's width breakpoints are judged against a desktop window, as Gmail web does
+  assert.equal(css.atViewportWidth('@media only screen and (max-width:699px)', 800), null);
+  assert.equal(css.atViewportWidth('@media screen and (min-width:600px)', 800), '@media screen');
+  assert.equal(css.atViewportWidth('@media (max-width: 480px), print', 800), '@media print');
+  assert.equal(css.atViewportWidth('@media (prefers-reduced-motion: reduce)', 800), '@media (prefers-reduced-motion: reduce)');
+  assert.doesNotMatch(css.sanitizeStylesheet('@media (max-width:699px){.col{width:100%!important}}', undefined, 0, 'light', 800), /\.col/);
+  assert.match(css.sanitizeStylesheet('@media (max-width:699px){.col{width:100%!important}}'), /\.col/);
+  // designed mail: images in layout cells keep their size (no percentage max-width, no forced height:auto)
+  const { baseCss } = await load('src/lib/mail/visual.ts');
+  const paperCss = baseCss('paper');
+  assert.doesNotMatch(paperCss, /(^|\n)img\{max-width:100%\}|height:auto\}/);
+  assert.match(paperCss, /img:not\(td img\)\{max-width:100%\}/);
+  assert.match(paperCss, /box-sizing:border-box!important/);
+  assert.match(baseCss('native'), /(^|\n)img\{max-width:100%\}/);
+  // reader views show a 2×-resolution picture at the width the sender laid it out at
+  const pic = buildReadPlan({ id: 'im', messages: [{ id: 'im', body: '', bodyHtml: '<p>Get the app to keep scrolling</p><p><img src="https://cdn.example.com/badge.png" width="163" height="48" alt="Seasonal photo of the harbour"></p>', subject: 's', from: { name: 'Mix', email: 'hi@mix.example' }, to: [], date: '' }] }).messages[0].blocks.find((b) => b.kind === 'image');
+  assert.ok(pic, 'image block');
+  assert.equal(pic.width, 163);
+  const tall = buildReadPlan({ id: 'im2', messages: [{ id: 'im2', body: '', bodyHtml: '<p>Get the app to keep scrolling</p><p><img src="https://cdn.example.com/badge.png" height="48" alt="Seasonal photo of the harbour"></p>', subject: 's', from: { name: 'Mix', email: 'hi@mix.example' }, to: [], date: '' }] }).messages[0].blocks.find((b) => b.kind === 'image');
+  assert.equal(tall?.height, 48);
+});
+
 // ── performance ─────────────────────────────────────────────────────────────
 await test('performance: a 150 KB newsletter (1,000+ nested tables) analyzes in < 250 ms cold and memoizes', () => {
   const cell = '<td style="padding:8px;font-family:Arial;color:#333"><p style="margin:0 0 8px">Lorem ipsum dolor sit amet, consectetur adipiscing elit. Sed do eiusmod tempor.</p><a href="https://x.example/a" style="background:#c00;color:#fff;padding:10px 20px;display:inline-block">Shop</a></td>';
