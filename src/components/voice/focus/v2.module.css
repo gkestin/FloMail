@@ -506,8 +506,8 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  margin: 6px 0 4px;
+  column-gap: 16px;
+  margin: 10px 0 4px;
 }
 .ebodyAfter > div {
   margin: 0;

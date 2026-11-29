@@ -191,6 +191,10 @@ canvas {
 .fm-reader p[data-kind='list_item'] { position: relative; padding-left: 20px; margin-bottom: 6px; }
 .fm-reader p[data-kind='list_item'] .fm-rmark { position: absolute; left: 2px; top: 0; color: var(--t3, rgba(255,255,255,.45)); font-variant-numeric: tabular-nums; }
 .fm-reader p[data-kind='note'] { color: var(--t3, rgba(255,255,255,.55)); font-style: italic; font-size: 0.94em; }
+/* a button (its label as a link chip) and a link warning ("Careful: …", amber like the suspicious chip) */
+.fm-reader p[data-kind='note'][data-button='1'] { font-style: normal; font-size: inherit; }
+.fm-reader p[data-kind='note'][data-button='1'] .fm-rlink { font-size: 0.94em; padding: 2px 8px; }
+.fm-reader p[data-kind='note'][data-warn='1'] { font-style: normal; color: #fbbf24; }
 .fm-reader p[data-kind='attachment'] { color: var(--t3, rgba(255,255,255,.5)); font-size: 14px; }
 .fm-reader p[data-kind='table'] { color: var(--t2, rgba(255,255,255,.75)); font-size: 0.94em; margin-bottom: 6px; }
 .fm-reader p[data-kind='image'] { color: var(--t3, rgba(255,255,255,.55)); font-size: 0.9em; }

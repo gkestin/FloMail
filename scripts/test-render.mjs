@@ -221,6 +221,23 @@ await test('agent text: structure kept, boilerplate dropped, quotes as > lines, 
   assert.equal(readerText(fixture('02-gmail-reply-chain')), "Sounds good. I'll send the slides by Friday.\n\nDana");
 });
 
+await test('voice v2 seams: the summarizer sees an images-only promo\'s pictures; a button note carries its link; invitation subjects lose their time tail', async () => {
+  const intro = await load('src/lib/agent/intro-text.ts');
+  const promo = fixture('16-images-only-promo');
+  assert.equal(readerText(promo), '', 'the reader text of an images-only promo is empty');
+  assert.match(intro.readerText(promo), /^\[image: Black Friday — up to 60% off everything\.?\]\n\[image: TVs from \$199\.?\]/);
+  assert.equal(intro.readerText(fixture('02-gmail-reply-chain')), "Sounds good. I'll send the slides by Friday.\n\nDana", 'mail with text: the pipeline\'s reader text, unchanged');
+  const plan = buildReadPlan({ id: 'n', messages: [fixture('06-newsletter-layout')] }, { which: 'latest' });
+  const button = plan.messages[0].blocks.find((b) => b.kind === 'note' && /^Button: /.test(b.sentences[0]));
+  assert.ok(button && /^https:\/\/click\.beanmail\.example\//.test(button.href), JSON.stringify(button));
+  assert.ok(plan.messages[0].blocks.every((b) => !b.href || b.kind === 'note'), 'only button notes carry an href');
+  const { stripInviteTail, cleanSubject } = await load('src/lib/intelligence/heuristics.ts');
+  assert.equal(stripInviteTail('Invitation: Grant proposal check-in @ Tue Dec 1, 2026 3pm - 3:30pm (EST) (greg@example.com)'), 'Invitation: Grant proposal check-in');
+  assert.equal(stripInviteTail('Updated invitation: Lunch @ Cafe @ Mon Dec 7, 2026 12pm (greg@x.com)'), 'Updated invitation: Lunch @ Cafe');
+  assert.equal(stripInviteTail('Meet @ 5 maybe'), 'Meet @ 5 maybe', 'not an invitation: unchanged');
+  assert.equal(cleanSubject('Re: Accepted: Sync @ Weekly from 10am to 10:30am on Monday (EST) (dana@x.org)'), 'Accepted: Sync');
+});
+
 // ── calendar ────────────────────────────────────────────────────────────────
 await test('calendar: TZID, Windows zones, all-day, UTC, duration, recurrence', () => {
   const base = (body) => `BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\n${body}\r\nEND:VEVENT\r\nEND:VCALENDAR`;

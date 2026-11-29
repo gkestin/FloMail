@@ -56,6 +56,8 @@ export interface ReadBlock {
   /** table: colspans parallel to `rows`, only when some cell spans more than one column. */
   spans?: number[][];
   src?: string;
+  /** note "Button: …": where the button goes (the reader shows it as a link chip with its label). */
+  href?: string;
   /** image: the size the sender laid it out at (a 2×-resolution badge is shown at its design size). */
   width?: number;
   height?: number;
@@ -196,6 +198,7 @@ function toReadBlock(b: SpokenBlock): ReadBlock | null {
   if (b.kind === 'image' && src?.src && /^(?:https?|cid):/i.test(src.src)) extras.src = src.src;
   if (extras.src && src?.width && src.width >= 16) extras.width = Math.round(src.width);
   else if (extras.src && src?.height && src.height >= 16) extras.height = Math.round(src.height);
+  if (b.kind === 'note' && src?.kind === 'button' && src.href && /^https?:/i.test(src.href) && /^Button: /.test(sentences[0] || '')) extras.href = src.href;
   if (src?.rtl) extras.rtl = true;
   return { kind: b.kind, sentences, ...extras };
 }

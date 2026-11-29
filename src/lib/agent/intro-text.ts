@@ -9,6 +9,8 @@ import { spokenDay } from './mail-dates';
 import { numberWord } from './speech-policy';
 import { clipText, messageBodyText, plainLabel, sentMessages, stripQuotedAndSignature } from './text';
 import { readerText as mailReaderText } from '@/lib/mail/text';
+import { analyzeMessage } from '@/lib/mail/analyze';
+import { isMeaninglessAlt } from '@/lib/mail/lexicon';
 import type { BriefItem, EmailSummary, SummarySentence, ThreadReadState } from './types';
 
 /** Moved to text.ts (shared with the client through read-plan.ts); re-exported for existing importers. */
@@ -79,7 +81,14 @@ export function readStateOf(thread: Pick<EmailThread, 'messages'>, userEmail: st
  */
 export function readerText(m: Pick<EmailMessage, 'body' | 'bodyHtml'> & Partial<Pick<EmailMessage, 'id' | 'subject' | 'from' | 'listUnsubscribe'>>): string {
   try {
-    return mailReaderText(m).trim();
+    const text = mailReaderText(m).trim();
+    if (text) return text;
+    // Images only (a promo that is all pictures): what the pictures say, so the summary is not the subject alone.
+    return analyzeMessage(m)
+      .blocks.filter((b) => (b.zone === 'body' || b.zone === 'forward') && b.kind === 'image' && b.alt && !isMeaninglessAlt(b.alt))
+      .map((b) => `[image: ${(b.alt as string).trim()}]`)
+      .join('\n')
+      .slice(0, 2000);
   } catch {
     return stripQuotedAndSignature(messageBodyText(m)).trim();
   }

@@ -18,8 +18,12 @@ import { introLine } from './speech-policy';
 import { warmThread } from './thread-cache';
 import type { AgentContext, EmailSummary, InboxBrief, ThreadReadState } from './types';
 
-/** v2: the record holds the triage summary (VOICE-UX-V2 §12.7); a record without it is rewritten by the next ensureIntros. */
-export const INTRO_VERSION = 2;
+/**
+ * v2: the record holds the triage summary (VOICE-UX-V2 §12.7); a record without it is rewritten by the next ensureIntros.
+ * v3: summaries are made from the mail pipeline's reader text (src/lib/mail/text.ts): v2 records were made from the old
+ * flattening (stylesheet text, raw URLs), and their quotes may not be found in the reader the screen now shows.
+ */
+export const INTRO_VERSION = 3;
 
 export interface ThreadIntro {
   lastMessageId: string;

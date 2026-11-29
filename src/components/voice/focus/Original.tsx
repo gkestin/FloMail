@@ -43,12 +43,24 @@ export function OriginalSheet({ message, subject, onClose }: { message: EmailMes
   );
 }
 
-/** "Original" as a quiet button (icon + hairline outline) — never the emphasized control. */
+/**
+ * "Original ›" as a quiet text control (T3, like "1 earlier ›") — never the emphasized control, and no eye
+ * icon (the eye is the Brief / Full toggle's).
+ */
 export function OriginalButton({ label = 'Original', onClick, disabled, testId = 'vf-original' }: { label?: string; onClick: () => void; disabled?: boolean; testId?: string }) {
   return (
-    <button className={s.origBtn} onClick={onClick} disabled={disabled} data-testid={testId} title="The email as sent">
-      <Icon name="eye" small />
+    <button
+      className={s.origBtn}
+      onClick={(e) => {
+        e.stopPropagation(); // the card's body tap opens the reading view
+        onClick();
+      }}
+      disabled={disabled}
+      data-testid={testId}
+      title="The email as sent"
+    >
       {label}
+      <Icon name="chevR" small />
     </button>
   );
 }

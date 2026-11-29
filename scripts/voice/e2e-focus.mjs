@@ -26,6 +26,7 @@ import { startNextDev } from './e2e-server.mjs';
 import { completeToolsFixture, loadToolsFixture, toolsMail } from './e2e-tools.mjs';
 import { toolsScenarios } from './e2e-tools-scenarios.mjs';
 import { v2Scenarios } from './e2e-v2-scenarios.mjs';
+import { prepareTour, tourScenarios } from './e2e-v2-tour.mjs';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
@@ -1165,6 +1166,9 @@ const scenarios = [
 
 scenarios.push(...toolsScenarios({ sleep, trace, waitTrace, turnsDone, shot, framesOk }));
 scenarios.push(...v2Scenarios({ sleep, trace, waitTrace, turnsDone, shot, framesOk, heardAt, sentenceHeardTimes }));
+// v2 × the mail pipeline: the render fixtures, parsed and planned by the real code.
+await prepareTour();
+scenarios.push(...tourScenarios({ sleep, trace, waitTrace, turnsDone, shot }));
 
 // ── main ───────────────────────────────────────────────────────────────────────
 const server = await startNextDev(work);

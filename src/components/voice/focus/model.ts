@@ -8,6 +8,7 @@ import type { ItemHeader } from '@/lib/agent/types';
 import { buildReadPlan, type ReadPlan } from '@/lib/agent/read-plan';
 import type { VoiceCard } from '@/lib/agent/view-model';
 import { readerText } from '@/lib/mail/text';
+import { stripInviteTail } from '@/lib/intelligence/heuristics';
 
 /** Average speaking rate the "Read · 25 s" estimate uses (words per minute at 1.0×). */
 export const READ_WPM = 165;
@@ -142,7 +143,7 @@ export function cardModel(threadId: string, card: VoiceCard | null, thread: Emai
     color: avatarColor(header?.from.email ?? latest?.from?.email ?? senderName),
     time: timeLabel(date, now),
     count,
-    subject: header?.subject ?? thread?.subject ?? listThread?.subject ?? '(no subject)',
+    subject: stripInviteTail(header?.subject ?? thread?.subject ?? listThread?.subject ?? '(no subject)'),
     unread: header?.unread ?? !(thread ?? listThread)?.isRead,
     starred: header?.starred ?? !!(thread ?? listThread)?.labels?.includes('STARRED'),
     attachments: header?.hasAttachments ? Math.max(1, latest?.attachments?.length ?? 1) : 0,

@@ -9,6 +9,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { AttentionMode } from '@/lib/agent/types';
 import type { TranscriptItem, VoiceDoneEntry, VoiceTrace } from '@/lib/agent/view-model';
 import { SNOOZE_OPTIONS, type SnoozeOptionId } from '@/lib/snooze-options';
+import { stripInviteTail } from '@/lib/intelligence/heuristics';
 import { Icon } from './icons';
 import { ACTION_LABEL, ACTION_PROGRESS, type ActionId, type ActionSet } from './model';
 import { SLOW_MS } from './Dock';
@@ -240,7 +241,7 @@ export function Rail({ items, current, doneCount, onOpen, onDone }: { items: Rai
         {items.map((it) => (
           <button key={it.threadId} className={[s.it, it.threadId === current ? s.itCur : '', it.handled ? s.itDone : ''].join(' ')} onClick={() => onOpen(it.threadId)} aria-current={it.threadId === current ? 'true' : undefined}>
             <div className={s.itN}>{it.name}</div>
-            <div className={s.itS}>{it.subject}</div>
+            <div className={s.itS}>{stripInviteTail(it.subject)}</div>
           </button>
         ))}
       </div>

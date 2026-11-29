@@ -67,7 +67,16 @@ export function firstName(addr: { name?: string; email: string }): string {
 }
 
 export function cleanSubject(subject: string): string {
-  return (subject || '').replace(/^\s*((re|fwd?|fw|aw|wg)\s*:\s*)+/i, '').trim() || '(no subject)';
+  return stripInviteTail((subject || '').replace(/^\s*((re|fwd?|fw|aw|wg)\s*:\s*)+/i, '').trim()) || '(no subject)';
+}
+
+/**
+ * Calendar subjects carry the time and the invitee ("Invitation: Grant check-in @ Tue Dec 1, 2026 3pm -
+ * 3:30pm (EST) (greg@example.com)") → "Invitation: Grant check-in". The invitation card and the spoken
+ * note say the time; the subject line only needs what it is. Only invitation-shaped subjects change.
+ */
+export function stripInviteTail(subject: string): string {
+  return subject.replace(/^((?:Updated )?invitation|Canceled event|Cancelled event|Accepted|Declined|Tentatively accepted)((?: with note)?:\s*)(.+)\s+@\s+[^@]*\d[^@]*?(?:\s+\([^()]*@[^()]*\))?$/i, '$1$2$3');
 }
 
 /** Short spoken form of a subject: ≤ maxWords words, no prefixes. */

@@ -207,7 +207,7 @@ function linkChip(raw: string): Chip | null {
 const AMBER_CHIP = { color: '#fbbf24', borderColor: 'rgba(245,158,11,.6)' } as const;
 
 /** One URL as a "host ↗" chip; a suspicious one is amber and opens through the link check (as in the frame). */
-function LinkChip({ chip }: { chip: Chip }) {
+function LinkChip({ chip, label }: { chip: Chip; label?: string }) {
   const [checking, setChecking] = useState(false);
   const anchor = useRef<HTMLAnchorElement>(null);
   const close = useCallback(() => setChecking(false), []);
@@ -235,7 +235,7 @@ function LinkChip({ chip }: { chip: Chip }) {
           if (e.button === 1 && chip.check) open(e);
         }}
       >
-        {chip.host}
+        {label ?? chip.host}
         <span aria-hidden="true"> ↗</span>
       </a>
       {checking && chip.check && (
@@ -269,6 +269,13 @@ export function SentenceText({ text }: { text: string }): ReactNode {
   return <>{out}</>;
 }
 
+/** A designed email's button ("Button: Shop new arrivals." when heard): its label as a link chip, to where it goes. */
+function ButtonChip({ href, text }: { href: string; text: string }) {
+  const chip = linkChip(href);
+  const label = text.replace(/^Button: /, '').replace(/\.$/, '');
+  return chip ? <LinkChip chip={chip} label={label} /> : <>{text}</>;
+}
+
 function Sentences({ b, bi, only, sentenceKey, sentenceClass }: { b: ReadBlock; bi: number; only?: number[]; sentenceKey: ReaderBlocksProps['sentenceKey']; sentenceClass?: string }) {
   const shown = only ?? b.sentences.map((_, si) => si);
   return (
@@ -276,7 +283,7 @@ function Sentences({ b, bi, only, sentenceKey, sentenceClass }: { b: ReadBlock; 
       {shown.map((si, i) => (
         <span key={si}>
           <span className={sentenceClass} data-s={sentenceKey(bi, si)}>
-            <SentenceText text={b.sentences[si]} />
+            {si === 0 && b.href ? <ButtonChip href={b.href} text={b.sentences[0]} /> : <SentenceText text={b.sentences[si]} />}
           </span>
           {i < shown.length - 1 ? ' ' : ''}
         </span>
@@ -388,7 +395,10 @@ export function tableSentenceRows(sentences: string[], rows: string[][], header?
 
 const NUMERIC = (c: string): boolean => /\d/.test(c) && !/\p{L}{2,}/u.test(c);
 
-function ReaderTable({ b, bi, rowOf, sentenceKey, sentenceClass }: { b: ReadBlock; bi: number; rowOf: (number | null)[] | null; sentenceKey: ReaderBlocksProps['sentenceKey']; sentenceClass?: string }) {
+/** The spoken shape of a table ("A table, 6 rows by 3 columns: Item, Qty, Price."): heard, never shown as text. */
+const TABLE_SHAPE = /^A table, \d+ rows? by \d+ columns?\b/;
+
+function ReaderTable({ b, bi, rowOf, shape, sentenceKey, sentenceClass }: { b: ReadBlock; bi: number; rowOf: (number | null)[] | null; shape?: number; sentenceKey: ReaderBlocksProps['sentenceKey']; sentenceClass?: string }) {
   const rows = b.rows || [];
   const width = Math.max(1, ...rows.map((r) => r.length));
   // Amount columns are right-aligned; a short row (a "Subtotal" / "Total" line, whose label spanned
@@ -399,14 +409,19 @@ function ReaderTable({ b, bi, rowOf, sentenceKey, sentenceClass }: { b: ReadBloc
     return cells.length > 0 && cells.every(NUMERIC);
   });
   return (
-    // When its rows carry the spoken row sentences the table is the text (screen readers read it); else
-    // the sentences are all in the line above and the table only repeats them.
-    <div className="fm-rtable" aria-hidden={rowOf ? undefined : 'true'}>
+    // When its rows carry the spoken sentences the table is the text (screen readers read it); else the
+    // sentences are all in the line above and the table only repeats them. Its spoken shape is not shown as
+    // a line: it lights the header row while heard (the whole table when there is no header).
+    <div
+      className={['fm-rtable', shape !== undefined && !b.header && sentenceClass ? sentenceClass : ''].filter(Boolean).join(' ')}
+      aria-hidden={rowOf || shape !== undefined ? undefined : 'true'}
+      data-s={shape !== undefined && !b.header ? sentenceKey(bi, shape) : undefined}
+    >
       <div className="fm-rtable-x">
         <table>
           <tbody>
             {rows.map((r, ri) => {
-              const si = rowOf?.[ri] ?? null;
+              const si = ri === 0 && b.header && shape !== undefined ? shape : (rowOf?.[ri] ?? null);
               const exact = b.spans?.[ri];
               const span = width - r.length + 1;
               let at = 0;
@@ -451,15 +466,24 @@ export function ReaderBlocks({ blocks, blockKey, sentenceKey, sentenceClass, pro
   return (
     <>
       {blocks.map((b, bi) => {
-        const props = { [attr]: blockKey(bi), 'data-kind': b.kind, dir: b.rtl ? 'rtl' : undefined } as Record<string, string | undefined>;
+        const props = {
+          [attr]: blockKey(bi),
+          'data-kind': b.kind,
+          dir: b.rtl ? 'rtl' : undefined,
+          'data-button': b.kind === 'note' && b.href ? '1' : undefined,
+          'data-warn': b.kind === 'note' && /^Careful: /.test(b.sentences[0] || '') ? '1' : undefined,
+        } as Record<string, string | undefined>;
         const prog = progressClass ? <i className={progressClass} data-prog="1" aria-hidden="true" /> : null;
         const marker = b.kind === 'list_item' ? <span className="fm-rmark" aria-hidden="true">{b.ordered ? `${b.index ?? ''}.` : '•'}</span> : null;
         // Tables (§7.7): the summary line as text, then the table — each spoken row is its own highlight target.
         const layout = b.kind === 'table' && b.rows?.length ? tableSentenceRows(b.sentences, b.rows, b.header) : null;
-        const table = b.kind === 'table' && b.rows?.length ? <ReaderTable b={b} bi={bi} rowOf={layout?.rowOf ?? null} sentenceKey={sentenceKey} sentenceClass={sentenceClass} /> : null;
+        const lineAbove = b.kind === 'table' && b.rows?.length ? (layout?.summary ?? b.sentences.map((_, si) => si)) : undefined;
+        const shape = lineAbove?.find((si) => TABLE_SHAPE.test(b.sentences[si]));
+        const visible = shape !== undefined ? lineAbove?.filter((si) => si !== shape) : layout?.summary;
+        const table = b.kind === 'table' && b.rows?.length ? <ReaderTable b={b} bi={bi} rowOf={layout?.rowOf ?? null} shape={shape} sentenceKey={sentenceKey} sentenceClass={sentenceClass} /> : null;
         const imgUrl = b.kind === 'image' && b.src ? urlOf(b.src) : null;
         const shown = imagesAt === bi ? shownPictures.map((ref) => urlOf(ref)).filter((u): u is string => !!u) : [];
-        const sentences = <Sentences b={b} bi={bi} only={layout?.summary} sentenceKey={sentenceKey} sentenceClass={sentenceClass} />;
+        const sentences = <Sentences b={b} bi={bi} only={visible} sentenceKey={sentenceKey} sentenceClass={sentenceClass} />;
         // A bold code on its own: the block itself, large, with Copy. A code inside a sentence: a row after it.
         const ownCode = (b.kind === 'paragraph' || b.kind === 'heading') && b.sentences.length === 1 && codes.has(codeText(b.sentences[0])) ? codeText(b.sentences[0]) : null;
         if (ownCode) shownCodes.add(codeKey(ownCode));
@@ -483,7 +507,7 @@ export function ReaderBlocks({ blocks, blockKey, sentenceKey, sentenceClass, pro
               // eslint-disable-next-line @next/next/no-img-element
               <img className={compact ? 'fm-rimg fm-rimg-sm' : 'fm-rimg'} src={imgUrl} alt="" referrerPolicy="no-referrer" loading="lazy" style={designSize(b, compact)} />
             )}
-            <p {...props} data-bare={layout && !layout.summary.length ? '1' : undefined} data-code={ownCode ? '1' : undefined} style={b.kind === 'list_item' && (b.level ?? 1) > 1 ? { marginLeft: ((b.level ?? 1) - 1) * 16 } : undefined}>
+            <p {...props} data-bare={visible && !visible.length ? '1' : undefined} data-code={ownCode ? '1' : undefined} style={b.kind === 'list_item' && (b.level ?? 1) > 1 ? { marginLeft: ((b.level ?? 1) - 1) * 16 } : undefined}>
               {prog}
               {marker}
               {sentences}

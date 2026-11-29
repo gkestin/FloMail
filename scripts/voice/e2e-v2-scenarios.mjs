@@ -28,7 +28,9 @@ export function summaryTintTiming(dom, heard, sentences) {
   for (const sn of sentences) {
     let at = null;
     for (const [chunk, times] of heard) {
-      const i = chunk.indexOf(sn);
+      // The voice gets the speech form ("5 pm" → "5 PM", src/lib/voice/text.ts), so match case-blind
+      // (same length, so the index still points into the chunk's own timing).
+      const i = chunk.toLowerCase().indexOf(sn.toLowerCase());
       if (i >= 0) {
         at = times[0] + voiceTiming(chunk).startMs[i];
         break;

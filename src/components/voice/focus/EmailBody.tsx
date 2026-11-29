@@ -68,6 +68,7 @@ export const EmailBody = memo(function EmailBody({ thread, message, mode, bodyRe
     }
   }, [loaded, msg]);
   const blocks = plan?.blocks ?? [];
+  const earlierInThread = !!msg && !!thread && thread.messages.findIndex((x) => x.id === msg.id) > 0;
   // Images only: no words of the sender, only attachment lines and the "N images." line.
   const imagesOnly = !!plan && plan.images > 0 && blocks.every((b) => b.kind === 'attachment');
   return (
@@ -90,7 +91,8 @@ export const EmailBody = memo(function EmailBody({ thread, message, mode, bodyRe
       </div>
       {mode === 'full' && msg && loaded && (
         <div className={s.ebodyAfter} data-testid="vf-body-after">
-          <SkippedChips skipped={view?.skipped} onOpen={() => setOriginal(true)} />
+          {/* "Earlier messages ›" only when the thread does not already hold them ("1 earlier ›" above shows them in place) */}
+          <SkippedChips skipped={view?.skipped && earlierInThread ? { ...view.skipped, quote: false } : view?.skipped} onOpen={() => setOriginal(true)} />
           <OriginalButton label={imagesOnly ? `${plan?.images ?? 0} ${plan?.images === 1 ? 'image' : 'images'} · Original` : 'Original'} onClick={() => setOriginal(true)} testId="vf-body-original" />
         </div>
       )}

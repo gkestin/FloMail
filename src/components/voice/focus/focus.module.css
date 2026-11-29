@@ -340,44 +340,40 @@
   margin-left: 0;
   margin-right: -10px;
 }
-/* "Original": a quiet button (icon + hairline outline), visibly a control but never the emphasized one */
+/* "Original ›" and what the plan left out ("Earlier messages ›", "Signature ›"): quiet text controls (T3), one
+   muted row after the message — like "1 earlier ›", never a bordered button competing with the actions */
 .origBtn {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 32px;
+  gap: 2px;
+  min-height: 32px;
   flex: none;
-  padding: 0 11px 0 9px !important;
-  border: 1px solid var(--border-2) !important;
-  border-radius: 8px;
+  padding: 0 !important;
   font-size: 13px !important;
-  font-weight: 500;
+  font-weight: 400;
   white-space: nowrap;
-  color: var(--t2) !important;
-  transition: background-color 100ms linear;
+  color: var(--t3) !important;
+  transition: color 100ms linear;
 }
 .origBtn:hover:not(:disabled) {
-  background: var(--bg-raised) !important;
+  color: var(--t2) !important;
 }
 .origBtn:disabled {
   opacity: 0.4;
   cursor: default;
 }
-/* what the plan left out ("Earlier messages ›", "Signature ›"): one muted line after the message */
 .skipRow {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  column-gap: 16px;
   margin: 2px 0 12px;
 }
 .skipChip {
-  min-height: 28px;
-  padding: 0 10px !important;
-  border-radius: 8px;
-  background: var(--bg-raised) !important;
-  border: 1px solid var(--border) !important;
-  font-size: 12px !important;
+  min-height: 32px;
+  padding: 0 !important;
+  font-size: 13px !important;
   color: var(--t3) !important;
+  transition: color 100ms linear;
 }
 .skipChip:hover {
   color: var(--t2) !important;
