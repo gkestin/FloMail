@@ -154,7 +154,8 @@ async function readEmailAloud(ctx: AgentContext, args: Record<string, unknown>):
   ctx.emit({ type: 'reading', plan, startAt, reason });
   const words = wordsFrom(plan, startAt);
   const messageId = plan.which === 'all' ? undefined : plan.messages[0]?.messageId;
-  ctx.patchSession({ readCursor: { threadId: thread.id, which: plan.which, ...(messageId ? { messageId } : {}), hash: plan.hash, place: startAt, at: now, state: 'reading' } });
+  // The email itself is what is heard now: "where does it say that?" has nothing to point to (C0.2).
+  ctx.patchSession({ readCursor: { threadId: thread.id, which: plan.which, ...(messageId ? { messageId } : {}), hash: plan.hash, place: startAt, at: now, state: 'reading' }, lastHeard: { at: now } });
   const scope = plan.messages.length > 1 ? `${plan.messages.length} messages, oldest first` : plan.which === 'latest' ? 'the latest message' : 'one message';
   ctx.log({ kind: 'read', label: `${reason === 'resume' ? 'Went on reading' : 'Read'} ${scope} of ${describeThread(thread)} aloud (${words} words)`, threadId: thread.id });
   return {

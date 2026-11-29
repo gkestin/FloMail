@@ -3,7 +3,7 @@
   "name": "tools-back-stack",
   "milestone": "S4",
   "match": "exact",
-  "description": "Brief: results card → tap row r2 (card_action open_result, no resultsId: the most recent list) → \"Back.\" returns to the results card (one level up) → \"Back.\" returns to the email the user left: results_closed, then the email's focus/navigate/item and its intro (afterMove \"back\"). The stack is server-owned; the client's focus patches never set it.",
+  "description": "Brief: results card → tap row r2 (card_action open_result, no resultsId: the most recent list) → \"Back.\" returns to the results card (one level up) → \"Back.\" returns to the email the user left: results_closed, then the email's focus/navigate/item — and nothing said: it was introduced already and is unchanged (a revisit in Brief, C0.2). The stack is server-owned; the client's focus patches never set it.",
   "volatile": [
     "undoUntil",
     "undo.id",
@@ -681,14 +681,6 @@
           "callId": "toolu_reflex_volatile",
           "action": "back",
           "trace": "Back to the email from before the search"
-        },
-        {
-          "type": "speak",
-          "text": "From Parth Nikumbh — Hi Greg, Thanks for a great class today. Could we talk about my final project during office hours on Thursday? Best, Parth",
-          "kind": "intro",
-          "ref": {
-            "threadId": "fx-parth"
-          }
         },
         {
           "type": "turn_metrics",

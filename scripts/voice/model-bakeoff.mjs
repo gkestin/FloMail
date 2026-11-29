@@ -185,7 +185,8 @@ async function call(model, toolset, messages) {
       const event = JSON.parse(line.slice(6));
       const at = performance.now() - t0;
       if (event.type === 'message_start') out.usage = { ...event.message.usage };
-      if (event.type === 'content_block_start' && event.content_block.type === 'tool_use' && out.firstTool === null) {
+      // cite (C0.2) only attaches an answer's evidence: the answer is still words.
+      if (event.type === 'content_block_start' && event.content_block.type === 'tool_use' && event.content_block.name !== 'cite' && out.firstTool === null) {
         out.firstTool = at;
         out.tool = event.content_block.name;
         out.textBeforeTool = out.text.trim();

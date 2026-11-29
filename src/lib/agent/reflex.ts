@@ -50,8 +50,6 @@ export interface ReflexState {
   undoFirst?: boolean;
   /** The most recently shown list, while fresh (docs/VOICE-TOOLS.md §14.4): ordinals mean it. */
   list?: { kind: 'mail' | 'web'; size: number; /** Rows on screen ("the last one" = the last of these). */ shown?: number };
-  /** An AI summary of the email on screen was spoken or tapped: "where does it say that?" points at it (VOICE-UX-V2 §12.7.1). */
-  hasSummary?: boolean;
 }
 
 export const MAX_REFLEX_WORDS = 6;
@@ -216,8 +214,8 @@ export function matchReflex(text: string, state: ReflexState): ReflexAction | nu
   if (state.onPage && READ.test(utterance)) return tool('read_page');
   if (state.webJustShown && READ.test(utterance)) return { kind: 'say', text: 'The email or the web page?' };
   if (BACK.test(utterance)) return tool('go_back');
-  // Without a summary of this email there is nothing to point at: the model answers (it can quote the email).
-  if (PASSAGE.test(utterance)) return state.hasThread && state.hasSummary ? tool('show_passage') : null;
+  // The evidence of the last line heard (a summary sentence, an answer's quote) — or "nothing to point to" (C0.2).
+  if (PASSAGE.test(utterance)) return tool('show_passage');
   return threadAction(utterance, state);
 }
 

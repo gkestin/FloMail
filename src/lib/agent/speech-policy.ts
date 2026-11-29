@@ -201,6 +201,23 @@ export function introLine(facts: IntroFacts, options: IntroOptions): string | nu
   return `${prefix} — ${content}`;
 }
 
+const MAX_REVISIT_SUBJECT_WORDS = 6;
+
+/**
+ * Coming back to an email already introduced in this session (previous, back, reopen, a queue tap;
+ * VOICE-UX-V2 §12.7.5, C0.2): never the intro again. Full: ONE short line, "Back to Maya Chen’s
+ * email — Lab update." (the subject only when short and the user's style allows it); Brief: null
+ * (nothing — the card is the answer).
+ */
+export function revisitLine(facts: Pick<IntroFacts, 'who' | 'fromUser' | 'subject'>, options: Pick<IntroOptions, 'attention' | 'style'>): string | null {
+  if (isBrief(options.attention)) return null;
+  const effects = styleEffects({ ...DEFAULT_VOICE_STYLE, ...options.style });
+  const what = facts.fromUser ? `your message to ${facts.who}` : `${facts.who}’s email`;
+  const subject = facts.subject.trim().replace(/[.!?…]+$/u, '');
+  const named = !effects.noSubject && subject && subject.split(/\s+/).length <= MAX_REVISIT_SUBJECT_WORDS;
+  return `Back to ${what}${named ? ` — ${subject}` : ''}.`;
+}
+
 /** The opening words the model must use when it introduces an email itself (same rule, no content). */
 export function introPrefix(facts: Pick<IntroFacts, 'who' | 'fromUser' | 'subject'>, options: IntroOptions): string {
   const line = introLine({ ...facts, words: INTRO_VERBATIM_MAX_WORDS + 1, images: 0, body: '', gist: '…' }, options) || '';

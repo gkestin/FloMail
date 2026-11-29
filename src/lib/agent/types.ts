@@ -332,16 +332,19 @@ export interface AgentSession {
   previousVoiceSessionAt?: number;
   /** One-off notices already shown in this session (e.g. "v2 uses Claude"). */
   noticesShown?: string[];
-  /** The AI summary last spoken (the intro speak's `summary`): "where does it say that?" points at its sentences (§12.7.1). */
-  lastSummary?: LastSummary;
+  /** What the agent's last spoken line rests on: "where does it say that?" points there (§12.7.1, C0.2). */
+  lastHeard?: LastHeard;
+  /** Emails introduced in this session, with the message they were introduced at (newest last, ≤ 100): a later arrival is a revisit (C0.2). */
+  introduced?: Array<{ threadId: string; messageId: string }>;
 }
 
-/** The summary as it was spoken: the sentence indexes of `speak.summary` / `voice.summarySentence`. */
-export interface LastSummary {
-  threadId: string;
-  messageId: string;
-  sentences: SummarySentence[];
+/** The last line the user heard from the agent and its evidence (none: nothing to point to). */
+export interface LastHeard {
   at: number;
+  /** An AI summary of this email (the intro speak's `summary`): its sentences as indexed there / in `voice.summarySentence`. */
+  summary?: { threadId: string; messageId: string; sentences: SummarySentence[] };
+  /** An answer's (or a read-out passage's) evidence. */
+  evidence?: Evidence[];
 }
 
 // ---------------------------------------------------------------------------
@@ -986,6 +989,8 @@ export interface ToolResult {
   intro?: { threadId: string; text: string };
   /** The `spoken` line is about a results set or one of its rows (SpeakRef.resultsId / row). */
   spokenRef?: SpeakRef;
+  /** The passages the `spoken` line rests on (it reads one out): "where does it say that?" points there again. */
+  spokenEvidence?: Evidence[];
   /** More canned lines after `spoken`, each its own speak segment with its own ref (one per row spoken about). */
   lines?: Array<{ text: string; ref?: SpeakRef }>;
   /** A failure that may pass on a second try (Gmail refused or timed out); the client may re-send it. */

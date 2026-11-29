@@ -14,7 +14,8 @@ import type { EmailThread } from '@/types';
 import { cachedIntroEntry } from '../intros';
 import { readStateOf } from '../intro-text';
 import { gistOf, introFacts, itemHeader } from '../item';
-import { introLine, introPrefix } from '../speech-policy';
+import { introLine, introPrefix, revisitLine } from '../speech-policy';
+import { isRevisit } from '../revisits';
 import type { AgentContext, InboxBrief, SessionFocus } from '../types';
 import { describeThread } from './helpers';
 
@@ -196,6 +197,7 @@ export async function advanceAfterRemoval(ctx: AgentContext, removed: readonly s
  */
 export function continueHint(ctx: AgentContext, arrival?: Arrival, afterMove: boolean | 'back' = true): string {
   if (ctx.mode !== 'voice') return '';
+  if (arrival?.thread && isRevisit(ctx.session, arrival.thread)) return ' The user has heard this email earlier in this conversation and nothing is new: do not introduce or summarize it again. The app has already confirmed the action — do not confirm it.';
   const facts = arrival?.thread ? introFacts(arrival.thread, ctx.userEmail) : null;
   const opening = facts ? introPrefix(facts, { attention: ctx.attention, style: ctx.voiceStyle, afterMove }) : '';
   const how = opening ? `in one line that starts "${opening} — " followed by its gist (what they say or want)` : 'in one line (who it is from, what they want)';
@@ -211,8 +213,16 @@ export const LAST_ONE = 'That was the last one.';
  */
 export function introLineFor(ctx: AgentContext, arrival: Arrival | undefined, afterMove: boolean | 'back'): string | null {
   if (!arrival?.thread) return arrival?.cachedIntro ?? null;
+  // Already introduced in this session and unchanged: no intro — the revisit line (loop.ts sayIntro says it in Full only).
+  if (ctx.mode === 'voice' && isRevisit(ctx.session, arrival.thread)) return revisitText(ctx, arrival.thread);
   const facts = introFacts(arrival.thread, ctx.userEmail, gistOf(arrival.cachedIntro));
   return facts ? introLine(facts, { attention: ctx.attention, style: ctx.voiceStyle, afterMove }) : null;
+}
+
+/** "Back to Maya Chen’s email — Lab update." (the Full form; Brief says nothing, loop.ts sayIntro). */
+export function revisitText(ctx: AgentContext, thread: EmailThread): string {
+  const facts = introFacts(thread, ctx.userEmail);
+  return (facts && revisitLine(facts, { attention: 'eyes-free', style: ctx.voiceStyle })) || 'Back to that email.';
 }
 
 export interface VoiceContinuation {

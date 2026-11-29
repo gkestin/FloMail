@@ -68,7 +68,8 @@ import { cardCall, cardNote, failureWords, retryFor } from './card-actions';
 import { gateCall, gateKindOf } from './gate';
 import { emailLinks } from './links';
 import { offerRun } from './offers';
-import { failureLine, INTRO_VERBATIM_MAX_WORDS } from './speech-policy';
+import { failureLine, INTRO_VERBATIM_MAX_WORDS, revisitLine } from './speech-policy';
+import { isRevisit, withIntroduced } from './revisits';
 import { introFacts } from './item';
 import { asData, plainLabel } from './text';
 import { describeThread, spokenFirstName } from './tools/helpers';
@@ -76,7 +77,8 @@ import { findRun, joinRun, replayRun, runInterrupted, runKey, runSink, startRun,
 import { takeWarmThread } from './thread-cache';
 import { getTool, internalName, resolveCall, statusLabelFor, toolsForMode } from './tools';
 import { callForToolset, rewriteSegmentTools } from './tools/rewrite';
-import { textForToolset, toolsetFromEnv, type InternalCall, type ToolsetId } from './tools/v2';
+import { CITE_TOOL, textForToolset, toolsetFromEnv, type InternalCall, type ToolsetId } from './tools/v2';
+import { citedEvidence } from './tools/read';
 import { arriveAt, introLineFor, withThreadInQueue } from './tools/focus';
 import { knownPlace, readingStateOf } from './tools/read-aloud';
 import type {
@@ -85,7 +87,9 @@ import type {
   AgentSession,
   Earcon,
   EmailSummary,
+  Evidence,
   HistoryToolCall,
+  LastHeard,
   LastOffer,
   LedgerEntry,
   RecentTurn,
@@ -100,6 +104,8 @@ import type {
 import { sendIsPending } from './types';
 
 export const MAX_ITERATIONS = 8;
+/** At most this many passages back one answer (assistant_text.evidence). */
+const MAX_EVIDENCE = 3;
 const MAX_TOKENS = 2000;
 const TOOL_SUMMARY_CHARS = 160;
 /** A batch preview older than this no longer blocks reflex commands (lib/intelligence/batch BATCH_TTL_MS). */
@@ -321,7 +327,7 @@ function buildContext(params: ContextParams, session: AgentSession, accessToken:
 }
 
 /** Fields another request may have changed meanwhile: the document wins unless this request set them. */
-const DOC_WINS_UNLESS_DIRTY = ['draft', 'focus', 'segment', 'receipts', 'lastOffer', 'readCursor', 'pendingBatch', 'results', 'lastList', 'previousVoiceSessionAt', 'voiceStartedAt', 'web', 'page', 'lastSummary'] as const;
+const DOC_WINS_UNLESS_DIRTY = ['draft', 'focus', 'segment', 'receipts', 'lastOffer', 'readCursor', 'pendingBatch', 'results', 'lastList', 'previousVoiceSessionAt', 'voiceStartedAt', 'web', 'page', 'lastHeard', 'introduced'] as const;
 
 /**
  * What to store, given this request's session (`mine`) and the document as it
@@ -750,7 +756,7 @@ function maybeEmitModelNotice(ctx: AgentContext, notice: string | undefined): vo
  * an `ack` may be sound only ('' + earcon). Text: plain assistant text (acks are
  * voice only). Every word said is recorded as what the agent said this turn.
  */
-function say(state: TurnState, text: string, kind: SpeakKind = 'canned', ref?: SpeakRef, earcon?: Earcon, summary?: EmailSummary): void {
+function say(state: TurnState, text: string, kind: SpeakKind = 'canned', ref?: SpeakRef, earcon?: Earcon, summary?: EmailSummary, evidence?: Evidence[]): void {
   const line = text.trim();
   // The intro of an email in a results set being walked names its row (the client's T1 bar follows the audio).
   if (kind === 'intro' && ref?.threadId && !ref.row) ref = withResultsRow(state.ctx.session, ref);
@@ -758,14 +764,20 @@ function say(state: TurnState, text: string, kind: SpeakKind = 'canned', ref?: S
   if (state.ctx.mode === 'voice') {
     const spoken = summary ? spokenSummary(line, summary) : null;
     state.ctx.emit({ type: 'speak', text: line, kind, ...(ref ? { ref } : {}), ...(earcon ? { earcon } : {}), ...(spoken ? { summary: spoken } : {}) });
-    // "Where does it say that?" on a later turn points at what was heard (tools/read.ts show_passage).
-    if (spoken && ref?.threadId) state.ctx.patchSession({ lastSummary: { threadId: ref.threadId, messageId: spoken.messageId, sentences: spoken.sentences, at: Date.now() } });
+    // "Where does it say that?" on a later turn points at what this line rests on (tools/read.ts show_passage).
+    if (line) heard(state.ctx, { ...(spoken && ref?.threadId ? { summary: { threadId: ref.threadId, messageId: spoken.messageId, sentences: spoken.sentences } } : {}), ...(evidence?.length ? { evidence } : {}) });
   } else if (kind !== 'ack') {
     state.ctx.emit({ type: 'assistant_text', text: line, final: true });
   } else {
     return;
   }
   if (line) state.spoken.push(line);
+}
+
+/** The last line heard from the agent and what it rests on (session.lastHeard; voice only). */
+function heard(ctx: AgentContext, rests: Omit<LastHeard, 'at'>): void {
+  if (ctx.mode !== 'voice') return;
+  ctx.patchSession({ lastHeard: { at: Date.now(), ...rests } });
 }
 
 /**
@@ -799,11 +811,11 @@ function withResultsRow(session: AgentSession, ref: SpeakRef): SpeakRef {
   return row ? { ...ref, resultsId: stored.id, row: row.ref } : ref;
 }
 
-type CannedLine = { text: string; ref?: SpeakRef };
+type CannedLine = { text: string; ref?: SpeakRef; evidence?: Evidence[] };
 
 /** The canned lines a tool result leaves for after tool_finished. */
 function cannedOf(result: ToolResult): CannedLine[] {
-  return [...(result.spoken ? [{ text: result.spoken, ...(result.spokenRef ? { ref: result.spokenRef } : {}) }] : []), ...(result.lines || [])];
+  return [...(result.spoken ? [{ text: result.spoken, ...(result.spokenRef ? { ref: result.spokenRef } : {}), ...(result.spokenEvidence ? { evidence: result.spokenEvidence } : {}) }] : []), ...(result.lines || [])];
 }
 
 /**
@@ -812,8 +824,8 @@ function cannedOf(result: ToolResult): CannedLine[] {
  * row is its own segment, so the screen can follow it.
  */
 async function sayToolEnding(state: TurnState, spoken: CannedLine[], intro: ToolResult['intro']): Promise<void> {
-  if (spoken.length && spoken.every((l) => !l.ref)) say(state, spoken.map((l) => l.text).join(' '));
-  else for (const l of spoken) say(state, l.text, 'canned', l.ref);
+  if (spoken.length && spoken.every((l) => !l.ref)) say(state, spoken.map((l) => l.text).join(' '), 'canned', undefined, undefined, undefined, spoken[spoken.length - 1].evidence);
+  else for (const l of spoken) say(state, l.text, 'canned', l.ref, undefined, undefined, l.evidence);
   if (intro) await sayIntro(state, intro.threadId, intro.text);
 }
 
@@ -843,15 +855,29 @@ export function introReadOf(thread: EmailThread, userEmail: string, text: string
  */
 async function sayIntro(state: TurnState, threadId: string, text: string): Promise<void> {
   const { ctx } = state;
+  const thread = ctx.mode === 'voice' ? await ctx.getThread(threadId).catch(() => null) : null;
+  // Already introduced in this session and unchanged (C0.2): never the intro again — Full one canned line, Brief nothing.
+  if (thread && isRevisit(ctx.session, thread)) {
+    const line = revisitLine(introFacts(thread, ctx.userEmail) ?? { who: 'that email', fromUser: false, subject: '' }, { attention: ctx.attention, style: ctx.voiceStyle });
+    if (line) say(state, line, 'canned', { threadId });
+    return;
+  }
+  if (thread) markIntroduced(ctx, thread);
   // Only a v2 screen reads the email in place (C0.1 voice.ui); the v1 screen keeps the speak intro.
-  const thread = ctx.mode === 'voice' && state.params.voice?.ui === 'v2' ? await ctx.getThread(threadId).catch(() => null) : null;
-  const read = thread ? introReadOf(thread, ctx.userEmail, text) : null;
+  const read = thread && state.params.voice?.ui === 'v2' ? introReadOf(thread, ctx.userEmail, text) : null;
   if (!read) return say(state, text, 'intro', { threadId }, undefined, summaryOf(ctx, threadId));
   ctx.emit({ type: 'reading', plan: read.plan, startAt: read.startAt, reason: 'intro', ...(read.lead ? { lead: read.lead } : {}) });
   const messageId = read.plan.messages[0]?.messageId;
   ctx.patchSession({ readCursor: { threadId, which: read.plan.which, ...(messageId ? { messageId } : {}), hash: read.plan.hash, place: read.startAt, at: Date.now(), state: 'reading' } });
   // What the user heard is the agent's words of this turn (the conversation remembers the email was read out).
   state.spoken.push(text.trim());
+  heard(ctx, {}); // the email itself, read in place: nothing to point to
+}
+
+/** `thread` has been introduced in this session (a later arrival is a revisit, revisits.ts). */
+function markIntroduced(ctx: AgentContext, thread: EmailThread): void {
+  if (ctx.mode !== 'voice') return;
+  ctx.patchSession({ introduced: withIntroduced(ctx.session.introduced, thread) });
 }
 
 // ---------------------------------------------------------------------------
@@ -1129,10 +1155,11 @@ function refuseCall(state: TurnState, call: HistoryToolCall, early: EarlyStart |
  * tool_result; a call already announced from the stream gets tool_finished
  * {skipped}). After an abort nothing more is reported.
  */
-async function runToolCalls(state: TurnState, calls: HistoryToolCall[], early: ReadonlyMap<string, EarlyStart> = new Map()): Promise<boolean> {
+async function runToolCalls(state: TurnState, calls: HistoryToolCall[], early: ReadonlyMap<string, EarlyStart> = new Map(), answered: ToolOutcome[] = []): Promise<boolean> {
   const { ctx, timer } = state;
   const focusBefore = ctx.session.focus.threadId;
-  const outcomes: ToolOutcome[] = [];
+  // Calls of this step already answered by the loop itself (cite): their results go back with the others.
+  const outcomes: ToolOutcome[] = [...answered];
   const canned: CannedLine[] = [];
   let intro: ToolResult['intro'];
   let endTurn = false;
@@ -1230,6 +1257,8 @@ async function runModelSteps(state: TurnState, system: string): Promise<void> {
   const tools = toolsForMode(params.mode, state.toolset);
   const seg = ctx.session.segment;
   const carry = new Map<number, CarriedBlock[]>();
+  // Evidence cited before the answer was written (a cite without text in its step) waits for the answer.
+  const evidence: Evidence[] = [];
   for (let i = 0; i < MAX_ITERATIONS; i++) {
     if (params.signal?.aborted) break;
     let partial = '';
@@ -1253,14 +1282,15 @@ async function runModelSteps(state: TurnState, system: string): Promise<void> {
         maxTokens: MAX_TOKENS,
         signal: params.signal,
         onText: (delta) => {
-          // The purpose of the words so far (provisional; the final event decides).
-          const purpose = purposeOf(state, about, partial + delta);
+          // Only 'intro' rides on deltas (C0.2): words that start short may still grow into an answer, so 'ack' waits for the final.
+          const purpose = purposeOf(state, about, partial + delta) === 'intro' ? 'intro' : undefined;
           ctx.emit({ type: 'assistant_text', text: delta, final: false, threadId: about, ...(webId ? { webId } : {}), ...(purpose ? { purpose } : {}) });
           params.onSpokenDelta?.(!partial && state.spoken.length ? ` ${delta}` : delta);
           partial += delta;
         },
         onToolStart: (id, name) => {
-          if (params.signal?.aborted || early.has(id)) return;
+          // cite is silent: no tool row (it only attaches the answer's evidence).
+          if (params.signal?.aborted || early.has(id) || name === CITE_TOOL) return;
           const started = announceToolStart(ctx, id, name);
           if (started) early.set(id, started);
         },
@@ -1276,10 +1306,21 @@ async function runModelSteps(state: TurnState, system: string): Promise<void> {
       return;
     }
     timer.modelCall(resolved.modelId, step, callStartedAt);
+    // The answer's evidence (cite, C0.2): checked against the emails before the final event carries it.
+    const cites = step.toolCalls.filter((c) => c.name === CITE_TOOL);
+    const cited = cites.length ? await Promise.all(cites.map((c) => citedEvidence(ctx, c.args))) : [];
+    evidence.push(...cited.flatMap((e) => (e ? [e] : [])));
     if (step.text) {
       const purpose = purposeOf(state, about, step.text);
-      ctx.emit({ type: 'assistant_text', text: step.text, final: true, threadId: about, ...(webId ? { webId } : {}), ...(purpose ? { purpose } : {}) });
+      const rests = evidence.splice(0, MAX_EVIDENCE);
+      ctx.emit({ type: 'assistant_text', text: step.text, final: true, threadId: about, ...(webId ? { webId } : {}), ...(purpose ? { purpose } : {}), ...(rests.length ? { evidence: rests } : {}) });
       state.spoken.push(step.text);
+      heard(ctx, rests.length ? { evidence: rests } : {});
+      // The model introduced the email that came into focus: a later arrival there is a revisit.
+      if (purpose === 'intro' && about) {
+        const shown = await ctx.getThread(about).catch(() => null);
+        if (shown) markIntroduced(ctx, shown);
+      }
     }
     state.introDue = undefined; // only the step right after the move introduces
     const index = appendAssistant(seg, step.text, step.toolCalls);
@@ -1287,7 +1328,15 @@ async function runModelSteps(state: TurnState, system: string): Promise<void> {
     if (index >= 0 && step.carried.length) carry.set(index, step.carried);
     // A block the stream announced that is not in the final message (cut off): it never runs.
     for (const [id, started] of early) if (!step.toolCalls.some((c) => c.id === id)) ctx.emit({ type: 'tool_finished', name: '', label: started.label, ok: true, summary: 'Not run', threadId: about, callId: id, skipped: true });
-    if (await runToolCalls(state, step.toolCalls, early)) break;
+    const citeOutcomes: ToolOutcome[] = cites.map((c, i) => ({ id: c.id, content: cited[i] ? `Noted: "${cited[i]!.quote}" (shown only if the user asks where it says that). Say nothing about it.` : 'Not found: that quote is not in the email, word for word — nothing was attached. Do not mention it.', isError: false }));
+    const others = step.toolCalls.filter((c) => c.name !== CITE_TOOL);
+    if (!others.length) {
+      appendToolResults(seg, citeOutcomes);
+      // The answer and its evidence in one reply: the turn is over (no second model call). Evidence alone: now the answer.
+      if (step.text) break;
+      continue;
+    }
+    if (await runToolCalls(state, others, early, citeOutcomes)) break;
     if (i === MAX_ITERATIONS - 1) ctx.emit({ type: 'notice', text: 'Reached the maximum number of steps for one turn.' });
   }
 }
@@ -1349,18 +1398,7 @@ function reflexFor(state: TurnState, text: string): ReflexAction | null {
     list: listState(session),
     onPage: session.focus.subject === 'page',
     webJustShown: session.focus.subject !== 'page' && lastListOf(session, Date.now())?.kind === 'web' && Date.now() - (session.lastList?.at ?? 0) < 2 * 60_000,
-    hasSummary: hasSummaryOnScreen(state),
   });
-}
-
-/** A summary of the email on screen was spoken (session.lastSummary) or the client reports one of its sentences. */
-function hasSummaryOnScreen(state: TurnState): boolean {
-  const { session } = state.ctx;
-  const threadId = state.ctx.pronounThreadId || session.focus.threadId;
-  if (!threadId) return false;
-  if (state.params.voice?.summarySentence?.threadId === threadId) return true;
-  const last = session.lastSummary;
-  return !!last && last.threadId === threadId && last.sentences.some((s) => !!s.quote);
 }
 
 /** The most recent list for ordinals: its kind and size (mail results or web sources). */
@@ -1404,8 +1442,10 @@ async function runReflexTool(state: TurnState, call: HistoryToolCall, run: Inter
   }
   const focusNow = ctx.session.focus.threadId;
   if (!result.intro && !result.endTurn && focusNow && focusNow !== focusBefore) {
-    // No model here to introduce the email that came on screen: its intro is written now (fast model, or code).
-    const intro = await introNow(ctx, focusNow, internal.name === 'go_to_previous_email' || internal.name === 'go_back' ? 'back' : true);
+    // No model here to introduce the email that came on screen: its intro is written now (fast model, or code) —
+    // unless it is a revisit (sayIntro then says only "Back to …" in Full).
+    const shown = await ctx.getThread(focusNow).catch(() => null);
+    const intro = shown && isRevisit(ctx.session, shown) ? 'revisit' : await introNow(ctx, focusNow, internal.name === 'go_to_previous_email' || internal.name === 'go_back' ? 'back' : true);
     if (intro) await sayIntro(state, focusNow, intro);
   }
   return result;
