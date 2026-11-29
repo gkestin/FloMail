@@ -238,6 +238,22 @@ await test('voice v2 seams: the summarizer sees an images-only promo\'s pictures
   assert.equal(cleanSubject('Re: Accepted: Sync @ Weekly from 10am to 10:30am on Monday (EST) (dana@x.org)'), 'Accepted: Sync');
 });
 
+await test('footnote marks: <sup>4</sup>Some exclusions / word<sup>1</sup> / <sup>*</sup> dropped; exponents (10⁶, m², x²) kept', async () => {
+  const { isFootnoteMark } = await load('src/lib/mail/html.ts');
+  assert.equal(isFootnoteMark('4', ''), true, 'at the start of a line');
+  assert.equal(isFootnoteMark('1', 'first in line'), true, 'after a word');
+  assert.equal(isFootnoteMark('*', 'Price'), true);
+  assert.equal(isFootnoteMark('¶', ''), true);
+  assert.equal(isFootnoteMark('6', 'about 10'), false, 'an exponent after a number');
+  assert.equal(isFootnoteMark('1', 'orders over $50'), true, 'after a price');
+  assert.equal(isFootnoteMark('2', '40 m'), false, 'a unit');
+  assert.equal(isFootnoteMark('2', 'x'), false);
+  assert.equal(isFootnoteMark('TM', 'Brand'), false, 'not a mark');
+  const html = '<html><body><table width="600" role="presentation"><tr><td><p>Free shipping on orders over $50<sup>1</sup>.</p><p><sup>1</sup>Some exclusions apply. Area of 40 m<sup>2</sup>.</p></td></tr></table></body></html>';
+  const t = readerText({ id: 'fn', body: '', bodyHtml: html });
+  assert.match(t, /over \$50\.\n\nSome exclusions apply\. Area of 40 m2\./, t);
+});
+
 // ── calendar ────────────────────────────────────────────────────────────────
 await test('calendar: TZID, Windows zones, all-day, UTC, duration, recurrence', () => {
   const base = (body) => `BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\n${body}\r\nEND:VEVENT\r\nEND:VCALENDAR`;

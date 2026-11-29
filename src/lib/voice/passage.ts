@@ -7,7 +7,8 @@
  * nothing is marked (the email is still shown).
  *
  * Matching forgives what the server forgives (intro-text.ts locateQuote): case, runs of
- * whitespace, typographic quotes and dashes.
+ * whitespace, typographic quotes and dashes — and table cell breaks ("a | b" in the text the
+ * summarizer reads, cells in the shown table).
  */
 
 /** The text with forgiving characters folded, and for each folded character its index in `text`. */
@@ -17,7 +18,8 @@ export function foldText(text: string): { folded: string; map: number[] } {
   let space = false;
   for (let i = 0; i < text.length; i++) {
     let ch = text[i];
-    if (/\s/.test(ch)) {
+    // "|" is a cell break in the summarizer's text of a table ("Item | Qty"); the shown table has cells: both fold to a space
+    if (/\s/.test(ch) || ch === '|') {
       if (space || folded.length === 0) continue;
       space = true;
       folded += ' ';
@@ -62,7 +64,8 @@ export function findPassage(root: Element, quote: string): Range | null {
   for (let n = walker.nextNode(); n; n = walker.nextNode()) {
     const node = n as Text;
     const parent = node.parentElement;
-    if (!parent || parent.closest('[hidden], script, style')) continue;
+    // (text kept only for the voice — an invitation's spoken note, a shown picture's "Image: …" line — is not shown: not matched)
+    if (!parent || parent.closest('[hidden], script, style, .fm-rsr, p[data-pic="1"]')) continue;
     const block = parent.closest('p, li, div, td, th, h1, h2, h3, h4, h5, h6, blockquote, pre');
     if (lastBlock && block !== lastBlock && !/\s$/.test(joined)) joined += ' ';
     lastBlock = block;

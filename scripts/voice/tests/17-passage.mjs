@@ -27,6 +27,13 @@ export async function run({ test, load, assert }) {
     assert.equal(locateIn(body, 'Hi'), null);
   });
 
+  await test('passage: a table row quoted as the summarizer reads it ("a | b | c") matches the shown cells (joined by spaces)', () => {
+    const shown = 'Item Qty Price Merino wool socks 2 $36.00 Trail running cap 1 $28.00';
+    const at = locateIn(shown, 'Merino wool socks | 2 | $36.00');
+    assert.ok(at);
+    assert.equal(shown.slice(at[0], at[1]), 'Merino wool socks 2 $36.00');
+  });
+
   await test('passage: foldText keeps a map from every folded character back to the original', () => {
     const { folded, map } = foldText('  A  “b”\n—c ');
     assert.equal(folded, 'a "b" -c ');

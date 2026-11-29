@@ -195,6 +195,13 @@ canvas {
 .fm-reader p[data-kind='note'][data-button='1'] { font-style: normal; font-size: inherit; }
 .fm-reader p[data-kind='note'][data-button='1'] .fm-rlink { font-size: 0.94em; padding: 2px 8px; }
 .fm-reader p[data-kind='note'][data-warn='1'] { font-style: normal; color: #fbbf24; }
+/* a picture that is shown: its spoken "Image: …" line is not shown under it (content, not a caption); while that line is
+   heard (or marked) the picture is outlined; a picture that fails to load gives its line back */
+.fm-reader p[data-kind='image'][data-pic='1'] { width: 1px; height: 1px; margin: -1px 0 0; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.fm-reader img.fm-rimg[data-failed='1'] { display: none; }
+.fm-reader img.fm-rimg[data-failed='1'] + p[data-pic='1'] { width: auto; height: auto; margin: 0 0 10px; overflow: visible; clip-path: none; white-space: normal; }
+.fm-reader img.fm-rimg:has(+ p[data-pic='1'] [data-on]) { outline: 2px solid rgba(34, 211, 238, 0.55); outline-offset: 2px; }
+.fm-reader img.fm-rimg:has(+ p[data-pic='1'] [data-mk='1']) { outline: 2px solid rgba(255, 255, 255, 0.35); outline-offset: 2px; }
 .fm-reader p[data-kind='attachment'] { color: var(--t3, rgba(255,255,255,.5)); font-size: 14px; }
 .fm-reader p[data-kind='table'] { color: var(--t2, rgba(255,255,255,.75)); font-size: 0.94em; margin-bottom: 6px; }
 .fm-reader p[data-kind='image'] { color: var(--t3, rgba(255,255,255,.55)); font-size: 0.9em; }

@@ -809,6 +809,16 @@ function isDataRowContext(tr: PElement): boolean {
   return !!t && isDataTable(t);
 }
 
+/** A superscript that is a footnote mark: *, †, ‡, §, ¶, or a 1–2 digit number after a word, a price or nothing (not after a plain number or a 1–2 letter unit). */
+export function isFootnoteMark(sup: string, before: string): boolean {
+  if (/^[*†‡§¶]{1,3}$/.test(sup)) return true;
+  if (!/^\d{1,2}$/.test(sup)) return false;
+  if (/[$€£¥]\s?[\d.,]+$|\d[.,]\d{2}$/.test(before)) return true; // a price: "$50¹", "19.99*"
+  if (/\d$/.test(before)) return false; // 10⁶
+  const word = /(\p{L}+)$/u.exec(before)?.[1] ?? '';
+  return !(word && word.length <= 2); // m², x², cm³ stay
+}
+
 class BlockBuilder {
   blocks: MailBlock[] = [];
   /** Font size (px) of the text being added; the paragraph is small print when all of it is ≤ 12 px. */
@@ -835,6 +845,12 @@ class BlockBuilder {
       p.maxFont = Math.max(p.maxFont, this.fontPx);
     }
     p.text += t;
+  }
+
+  /** The last characters of the line being built ('' at the start of a line or paragraph). */
+  tail(): string {
+    const t = this.para && !this.pendingBreak ? this.para.text : '';
+    return t.slice(t.lastIndexOf('\n') + 1).slice(-24);
   }
 
   link(text: string, href: string): void {
@@ -912,6 +928,9 @@ function walkBlocks(root: PElement, rules: HideSheet): MailBlock[] {
       return;
     }
 
+    // a footnote marker ("<sup>4</sup>Some exclusions apply", "first in line<sup>1</sup>", "<sup>*</sup>") points at the
+    // fine print: neither words to read nor to show. An exponent stays (10<sup>6</sup>, m<sup>2</sup>, x<sup>2</sup>).
+    if (tag === 'sup' && isFootnoteMark(textContent(el).trim(), bb.tail())) return;
     if (tag === 'br') {
       bb.br();
       return;

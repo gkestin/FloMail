@@ -472,6 +472,8 @@ export function ReaderBlocks({ blocks, blockKey, sentenceKey, sentenceClass, pro
           dir: b.rtl ? 'rtl' : undefined,
           'data-button': b.kind === 'note' && b.href ? '1' : undefined,
           'data-warn': b.kind === 'note' && /^Careful: /.test(b.sentences[0] || '') ? '1' : undefined,
+          // a picture shown: its "Image: …" line is heard, not shown (it outlines the picture while heard); shown again if the picture fails
+          'data-pic': b.kind === 'image' && b.src && urlOf(b.src) ? '1' : undefined,
         } as Record<string, string | undefined>;
         const prog = progressClass ? <i className={progressClass} data-prog="1" aria-hidden="true" /> : null;
         const marker = b.kind === 'list_item' ? <span className="fm-rmark" aria-hidden="true">{b.ordered ? `${b.index ?? ''}.` : '•'}</span> : null;
@@ -505,7 +507,17 @@ export function ReaderBlocks({ blocks, blockKey, sentenceKey, sentenceClass, pro
           <Fragment key={bi}>
             {imgUrl && (
               // eslint-disable-next-line @next/next/no-img-element
-              <img className={compact ? 'fm-rimg fm-rimg-sm' : 'fm-rimg'} src={imgUrl} alt="" referrerPolicy="no-referrer" loading="lazy" style={designSize(b, compact)} />
+              <img
+                className={compact ? 'fm-rimg fm-rimg-sm' : 'fm-rimg'}
+                src={imgUrl}
+                alt=""
+                referrerPolicy="no-referrer"
+                loading="lazy"
+                style={designSize(b, compact)}
+                onError={(e) => {
+                  e.currentTarget.dataset.failed = '1';
+                }}
+              />
             )}
             <p {...props} data-bare={visible && !visible.length ? '1' : undefined} data-code={ownCode ? '1' : undefined} style={b.kind === 'list_item' && (b.level ?? 1) > 1 ? { marginLeft: ((b.level ?? 1) - 1) * 16 } : undefined}>
               {prog}
