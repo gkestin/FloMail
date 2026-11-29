@@ -1,0 +1,13 @@
+# What `gcloud builds submit` (deploy.sh) uploads. Without this file gcloud only honors .gitignore,
+# NOT .git/info/exclude — so local-only folders must be listed here explicitly.
+.gcloudignore
+.git
+.gitignore
+#!include:.gitignore
+
+# Local-only, never upload:
+.render-corpus/
+Claude outputs/
+.claude/
+.flomail-bakeoff*
+*.bundle
