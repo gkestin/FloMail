@@ -175,16 +175,34 @@ export function isShortAck(text: string): boolean {
   return !text.includes('?') && words(text) <= ACK_MAX_WORDS;
 }
 
-function firstName(name: string | undefined): string | undefined {
-  const n = name?.trim();
+const BRAND_WORD = /^(market|store|shop|team|news|post|digest|receipts?|bank|inc\.?|llc|co\.?|club|press|health|university|college|school|studio|festival|rewards|energy|support|services?|access|alerts?|updates?|notifications?|mail|online|plus|one|eats|pharmacy|portal|system|digital|group|labs?|media|tv|games|today|weekly|daily)$/i;
+const AUTOMATED_LOCAL = /no-?reply|donotreply|do-not-reply|^(info|news|newsletters?|hello|support|notifications?|updates?|team|mail|messages?|orders?|receipts?|auto-confirm|shipment-tracking|order-update|return|alerts?|billing|marketing|contact|deals|offers)$/i;
+
+/**
+ * Who an email is from, as the lane names it: a person by first name ("Maya"; "Clarke, Dionne via List" → "Dionne"),
+ * a company or list by its whole name ("Whole Foods Market", "Uber Receipts", "The Substack Post") — never its first word.
+ */
+export function senderShort(name: string | undefined, email = ''): string | undefined {
+  let n = name?.trim().replace(/\s*\(via [^)]*\)\s*$/i, '').replace(/\s+via\s+.*$/i, '').trim();
   if (!n) return undefined;
-  return /\s/.test(n) && !/^(the|a)\s/i.test(n) ? n.split(/\s+/)[0] : n;
+  const comma = /^([^,]+),\s*([^,]+)$/.exec(n);
+  if (comma) n = `${comma[2].trim()} ${comma[1].trim()}`;
+  const words = n.split(/\s+/);
+  const person =
+    words.length >= 2 &&
+    words.length <= 4 &&
+    !/^(the|a|an)$/i.test(words[0]) &&
+    words.every((w) => /^\p{Lu}(?:[\p{Ll}'’.]+(?:-\p{Lu}?[\p{Ll}'’.]+)*|\.?)$/u.test(w) && !BRAND_WORD.test(w)) &&
+    !AUTOMATED_LOCAL.test(email.split('@')[0] || '');
+  if (!person) return n;
+  // a title is not a first name ("Dean Hopi Hoekstra" → "Hopi")
+  return /^(dean|dr\.?|prof\.?|professor|mr\.?|mrs\.?|ms\.?|rev\.?)$/i.test(words[0]) && words.length > 2 ? words[1] : words[0];
 }
 
 /** "Maya's email" (or "the email"). */
 export function emailOf(v: VoiceItems, threadId: string | null | undefined, fallbackWho?: string): string {
   const h = threadId ? v.cards[threadId]?.header : null;
-  const who = firstName(h ? h.from.name?.trim() || h.from.email.split('@')[0] : fallbackWho);
+  const who = h ? senderShort(h.from.name?.trim() || h.from.email.split('@')[0], h.from.email) : senderShort(fallbackWho);
   return who ? `${who}’s email` : 'the email';
 }
 
@@ -467,7 +485,7 @@ function recipientsOf(v: VoiceItems, to: string[]): string {
     .map((a) => {
       const email = a.replace(/^.*<(.+)>.*$/, '$1').trim().toLowerCase();
       const hit = names.find((n) => n.email.toLowerCase() === email && n.name);
-      return firstName(hit?.name) ?? email.split('@')[0];
+      return senderShort(hit?.name, email) ?? email.split('@')[0];
     })
     .join(', ');
 }

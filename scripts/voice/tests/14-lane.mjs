@@ -9,6 +9,21 @@ import path from 'node:path';
 export async function run({ test, load, assert, root }) {
   const vm = await load('src/lib/agent/view-model.ts');
   const lane = await load('src/lib/agent/lane.ts');
+
+  await test('lane: senders are named as people by first name, companies and lists whole (never by their first word)', () => {
+    const cases = [
+      ['Maya Chen', 'maya@example.edu', 'Maya'],
+      ['Clarke, Dionne via Physics-preceptors', 'list@lists.example.edu', 'Dionne'],
+      ['Megan Selbach-Allen (via Google Drive)', 'drive-shares@google.com', 'Megan'],
+      ['Dean Hopi Hoekstra', 'hr@example.edu', 'Hopi'],
+      ['Whole Foods Market', 'wholefoodsmarket@mail.example.com', 'Whole Foods Market'],
+      ['Boston Bruins', 'info@bruins.example.com', 'Boston Bruins'],
+      ['The Substack Post', 'post@substack.com', 'The Substack Post'],
+      ['TJ MAXX EARLY ACCESS', 'tjmaxx@eml.example.com', 'TJ MAXX EARLY ACCESS'],
+      ['Uber Receipts', 'noreply@uber.com', 'Uber Receipts'],
+    ];
+    for (const [name, email, want] of cases) assert.equal(lane.senderShort(name, email), want, name);
+  });
   const dir = path.join(root, 'scripts', 'voice', 'fixtures', 'contract');
   const fixture = (name) => JSON.parse(fs.readFileSync(path.join(dir, `${name}.json`), 'utf8'));
 
