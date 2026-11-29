@@ -450,10 +450,14 @@ export type UIEvent =
    * - 'intro': the model step that introduces a newly focused email (the lane's "AI summary").
    * - 'ack': model words in a turn that already ran an action (a receipt, a draft …) that are only a
    *   short acknowledgement (≤ 6 words, no "?") — the client tints the receipt line while they are
-   *   spoken and adds no AI turn. Streamed deltas carry the provisional value for the text so far;
-   *   the FINAL event decides (a delta marked 'ack' whose final is unmarked is a normal AI turn).
+   *   spoken and adds no AI turn. Only the FINAL event carries 'ack' (C0.2: deltas never do — words
+   *   that start short may grow into an answer); 'intro' may ride on deltas. The final decides.
+   * `evidence` (C0.2, final only, VOICE-UX-V2 §12.7.1): the passages an answer rests on, each an exact
+   * substring of that message's reader text (the server drops a quote that is not one) — of the email
+   * on screen or another. "Where does it say that?" right after this answer points at them; an
+   * answer without evidence has nothing to point to.
    */
-  | { type: 'assistant_text'; text: string; final: boolean; threadId?: string | null; webId?: string; purpose?: 'intro' | 'ack' } // streamed spoken/written reply
+  | { type: 'assistant_text'; text: string; final: boolean; threadId?: string | null; webId?: string; purpose?: 'intro' | 'ack'; evidence?: Evidence[] } // streamed spoken/written reply
   | { type: 'draft'; draft: EmailDraft } // show/update the draft card
   | { type: 'draft_cleared'; reason: 'discarded' | 'sent' | 'replaced' | 'deleted' }
   | { type: 'send_pending'; pending: PendingSend }
@@ -520,14 +524,20 @@ export type UIEvent =
    * summary with, per sentence, its exact character range in `text` (`spans[i]` ↔ `sentences[i]`;
    * the "From Maya —" prefix is outside every span) — the client tints sentence by sentence and
    * knows which pointer belongs to the sentence being heard.
+   * Revisits (C0.2): an email already introduced in this session and unchanged since (previous, back,
+   * reopen, a queue tap, a reload) is never introduced again — Full speaks ONE `canned` line with
+   * `ref.threadId` ("Back to Maya Chen’s email — Lab update."), Brief says nothing.
    */
   | { type: 'speak'; text: string; kind: SpeakKind; ref?: SpeakRef; label?: string; earcon?: Earcon; summary?: SpokenSummary }
   /**
    * "Where does it say that?" / a tap on a summary sentence answered by the server (§12.7.1):
    * show the email scrolled to `quote` (an exact substring of that message's reader text) and mark
-   * it (white 14 %, not cyan). `sentence`: the summary sentence it is the pointer of.
+   * it (white 14 %, not cyan). It points at the evidence of the LAST LINE HEARD (C0.2): a summary
+   * sentence (`sentence`: the one it is the pointer of; from 'summary') or an answer's evidence
+   * (from 'answer'; `threadId` may be another email than the one on screen — open it to show the
+   * passage). Nothing heard has evidence: no event, the agent says there is nothing to point to.
    */
-  | { type: 'passage'; threadId: string; messageId?: string; quote: string; sentence?: number }
+  | { type: 'passage'; threadId: string; messageId?: string; quote: string; sentence?: number; from?: 'summary' | 'answer' }
   /**
    * The card for the email that is (now) in focus — emitted with every focus change,
    * BEFORE that email's intro, so the screen can show sender/subject at once (§9).
@@ -650,6 +660,13 @@ export interface SummarySentence {
   text: string;
   quote?: string;
   messageId?: string;
+}
+
+/** A passage an answer rests on (assistant_text.evidence, C0.2): `quote` is an exact substring of message `messageId`'s reader text. */
+export interface Evidence {
+  threadId: string;
+  messageId?: string;
+  quote: string;
 }
 
 /** An email's AI summary, triage first: what is asked of Greg and by when, then the facts. */

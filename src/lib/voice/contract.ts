@@ -176,7 +176,9 @@ export interface VoiceTurnExtras {
   /**
    * The AI summary sentence the user last heard or tapped when they started speaking (VOICE-UX-V2
    * §12.7.1): "where does it say that?" points at its passage. `sentence` indexes `summary.sentences`
-   * of that email's intro. Absent: the server takes the last sentence it spoke.
+   * of that email's intro. Absent: the server takes the last sentence it spoke. C0.2: used only while
+   * that summary is the last line the agent spoke — after an answer (or any later line) the server
+   * points at that line's own evidence instead; the client may keep sending it.
    */
   summarySentence?: { threadId: string; sentence: number };
   /**
