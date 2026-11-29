@@ -594,6 +594,13 @@ await test('Gmail comparison: list footers, invite once, wrapping headers, butto
   assert.equal(tall?.height, 48);
 });
 
+await test('order tracker: the steps are not read, the arrival day is; an unclosed bidi embedding is dropped', () => {
+  const said = buildReadPlan({ id: 'tr', messages: [{ id: 'tr', body: '', bodyHtml: `<h2>Thanks for your order!</h2><p>Ordered</p><p>Shipped</p><p>Out for delivery</p><p>Delivered</p><p>Arriving Tuesday</p><p>Order # \u202b113-8467030-6464243</p><p>Grand Total: $26.97</p>`, subject: 'Ordered', from: { name: 'Amazon.com', email: 'auto-confirm@amazon.example' }, to: [], date: '' }] }).messages[0].blocks.flatMap((b) => b.sentences);
+  assert.ok(said.includes('Arriving Tuesday'), said.join(' | '));
+  assert.ok(!said.some((t) => /^(Shipped|Out for delivery|Delivered)$/.test(t)), said.join(' | '));
+  assert.ok(said.includes('Order # 113-8467030-6464243'), JSON.stringify(said));
+});
+
 // ── performance ─────────────────────────────────────────────────────────────
 await test('performance: a 150 KB newsletter (1,000+ nested tables) analyzes in < 250 ms cold and memoizes', () => {
   const cell = '<td style="padding:8px;font-family:Arial;color:#333"><p style="margin:0 0 8px">Lorem ipsum dolor sit amet, consectetur adipiscing elit. Sed do eiusmod tempor.</p><a href="https://x.example/a" style="background:#c00;color:#fff;padding:10px 20px;display:inline-block">Shop</a></td>';
