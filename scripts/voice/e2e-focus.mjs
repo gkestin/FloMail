@@ -632,7 +632,8 @@ const scenarios = [
       await shot(page, 'reading-aura', desktop);
       const dom = await page.evaluate(() => window.__dom);
       results.push({ name: 'paragraph highlight while reading', pass: dom.some((d) => d.paraActive) });
-      results.push({ name: 'no sentence tint without timestamps', pass: !dom.some((d) => d.sentenceOn > 0) });
+      // In the read email (the AI summary before it may carry Aura's turn-level tint, §10.18).
+      results.push({ name: 'no sentence tint in the email read without timestamps', pass: !dom.some((d) => d.reading && d.bodyT1) });
       return results;
     },
   },

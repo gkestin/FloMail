@@ -50,7 +50,7 @@ import { actionsFor, batchLabels, cardModel, draftForThread, nameForAddress, pag
 import { needsYouCount, PageCardContent, ResultsCardContent, ToolsContext, useSpeakingRow, type ToolsApi } from './Tools';
 import { firstPlace } from '@/lib/agent/read-plan';
 import { BACK_TO_EMAIL } from '@/lib/voice/reader';
-import { pinned, type LaneItem, type LaneRef, type MailChip } from '@/lib/agent/lane';
+import { collapsedLine, pinned, type LaneItem, type LaneRef, type MailChip } from '@/lib/agent/lane';
 import { useReveal } from '@/lib/voice/session';
 import { Lane, OutcomeRows, type LaneApi, type OutcomeHandlers } from './Lane';
 import { ConversationStage, EmailStage, IdentityCard, ReplyingCard, SummaryBlock, type Affordances, type NameTint } from './Stage';
@@ -1092,7 +1092,8 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
     const overlayItems = otherDoc ? lane.slice(lastDivider + 1) : stageLines;
     const overlayTalk = otherDoc ? hasTalk(overlayItems, '') : stageV.overlay;
     const onStage = !otherDoc && stageV.stage === 'conversation';
-    const showOverlay = !desktop && !onStage && (overlayTalk || (liveV2.signal === 'user' && !!liveText.trim()));
+    // Folded, the lane is only worth its line when it has one to show (an AI line, or a note when not reading) — never "Talk anytime" over a read.
+    const showOverlay = !desktop && !onStage && ((overlayTalk && (laneOpen || !!collapsedLine(overlayItems, reading.playing))) || (liveV2.signal === 'user' && !!liveText.trim()));
     const showSide = desktop && !onStage && (otherDoc ? hasTalk(lane, '') : stageV.side);
     const dimDoc = liveV2.dim && !onStage;
     const docKind = batch ? 'batch' : readerSnap ? 'reading' : draftShown ? 'draft' : resultsShown ? 'results' : pageShown ? 'page' : threadId ? stageV.stage : 'inbox';
