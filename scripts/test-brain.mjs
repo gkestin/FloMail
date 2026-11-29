@@ -1216,8 +1216,8 @@ await testAsync('loop · open / focus_changed: canned greeting or intro, no mode
   const greetingLog = [...store.entries()].filter(([k]) => k.startsWith('users/u1/agentSessions/voice:events/log/')).map(([, v]) => v.text);
   assert.deepEqual(greetingLog, ['User: [The user opened the voice session.]\nAssistant: Ready when you are.'], '… but its transcript is in the log');
   const again = await turn({ ...ev, event: 'focus_changed' });
-  assert.deepEqual(again.types, ['item', 'speak', 'turn_metrics', 'turn_done'], 'opened by hand again: the card, then its intro (VOICE-UX §7.10)');
-  assert.deepEqual(again.of('speak')[0], { type: 'speak', text: 'From Eve Park — Draft agenda attached, comments welcome.', kind: 'intro', ref: { threadId: 't5' } });
+  assert.deepEqual(again.types, ['item', 'speak', 'turn_metrics', 'turn_done'], 'opened by hand again: the card, then one line (C0.2 revisit)');
+  assert.deepEqual(again.of('speak')[0], { type: 'speak', text: 'Back to Eve Park’s email — Offsite agenda.', kind: 'canned', ref: { threadId: 't5' } }, 'introduced already and unchanged: never the intro again (Full: one canned line)');
   const reopened = await turn({ ...ev, event: 'open' });
   assert.equal(reopened.of('speak')[0].text, 'Ready when you are.');
   // with a fresh inbox brief the greeting on the list view is the brief in one line
@@ -1918,7 +1918,7 @@ await testAsync('m1 + m4 · undone names its kind and refreshes the card of what
   assert.deepEqual(undo.of('item').map((e) => [e.header.threadId, e.header.starred]), [['m4a', false]]);
   await turn({ sessionId: sid, userText: 'Skip.', voice: { attention: 'eyes-free' } });
   const prev = await turn({ sessionId: sid, userText: 'Previous.', voice: { attention: 'eyes-free' } });
-  assert.deepEqual(prev.of('speak').map((e) => e.text), ['Back to Parth Nikumbh — First note.']);
+  assert.deepEqual(prev.of('speak').map((e) => [e.kind, e.text]), [['canned', 'Back to Parth Nikumbh’s email — One.']], 'introduced already: one line, never the gist again (C0.2)');
   assert.equal(policy.introLine({ who: 'Parth', fromUser: false, subject: 's', words: 2, images: 0, body: 'Hi there.' }, { attention: 'screen', afterMove: 'back' }), 'From Parth — Hi there.', 'Brief: just the intro');
 });
 

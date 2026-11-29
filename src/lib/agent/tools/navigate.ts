@@ -10,7 +10,8 @@
  * tool result and the model introduces it in one line.
  */
 import type { AgentContext, AgentTool, JSONSchema, SessionFocus, ToolResult } from '../types';
-import { LAST_ONE, arriveAt, continueHint, introLineFor, isVoiceQueue, setFocus, withThreadInQueue } from './focus';
+import { LAST_ONE, arriveAt, continueHint, introLineFor, isVoiceQueue, revisitText, setFocus, withThreadInQueue } from './focus';
+import { isRevisit } from '../revisits';
 import { MORE_PROPERTY, boolArg, describeThread, fail, ok, stringArg, voiceResult } from './helpers';
 import { resultsQueueEnd } from './results';
 
@@ -109,6 +110,8 @@ async function openThread(ctx: AgentContext, args: Record<string, unknown>): Pro
   ctx.emit({ type: 'navigate', target: { kind: 'thread', threadId } });
   const arrival = await arriveAt(ctx, threadId);
   ctx.log({ kind: 'navigate', label: `Opened ${describeThread(thread)}`, threadId });
+  // Reopened, already introduced and unchanged: the app says it (Full) or nothing (Brief) — the model does not re-introduce it.
+  if (ctx.mode === 'voice' && !boolArg(args, 'more') && isRevisit(ctx.session, thread)) return { content: `Opened ${describeThread(thread)} again (introduced earlier; nothing new).`, intro: { threadId, text: revisitText(ctx, thread) }, endTurn: true };
   return ok(`Opened ${describeThread(thread)}.${continueHint(ctx, arrival, false)}`, ctx.mode === 'text');
 }
 

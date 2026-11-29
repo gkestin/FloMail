@@ -10,7 +10,7 @@ import { cachedIntroEntry } from '../intros';
 import { messageBodyText } from '../prompt';
 import { isBrief } from '../speech-policy';
 import { stripQuotedAndSignature } from '../text';
-import type { AgentContext, AgentTool, SummarySentence, ToolResult } from '../types';
+import type { AgentContext, AgentTool, Evidence, SummarySentence, ToolResult } from '../types';
 import { currentThreadId, fail, isToolResult, ok, requireTargetThread, stringArg, stringArrayArg } from './helpers';
 
 const MAX_READ_CHARS = 6000;
@@ -141,7 +141,7 @@ export function pickPassage(thread: Pick<EmailThread, 'messages'>, sentences: Su
 }
 
 const MAX_SPOKEN_QUOTE_WORDS = 40;
-export const NO_PASSAGE_LINE = 'I can’t point to one passage for that.';
+export const NO_PASSAGE_LINE = 'There’s nothing to point to for that.';
 
 /** Brief: nothing (the marked passage is the answer). Full: the passage itself, as the email says it. */
 export function passageLine(attention: AgentContext['attention'], quote: string): string | null {
@@ -151,31 +151,97 @@ export function passageLine(attention: AgentContext['attention'], quote: string)
   return `It says: “${said}”`;
 }
 
-/** The summary of `threadId` the user can mean: the one spoken last, else the one on its card (the cached intro). */
-async function summarySentencesOf(ctx: AgentContext, threadId: string): Promise<SummarySentence[] | null> {
-  const last = ctx.session.lastSummary;
+/** The thread a `thread` argument names: "current" / absent = the email on screen (or the one the user saw), "r2" = a result, else an id. */
+function threadIdOf(ctx: AgentContext, args: Record<string, unknown>): string | undefined {
+  const t = stringArg(args, 'thread') ?? stringArg(args, 'thread_id');
+  if (!t || t === 'current' || t === 'this') return currentThreadId(ctx);
+  if (/^r\d+$/i.test(t)) return ctx.session.results?.refs.find((r) => r.ref === t.toLowerCase())?.threadId;
+  return t;
+}
+
+/**
+ * An answer's evidence as the model cites it (cite: quote, thread?, message?), checked: the quote must be
+ * in that email's reader text (forgiving case, whitespace, quotes and dashes) and comes back as the
+ * email has it. Null: not in the email — nothing is attached.
+ */
+export async function citedEvidence(ctx: AgentContext, args: Record<string, unknown>): Promise<Evidence | null> {
+  const quote = stringArg(args, 'quote');
+  const threadId = threadIdOf(ctx, args);
+  if (!quote || !threadId) return null;
+  const thread = await ctx.getThread(threadId).catch(() => null);
+  if (!thread) return null;
+  const messageId = stringArg(args, 'message');
+  const hit = locateInThread(thread, quote, messageId && thread.messages.some((m) => m.id === messageId) ? messageId : undefined);
+  return hit ? { threadId: thread.id, messageId: hit.messageId, quote: hit.quote } : null;
+}
+
+/** The summary of `threadId` on its card (the cached intro), for a sentence asked for by number or words. */
+async function cardSentencesOf(ctx: AgentContext, threadId: string): Promise<SummarySentence[] | null> {
+  const last = ctx.session.lastHeard?.summary;
   if (last && last.threadId === threadId) return last.sentences;
   const entry = await cachedIntroEntry(ctx, threadId).catch(() => null);
   return entry?.summary?.sentences ?? null;
 }
 
-async function showPassage(ctx: AgentContext, args: Record<string, unknown>): Promise<ToolResult> {
-  const thread = await requireTargetThread(ctx, args);
-  if (isToolResult(thread)) return thread;
-  const sentences = await summarySentencesOf(ctx, thread.id);
+interface PassageFound extends PassagePick {
+  threadId: string;
+  from: 'summary' | 'answer';
+}
+
+/**
+ * What "where does it say that?" points at (C0.2): the model's explicit ask (a quote of the email, or a
+ * summary sentence by number / words) — else the LAST LINE HEARD: a summary sentence (the one the client
+ * says was heard, else its last) or an answer's evidence. Nothing heard has evidence → null.
+ */
+async function findPassage(ctx: AgentContext, args: Record<string, unknown>): Promise<PassageFound | null> {
+  const heard = ctx.session.lastHeard;
+  const quote = stringArg(args, 'quote');
+  const about = stringArg(args, 'about');
   const n = typeof args.sentence === 'number' ? args.sentence : Number.parseInt(String(args.sentence ?? ''), 10);
-  const heard = ctx.summarySentence && ctx.summarySentence.threadId === thread.id ? ctx.summarySentence.sentence : undefined;
-  const pick = pickPassage(thread, sentences, {
-    quote: stringArg(args, 'quote'),
-    // The model counts from 1 ("the second sentence"); the client's index counts from 0.
-    sentence: Number.isFinite(n) ? n - 1 : undefined,
-    about: stringArg(args, 'about'),
-    heard,
-  });
-  if (!pick) return { content: 'There is no passage to point at for that (no summary sentence with a quote, or the quote is not in the email). Nothing was shown; the app told the user.', spoken: NO_PASSAGE_LINE, endTurn: true };
-  ctx.emit({ type: 'passage', threadId: thread.id, ...(pick.messageId ? { messageId: pick.messageId } : {}), quote: pick.quote, ...(pick.sentence !== undefined ? { sentence: pick.sentence } : {}) });
-  const spoken = passageLine(ctx.attention, pick.quote);
-  return { content: `The email is on screen scrolled to the passage, marked: "${pick.quote}". The app ${spoken ? 'read it out' : 'said nothing'}.`, endTurn: true, ...(spoken ? { spoken } : {}), note: 'Showed where it says that' };
+  const sentence = Number.isFinite(n) ? n - 1 : undefined; // the model counts from 1
+  if (quote || about || sentence !== undefined) {
+    const threadId = heard?.summary && !stringArg(args, 'thread') && !quote ? heard.summary.threadId : threadIdOf(ctx, args);
+    const thread = threadId ? await ctx.getThread(threadId).catch(() => null) : null;
+    if (!thread) return null;
+    const pick = pickPassage(thread, await cardSentencesOf(ctx, thread.id), { quote, about, sentence });
+    return pick ? { ...pick, threadId: thread.id, from: pick.sentence !== undefined ? 'summary' : 'answer' } : null;
+  }
+  // Before anything was heard in this session: the summary on the card of the email on screen.
+  if (!heard) {
+    const threadId = currentThreadId(ctx);
+    const thread = threadId ? await ctx.getThread(threadId).catch(() => null) : null;
+    const sentences = thread ? await cardSentencesOf(ctx, thread.id) : null;
+    const pick = thread && sentences ? pickPassage(thread, sentences, {}) : null;
+    return pick && thread ? { ...pick, threadId: thread.id, from: 'summary' } : null;
+  }
+  if (heard.summary) {
+    const thread = await ctx.getThread(heard.summary.threadId).catch(() => null);
+    if (!thread) return null;
+    // The client's sentence counts only for the summary that is the last line heard.
+    const client = ctx.summarySentence && ctx.summarySentence.threadId === thread.id ? ctx.summarySentence.sentence : undefined;
+    const pick = pickPassage(thread, heard.summary.sentences, { heard: client });
+    return pick ? { ...pick, threadId: thread.id, from: 'summary' } : null;
+  }
+  for (const e of heard.evidence ?? []) {
+    const thread = await ctx.getThread(e.threadId).catch(() => null);
+    const hit = thread ? locateInThread(thread, e.quote, e.messageId) : null;
+    if (hit && thread) return { ...hit, threadId: thread.id, from: 'answer' };
+  }
+  return null;
+}
+
+async function showPassage(ctx: AgentContext, args: Record<string, unknown>): Promise<ToolResult> {
+  const found = await findPassage(ctx, args);
+  if (!found) return { content: 'There is nothing to point to: the last thing the user heard rests on no passage of an email (or the quote is not in it). Nothing was shown; the app told the user.', spoken: NO_PASSAGE_LINE, endTurn: true };
+  ctx.emit({ type: 'passage', threadId: found.threadId, ...(found.messageId ? { messageId: found.messageId } : {}), quote: found.quote, ...(found.sentence !== undefined ? { sentence: found.sentence } : {}), from: found.from });
+  const spoken = passageLine(ctx.attention, found.quote);
+  const evidence: Evidence[] = [{ threadId: found.threadId, ...(found.messageId ? { messageId: found.messageId } : {}), quote: found.quote }];
+  return {
+    content: `The email is on screen scrolled to the passage, marked: "${found.quote}". The app ${spoken ? 'read it out' : 'said nothing'}.`,
+    endTurn: true,
+    ...(spoken ? { spoken, spokenEvidence: evidence } : {}),
+    note: 'Showed where it says that',
+  };
 }
 
 export const showPassageTool: AgentTool = {

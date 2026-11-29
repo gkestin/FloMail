@@ -425,6 +425,25 @@ async function routedOnly(): Promise<never> {
 }
 
 /** The v2 list the model sees (docs/VOICE-TOOLS.md §13.21 minus answer_from_mail). */
+/** The silent companion of an answer (C0.2): the loop takes its quote as the answer's evidence (loop.ts runModelSteps). */
+export const CITE_TOOL = 'cite';
+
+export const citeTool: AgentTool = {
+  name: CITE_TOOL,
+  description:
+    'When your answer rests on an email\'s words (the one on screen or another you read), call cite in the SAME reply, right after the answer text: quote = those exact words, copied character for character from get_email. Silent — nothing is shown or said; "where does it say that?" then points there. Never for actions or general knowledge.',
+  input_schema: schema({
+    quote: { type: 'string' },
+    thread: THREAD,
+    message: { type: 'string', description: 'The message id, when the thread has several.' },
+  }, ['quote']),
+  statusLabel: 'Noting the source…',
+  readOnly: true,
+  modes: ['voice'],
+  // The loop answers cite itself; a registry run (a replay) changes nothing.
+  execute: async () => ({ content: 'Noted.' }),
+};
+
 export const V2_TOOLS: AgentTool[] = [
   mailActTool,
   unsubscribeTool,
@@ -441,6 +460,7 @@ export const V2_TOOLS: AgentTool[] = [
   sessionLogTool,
   webTool,
   setVoicePreferenceTool,
+  citeTool,
 ];
 
 export const V2_TOOL_NAMES: ReadonlySet<string> = new Set(V2_TOOLS.map((t) => t.name));

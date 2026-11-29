@@ -44,11 +44,11 @@ export async function run(h) {
     assert.equal(loop.isShortAck(''), false);
   });
 
-  await testAsync('S10 · purpose: short model words after an action are an ack (deltas provisional, the final decides); a question or a long answer is not; read-only calls do not make an action turn', async () => {
+  await testAsync('S10 · purpose: short model words after an action are an ack (on the final only); a question or a long answer is not; read-only calls do not make an action turn', async () => {
     addThread('v10a', 'Dana Wu <dana@corp.com>', 'Numbers', 'The numbers are in.');
     const sid = 'voice:s10-ack';
     const ack = await turn({ sessionId: sid, toolset: 'v2', userText: 'Star it.', focusPatch: focusOn('v10a'), voice: { attention: 'screen', reflex: false } }, [{ toolCalls: [{ id: 'toolu_v10c', name: 'mail_act', args: { action: 'star', more: true } }] }, { text: 'Starred.' }]);
-    assert.deepEqual(ack.of('assistant_text').map((e) => [e.final, e.purpose]), [[false, 'ack'], [true, 'ack']]);
+    assert.deepEqual(ack.of('assistant_text').map((e) => [e.final, e.purpose]), [[false, undefined], [true, 'ack']], 'only the final carries ack (C0.2)');
     const asked = await turn({ sessionId: sid, toolset: 'v2', userText: 'Unstar it.', voice: { attention: 'screen', reflex: false } }, [{ toolCalls: [{ id: 'toolu_v10d', name: 'mail_act', args: { action: 'unstar', more: true } }] }, { text: 'Unstarred — want me to archive it?' }]);
     assert.deepEqual(asked.of('assistant_text').map((e) => e.purpose), [undefined, undefined]);
     const read = await turn({ sessionId: sid, toolset: 'v2', userText: 'What does it say?', voice: { attention: 'screen', reflex: false } }, [{ toolCalls: [{ id: 'toolu_v10e', name: 'get_email', args: {} }] }, { text: 'The numbers are in.' }]);
@@ -211,29 +211,99 @@ export async function run(h) {
     assert.equal(read.passageLine('eyes-free', 'The run-through is in SC 304'), 'It says: “The run-through is in SC 304”');
   });
 
-  test('S10 · reflex: "where does it say that?" / "show me where" → show_passage when a summary of the email on screen was heard; without one, or "where is that?" (a place), the model', () => {
-    const state = { hasThread: true, hasDraft: false, sendPending: false, batchPending: false, hasSummary: true };
+  test('S10 · reflex: "where does it say that?" / "show me where" → show_passage (it points at the last line heard, or says there is nothing); "where is that?" (a place) or a named claim → the model', () => {
+    const state = { hasThread: true, hasDraft: false, sendPending: false, batchPending: false };
     for (const x of ['Where does it say that?', 'where did she say that', 'Show me where.', 'Where\'s that from?', 'Where is that in the email?', 'show me the passage']) assert.deepEqual(reflex.matchReflex(x, state), { kind: 'tool', tool: 'show_passage', args: {} }, x);
-    assert.equal(reflex.matchReflex('Where does it say that?', { ...state, hasSummary: false }), null);
+    assert.deepEqual(reflex.matchReflex('Where does it say that?', { ...state, hasThread: false }), { kind: 'tool', tool: 'show_passage', args: {} }, 'an answer about another email has evidence too');
     assert.equal(reflex.matchReflex('Where is that?', state), null);
     assert.equal(reflex.matchReflex('Where does it say the room changed?', state), null, 'a named claim: the model (it quotes the email)');
   });
 
-  await testAsync('S10 · "where does it say that?" after the summary: the passage of the last sentence heard (Full reads it out, Brief is silent), the client\'s sentence when it says one; the model path (get_email show=source) by sentence words', async () => {
+  await testAsync('S10 · "where does it say that?" points at the LAST LINE HEARD: the summary (the client\'s sentence only while the summary is that line), a read-out passage again, an answer\'s cited evidence (also of another email) — else "nothing to point to"', async () => {
     const sid = 'voice:s10-sum';
-    const last = store.get(`users/u1/agentSessions/${sid}`).lastSummary;
-    assert.deepEqual([last.threadId, last.sentences.length], ['v10m', 2], 'the spoken summary is remembered');
-    const full = await turn({ sessionId: sid, toolset: 'v2', userText: 'Where does it say that?', voice: { attention: 'eyes-free', ui: 'v2' } });
-    assert.deepEqual(full.of('passage'), [{ type: 'passage', threadId: 'v10m', messageId: 'v10m-m1', quote: 'The run-through is in SC 304 at 4 pm on Thursday', sentence: 1 }]);
-    assert.deepEqual(full.of('speak').map((e) => e.text), ['It says: “The run-through is in SC 304 at 4 pm on Thursday”']);
-    assert.equal(full.of('turn_metrics')[0].metrics.path, 'reflex');
+    const last = store.get(`users/u1/agentSessions/${sid}`).lastHeard;
+    assert.deepEqual([last.summary.threadId, last.summary.sentences.length], ['v10m', 2], 'the spoken summary is the last line heard');
     const tapped = await turn({ sessionId: sid, toolset: 'v2', userText: 'Show me where.', voice: { attention: 'screen', ui: 'v2', summarySentence: { threadId: 'v10m', sentence: 0 } } });
-    assert.deepEqual([tapped.of('passage')[0].sentence, tapped.of('passage')[0].quote, tapped.of('speak').length], [0, 'We need two demo-day volunteers by the 14th', 0]);
+    assert.deepEqual(tapped.of('passage'), [{ type: 'passage', threadId: 'v10m', messageId: 'v10m-m1', quote: 'We need two demo-day volunteers by the 14th', sentence: 0, from: 'summary' }]);
+    assert.deepEqual([tapped.of('speak').length, tapped.of('turn_metrics')[0].metrics.path], [0, 'reflex'], 'Brief: the marked passage is the answer');
     assert.deepEqual(tapped.of('tool_finished').map((e) => e.note), ['Showed where it says that']);
-    const asked = await turn({ sessionId: sid, toolset: 'v2', userText: 'Wait, where does it say they need volunteers by the 14th?', voice: { attention: 'screen', ui: 'v2' } }, [{ toolCalls: [{ id: 'toolu_v10p', name: 'get_email', args: { show: 'source', about: 'volunteers by the 14th' } }] }]);
-    assert.deepEqual([asked.of('passage')[0].sentence, asked.calls.length], [0, 1], 'one model call: the tool ends the turn');
-    const none = await turn({ sessionId: sid, toolset: 'v2', userText: 'Where does it say the room moved?', voice: { attention: 'screen', ui: 'v2' } }, [{ toolCalls: [{ id: 'toolu_v10q', name: 'get_email', args: { show: 'source', quote: 'the room moved to SC 500' } }] }]);
-    assert.deepEqual([none.of('passage').length, none.of('speak').map((e) => e.text)], [0, ['I can’t point to one passage for that.']]);
+    const full = await turn({ sessionId: sid, toolset: 'v2', userText: 'Where does it say that?', voice: { attention: 'eyes-free', ui: 'v2' } });
+    assert.deepEqual([full.of('passage')[0].sentence, full.of('passage')[0].quote], [1, 'The run-through is in SC 304 at 4 pm on Thursday'], 'no sentence from the client: the last one spoken');
+    assert.deepEqual(full.of('speak').map((e) => e.text), ['It says: “The run-through is in SC 304 at 4 pm on Thursday”']);
+    const again = await turn({ sessionId: sid, toolset: 'v2', userText: 'Where does it say that?', voice: { attention: 'screen', ui: 'v2', summarySentence: { threadId: 'v10m', sentence: 0 } } });
+    assert.deepEqual([again.of('passage')[0].quote, again.of('passage')[0].from], ['The run-through is in SC 304 at 4 pm on Thursday', 'answer'], 'the passage read out is the last line heard: the stale client sentence is ignored');
+    // An answer with its evidence: one model call (the text, then cite in the same reply); cite is silent.
+    const answer = await turn({ sessionId: sid, toolset: 'v2', userText: 'When is the run-through?', voice: { attention: 'screen', ui: 'v2', summarySentence: { threadId: 'v10m', sentence: 0 } } }, [{ text: 'Thursday at 4 pm, in SC 304.', toolCalls: [{ id: 'toolu_v10c1', name: 'cite', args: { quote: 'the run-through is in sc 304 at 4 pm on thursday' } }] }]);
+    assert.equal(answer.calls.length, 1);
+    assert.deepEqual(answer.of('assistant_text').filter((e) => e.final).map((e) => e.evidence), [[{ threadId: 'v10m', messageId: 'v10m-m1', quote: 'The run-through is in SC 304 at 4 pm on Thursday' }]]);
+    assert.deepEqual([answer.of('tool_started').length, answer.of('tool_finished').length], [0, 0], 'no tool row for cite');
+    const seg = JSON.parse(store.get(`users/u1/agentSessions/${sid}`).segment.messagesJson);
+    assert.ok(JSON.stringify(seg.at(-1)).includes('toolu_v10c1'), 'the cite call has its tool_result');
+    const where = await turn({ sessionId: sid, toolset: 'v2', userText: 'Where does it say that?', voice: { attention: 'screen', ui: 'v2', summarySentence: { threadId: 'v10m', sentence: 0 } } });
+    assert.deepEqual([where.of('passage')[0].quote, where.of('passage')[0].from, where.of('passage')[0].sentence], ['The run-through is in SC 304 at 4 pm on Thursday', 'answer', undefined], 'the answer\'s evidence, not the summary sentence the client still holds');
+    // An answer without evidence: nothing to point to.
+    await turn({ sessionId: sid, toolset: 'v2', userText: 'Is that a good time?', voice: { attention: 'screen', ui: 'v2' } }, [{ text: 'It is after your last class.' }]);
+    const none = await turn({ sessionId: sid, toolset: 'v2', userText: 'Where does it say that?', voice: { attention: 'screen', ui: 'v2', summarySentence: { threadId: 'v10m', sentence: 0 } } });
+    assert.deepEqual([none.of('passage').length, none.of('speak').map((e) => e.text)], [0, ['There’s nothing to point to for that.']]);
+    // Evidence from another email (named by id); a quote not in it attaches nothing; cite first, the answer in the next step.
+    addThread('v10o', 'Dana Wu <dana@corp.com>', 'Rooms', 'Hi Greg,\n\nSC 304 is booked for us until 6 pm on Thursday.\n\nDana');
+    const other = await turn({ sessionId: sid, toolset: 'v2', userText: 'Do we have the room long enough?', voice: { attention: 'screen', ui: 'v2' } }, [
+      { toolCalls: [{ id: 'toolu_v10c2', name: 'cite', args: { quote: 'SC 304 is booked for us until 6 pm', thread: 'v10o' } }, { id: 'toolu_v10c3', name: 'cite', args: { quote: 'booked all evening', thread: 'v10o' } }] },
+      { text: 'Yes — Dana says it is booked until 6 pm.' },
+    ]);
+    assert.deepEqual(other.of('assistant_text').filter((e) => e.final).map((e) => e.evidence), [[{ threadId: 'v10o', messageId: 'v10o-m1', quote: 'SC 304 is booked for us until 6 pm' }]], 'the invented quote is dropped');
+    assert.match(JSON.stringify(other.calls[1].messages.at(-1)), /Not found: that quote is not in the email/);
+    const there = await turn({ sessionId: sid, toolset: 'v2', userText: 'Where does it say that?', voice: { attention: 'screen', ui: 'v2' } });
+    assert.deepEqual([there.of('passage')[0].threadId, there.of('passage')[0].from], ['v10o', 'answer'], 'the passage of another email: the client opens it');
+    // The model path still takes an explicit quote of the email on screen.
+    const asked = await turn({ sessionId: sid, toolset: 'v2', userText: 'Where does it say they need volunteers?', voice: { attention: 'screen', ui: 'v2' } }, [{ toolCalls: [{ id: 'toolu_v10p', name: 'get_email', args: { show: 'source', quote: 'two demo-day volunteers' } }] }]);
+    assert.deepEqual([asked.of('passage')[0].quote, asked.calls.length], ['two demo-day volunteers', 1]);
+  });
+
+  // ── C0.2: revisits, final-only ack ──
+  const speech = await jiti.import(path.join(root, 'src/lib/agent/speech-policy.ts'));
+  test('S10 · revisitLine: Full one short line (the subject when short and allowed), Brief nothing', () => {
+    const facts = { who: 'Maya Chen', fromUser: false, subject: 'Lab update' };
+    assert.equal(speech.revisitLine(facts, { attention: 'eyes-free' }), 'Back to Maya Chen’s email — Lab update.');
+    assert.equal(speech.revisitLine(facts, { attention: 'screen' }), null);
+    assert.equal(speech.revisitLine({ ...facts, subject: 'A very long subject line that goes on and on' }, { attention: 'eyes-free' }), 'Back to Maya Chen’s email.');
+    assert.equal(speech.revisitLine({ ...facts, fromUser: true }, { attention: 'eyes-free' }), 'Back to your message to Maya Chen — Lab update.');
+    assert.equal(speech.revisitLine(facts, { attention: 'eyes-free', style: { instructions: ["don't say the subject"] } }), 'Back to Maya Chen’s email.');
+  });
+
+  await testAsync('S10 · revisits (previous, back, reopen, a queue tap) of an email introduced in this session: Full one canned line, Brief nothing — never an intro, never the gist; a new message makes it new again', async () => {
+    addThread('v10r1', 'Maya Chen <maya@example.edu>', 'Lab update', longBody);
+    addThread('v10r2', 'Bob Stone <bob@corp.com>', 'Lunch', 'Lunch on Friday?');
+    store.set('users/u1/threadIntros/v10r1', record('v10r1', 'v10r1-m1'));
+    const sid = 'voice:s10-revisit';
+    const first = await turn({ sessionId: sid, toolset: 'v2', event: 'open', focusPatch: focusOn('v10r1', ['v10r1', 'v10r2']), voice: { attention: 'eyes-free', ui: 'v2' } });
+    assert.equal(first.of('speak').filter((e) => e.kind === 'intro').length, 1, 'introduced once');
+    assert.deepEqual(store.get(`users/u1/agentSessions/${sid}`).introduced.map((e) => e.threadId), ['v10r1']);
+    await turn({ sessionId: sid, toolset: 'v2', userText: 'Next.', voice: { attention: 'eyes-free', ui: 'v2' } });
+    const back = await turn({ sessionId: sid, toolset: 'v2', userText: 'Previous.', voice: { attention: 'eyes-free', ui: 'v2' } });
+    assert.deepEqual(back.of('speak').map((e) => [e.kind, e.text, e.ref?.threadId]), [['canned', 'Back to Maya Chen’s email — Lab update.', 'v10r1']]);
+    assert.equal(back.of('item').length, 1, 'the card still comes');
+    await turn({ sessionId: sid, toolset: 'v2', userText: 'Next.', voice: { attention: 'screen', ui: 'v2' } });
+    const brief = await turn({ sessionId: sid, toolset: 'v2', userText: 'Previous.', voice: { attention: 'screen', ui: 'v2' } });
+    assert.deepEqual(brief.of('speak'), [], 'Brief: nothing');
+    const tap = await turn({ sessionId: sid, toolset: 'v2', event: 'focus_changed', focusPatch: focusOn('v10r2', ['v10r1', 'v10r2']), voice: { attention: 'eyes-free', ui: 'v2' } });
+    assert.deepEqual(tap.of('speak').map((e) => [e.kind, e.text]), [['canned', 'Back to Bob Stone’s email — Lunch.']], 'a queue tap on an email heard before');
+    const reopen = await turn({ sessionId: sid, toolset: 'v2', userText: 'Open the lab update email again.', voice: { attention: 'eyes-free', ui: 'v2' } }, [{ toolCalls: [{ id: 'toolu_v10o', name: 'navigate', args: { action: 'open', target: 'v10r1' } }] }]);
+    assert.deepEqual([reopen.of('speak').map((e) => [e.kind, e.text]), reopen.calls.length], [[['canned', 'Back to Maya Chen’s email — Lab update.']], 1], 'reopened by the model: the app says the line, no second call');
+    // A new message arrives: the email is new again.
+    gmail.threads.get('v10r2').messages[0].id = 'v10r2-m9'; // its newest message is another one now
+    const fresh = await turn({ sessionId: sid, toolset: 'v2', event: 'focus_changed', focusPatch: focusOn('v10r2', ['v10r1', 'v10r2']), voice: { attention: 'eyes-free', ui: 'v2' } });
+    assert.ok(fresh.of('reading').length + fresh.of('speak').filter((e) => e.kind === 'intro').length === 1, 'introduced again (its new message)');
+  });
+
+  await testAsync('S10 · C0.2 ack: deltas never carry ack — words that start short and grow into an answer end unmarked; the final decides', async () => {
+    addThread('v10k', 'Dana Wu <dana@corp.com>', 'Numbers', 'The numbers are in.');
+    const sid = 'voice:s10-ack2';
+    const grown = await turn({ sessionId: sid, toolset: 'v2', userText: 'Star it and tell me what it says.', focusPatch: focusOn('v10k'), voice: { attention: 'screen', reflex: false } }, [
+      { toolCalls: [{ id: 'toolu_v10k', name: 'mail_act', args: { action: 'star', more: true } }] },
+      { text: 'Starred. The numbers are in, and Dana wants your read before Monday.' },
+    ]);
+    assert.deepEqual(grown.of('assistant_text').map((e) => [e.final, e.purpose]), [[false, undefined], [true, undefined]]);
   });
 
   // ── 5: AI-added phrases in drafts ──

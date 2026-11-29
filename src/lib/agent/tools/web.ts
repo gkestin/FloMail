@@ -212,7 +212,7 @@ async function readPage(ctx: AgentContext, args: Record<string, unknown> = {}): 
   // "Keep reading": from where the listener is (the reader's report, else the page cursor).
   const place = pagePlace(ctx, view.plan, args.resume === true);
   ctx.emit({ type: 'reading', plan: view.plan, startAt: place ?? start, reason: place ? 'resume' : 'tool' });
-  ctx.patchSession({ readCursor: { threadId: view.plan.threadId, which: 'all', hash: view.plan.hash, place: place ?? start, state: 'reading', at: Date.now() } });
+  ctx.patchSession({ readCursor: { threadId: view.plan.threadId, which: 'all', hash: view.plan.hash, place: place ?? start, state: 'reading', at: Date.now() }, lastHeard: { at: Date.now() } });
   ctx.log({ kind: 'read', label: `Read ${page.host} aloud (${view.plan.words} words)` });
   return { content: `The reader is reading ${page.host} (${view.plan.words} words, ${view.minutes} min); do not repeat it.`, endTurn: true, trace: `Read ${page.host} aloud`, note: `Read ${page.host}` };
 }
