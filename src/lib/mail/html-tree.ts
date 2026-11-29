@@ -197,10 +197,14 @@ export function decodeLeftoverEntities(s: string): string {
     .replace(/&(amp|quot|apos|nbsp|bull|ndash|mdash|rsquo|lsquo|rdquo|ldquo|hellip|trade|reg|copy);/g, (_m, e: string) => ({ amp: '&', quot: '"', apos: "'", nbsp: ' ', bull: '•', ndash: '–', mdash: '—', rsquo: '’', lsquo: '‘', rdquo: '”', ldquo: '“', hellip: '…', trade: '™', reg: '®', copy: '©' })[e] as string);
 }
 
-/** Whitespace-collapsed text (nbsp, zero-width and soft hyphens out). */
+/**
+ * Whitespace-collapsed text (nbsp, zero-width and soft hyphens out). Bidi embeddings, overrides and
+ * isolates go too: once the markup that closed them is gone, an unclosed one (Amazon's "Order # ‫113-…")
+ * reverses the rest of the line on screen; a block's own direction is kept on the block (`rtl`).
+ */
 export function cleanText(s: string): string {
   return decodeLeftoverEntities(s)
-    .replace(/[​-‍⁠﻿­͏؜᠎]/g, '')
+    .replace(/[​-‍⁠﻿­͏؜᠎\u202a-\u202e\u2066-\u2069]/g, '')
     .replace(/[\s   ]+/g, ' ')
     .trim();
 }

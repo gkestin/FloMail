@@ -367,7 +367,8 @@ function tidy(blocks: SpokenBlock[]): SpokenBlock[] {
   for (let i = 0; i < blocks.length; ) {
     let j = i;
     while (j < blocks.length && blocks[j].kind === 'paragraph' && blocks[j].text.length <= 30 && STATUS.test(blocks[j].text.trim().replace(/[.!]$/, ''))) j++;
-    if (j - i >= 3) for (let k = i; k < j; k++) drop.add(k);
+    // …but the line that says when ("Arriving Tuesday", "Arriving today") is the news: kept
+    if (j - i >= 3) for (let k = i; k < j; k++) if (!/^arriving \S/i.test(blocks[k].text.trim())) drop.add(k);
     i = Math.max(j, i + 1);
   }
   // short labels repeated through a digest ("FRONTIERS IN PHYSICS" before every section): once
