@@ -43,6 +43,12 @@ ok "$ENV_FILE has the v2 secrets"
 
 command -v gcloud >/dev/null || die "gcloud not installed: https://cloud.google.com/sdk/docs/install"
 command -v node >/dev/null || die "node not installed (the bake-off and the Firebase CLI need it)"
+# The bake-off imports the app's code: its dependencies must match package-lock.json (a merge can add one).
+if npm ls --depth=0 >/dev/null 2>&1; then ok "node_modules matches package-lock.json"; else
+  warn "node_modules is out of date — running npm install"
+  npm install --no-audit --no-fund >/dev/null 2>&1 || die "npm install failed (run it yourself to see why)"
+  ok "dependencies installed"
+fi
 ACCT="$(gcloud auth list --filter=status:ACTIVE --format='value(account)' 2>/dev/null | head -1)"
 if [ -z "$ACCT" ]; then
   warn "gcloud is not signed in — opening the login flow"
