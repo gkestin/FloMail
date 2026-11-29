@@ -873,7 +873,7 @@ class BlockBuilder {
     if (!p || !p.hasText) return;
     const text = decodeLeftoverEntities(p.text)
       .split('\n')
-      .map((l) => l.replace(/[​-‍⁠﻿­͏\u202a-\u202e\u2066-\u2069]/g, '').replace(/[ \t   ]+/g, ' ').trim())
+      .map((l) => l.replace(/[​-‍⁠﻿­͏\u202a-\u202e\u2066-\u2069]/g, '').replace(/[ \t   ]+/g, ' ').trim().replace(/^[¶†‡§]+\s*(?=\S)/, ''))
       .join('\n')
       .replace(/\n{2,}/g, '\n\n')
       .trim();

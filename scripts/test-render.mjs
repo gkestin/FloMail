@@ -227,6 +227,9 @@ await test('voice v2 seams: the summarizer sees an images-only promo\'s pictures
   assert.equal(readerText(promo), '', 'the reader text of an images-only promo is empty');
   assert.match(intro.readerText(promo), /^\[image: Black Friday — up to 60% off everything\.?\]\n\[image: TVs from \$199\.?\]/);
   assert.equal(intro.readerText(fixture('02-gmail-reply-chain')), "Sounds good. I'll send the slides by Friday.\n\nDana", 'mail with text: the pipeline\'s reader text, unchanged');
+  const nl = fixture('06-newsletter-layout');
+  assert.match(readerText(nl), /^New arrivals: Yirgacheffe and Huila/, 'the pipeline text opens with the subject as a heading');
+  assert.match(intro.readerText(nl), /^Our two new single-origin coffees/, 'the summarizer\'s text does not: the shown email does not either (a quote from it could not point anywhere)');
   const plan = buildReadPlan({ id: 'n', messages: [fixture('06-newsletter-layout')] }, { which: 'latest' });
   const button = plan.messages[0].blocks.find((b) => b.kind === 'note' && /^Button: /.test(b.sentences[0]));
   assert.ok(button && /^https:\/\/click\.beanmail\.example\//.test(button.href), JSON.stringify(button));

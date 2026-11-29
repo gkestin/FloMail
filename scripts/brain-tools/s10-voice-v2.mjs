@@ -143,6 +143,8 @@ export async function run(h) {
     const long = it.summaryDraft({ sentences: [{ text: Array.from({ length: 40 }, (_, i) => `word${String.fromCharCode(97 + (i % 26))}`).join(' ') }], line: 'x y' }, { ...row, read: { seen: false, newCount: 1 } }, T);
     assert.equal(long.summary.sentences[0].text.split(' ').length, 30);
     assert.equal(it.summaryDraft({ sentences: [{ text: 'Want me to reply?' }], line: '' }, row, T), null, 'questions are not summaries');
+    const addr = it.summaryDraft({ sentences: [{ text: 'One spam message from phoebe.zeller@spam-mail.example, see https://quarantine.example/review?id=9.' }], line: 'Spam held' }, row, T);
+    assert.equal(addr.summary.sentences[0].text, 'Two new since Monday: One spam message from spam-mail.example, see quarantine.example.', 'no address or link is read aloud: its domain / site');
     // Read since: the one-line form, its first pointer kept.
     const seen = it.summaryNow(draft.summary, { seen: true, newCount: 0 });
     assert.deepEqual([seen.scope, seen.sentences], ['seen', [{ text: 'Two demo-day volunteers by the 14th.', quote: 'We need two demo-day volunteers by the 14th', messageId: 'b' }]]);

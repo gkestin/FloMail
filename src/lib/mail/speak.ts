@@ -170,7 +170,7 @@ export function spokenBlocks(doc: MailDoc, opts: SpokenOptions = {}): { blocks: 
 /** iTIP methods of an invitation (an update is a REQUEST with a higher SEQUENCE). */
 const INVITATION_METHODS = new Set(['REQUEST', 'CANCEL', 'ADD']);
 
-const normWords = (t: string): string => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+export const normWords = (t: string): string => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
 /** An invitation's own vocabulary: dates, zones, the card's labels, RSVP rows, function words. */
 const INVITE_WORDS = new Set(
@@ -346,7 +346,7 @@ function partialWord(w: string): boolean {
 }
 
 /** Near-equal titles ("Your Peacock sign-in" vs "A new device signed in to Peacock"): most words shared. */
-function sameTitle(a: string, b: string): boolean {
+export function sameTitle(a: string, b: string): boolean {
   if (a === b) return true;
   const wa = new Set(a.split(' ').filter((w) => w.length > 2));
   const wb = new Set(b.split(' ').filter((w) => w.length > 2));

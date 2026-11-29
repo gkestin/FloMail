@@ -310,7 +310,8 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
     },
     [hintBook],
   );
-  const hintVisible = !!hint && (hint.id === 'read' ? reading.playing : session.state === 'listening' && !session.muted);
+  // (never an invitation to talk while the mic is muted: "Talk anytime" would be false)
+  const hintVisible = !!hint && !session.muted && (hint.id === 'read' ? reading.playing : session.state === 'listening');
   useEffect(() => {
     if (!hint) return;
     if (hint.until === null) {
@@ -321,8 +322,8 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
     return () => clearTimeout(timer);
   }, [hint, hintVisible]);
   useEffect(() => {
-    if (reading.playing) showHint('read');
-  }, [reading.playing, showHint]);
+    if (reading.playing && !session.muted) showHint('read');
+  }, [reading.playing, session.muted, showHint]);
   const lastReceipt = view.voice.receipt;
   useEffect(() => {
     if (lastReceipt?.kind === 'action' && lastReceipt.action === 'archive') showHint('undo');

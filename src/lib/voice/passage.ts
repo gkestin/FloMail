@@ -27,6 +27,9 @@ export function foldText(text: string): { folded: string; map: number[] } {
       continue;
     }
     space = false;
+    // an ellipsis is "…" or "...": one dot either way
+    if (ch === '…') ch = '.';
+    if (ch === '.' && folded.endsWith('.')) continue;
     if (ch === '‘' || ch === '’' || ch === 'ʼ') ch = "'";
     else if (ch === '“' || ch === '”') ch = '"';
     else if (ch === '–' || ch === '—' || ch === '−') ch = '-';

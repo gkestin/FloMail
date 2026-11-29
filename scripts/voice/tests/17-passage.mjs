@@ -34,6 +34,15 @@ export async function run({ test, load, assert }) {
     assert.equal(shown.slice(at[0], at[1]), 'Merino wool socks 2 $36.00');
   });
 
+  await test('passage: an ellipsis quoted as "..." matches "…" (and the other way round)', () => {
+    const shown = 'DreamSky Wooden Digital Alarm Clock… Quantity: 1';
+    const at = locateIn(shown, 'Digital Alarm Clock for...');
+    assert.equal(at, null, 'different words: no match');
+    const at2 = locateIn(shown, 'Wooden Digital Alarm Clock...');
+    assert.ok(at2);
+    assert.equal(shown.slice(at2[0], at2[1]), 'Wooden Digital Alarm Clock…');
+  });
+
   await test('passage: foldText keeps a map from every folded character back to the original', () => {
     const { folded, map } = foldText('  A  “b”\n—c ');
     assert.equal(folded, 'a "b" -c ');

@@ -10,6 +10,7 @@ import { numberWord } from './speech-policy';
 import { clipText, messageBodyText, plainLabel, sentMessages, stripQuotedAndSignature } from './text';
 import { readerText as mailReaderText } from '@/lib/mail/text';
 import { analyzeMessage } from '@/lib/mail/analyze';
+import { normWords, sameTitle } from '@/lib/mail/speak';
 import { isMeaninglessAlt } from '@/lib/mail/lexicon';
 import type { BriefItem, EmailSummary, SummarySentence, ThreadReadState } from './types';
 
@@ -81,7 +82,15 @@ export function readStateOf(thread: Pick<EmailThread, 'messages'>, userEmail: st
  */
 export function readerText(m: Pick<EmailMessage, 'body' | 'bodyHtml'> & Partial<Pick<EmailMessage, 'id' | 'subject' | 'from' | 'listUnsubscribe'>>): string {
   try {
-    const text = mailReaderText(m).trim();
+    let text = mailReaderText(m).trim();
+    // A first line that repeats the subject is not shown in the email (the identity card says it — speak.ts): a quote
+    // from it could not point anywhere in the body, and the summarizer gets the subject anyway.
+    const first = text.split('\n', 1)[0];
+    const subject = normWords((m.subject || '').replace(/^\s*((re|fwd?|fw|aw|tr|wg)\s*:\s*)+/i, ''));
+    const lineWords = normWords(first).split(' ').filter(Boolean).length;
+    const subjectWords = subject.split(' ').filter(Boolean).length;
+    // (a title, not a sentence that happens to share the subject's words: about as long as the subject)
+    if (first && subject && lineWords <= Math.min(16, subjectWords + 3) && sameTitle(normWords(first), subject)) text = text.slice(first.length).trim();
     if (text) return text;
     // Images only (a promo that is all pictures): what the pictures say, so the summary is not the subject alone.
     return analyzeMessage(m)
@@ -292,6 +301,9 @@ export function numbersVerbatim(sentence: string, sources: string): boolean {
 function cleanSentence(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   let t = plainLabel(raw).replace(/^["'“”‘’\s]+|["'“”‘’\s]+$/g, '').replace(/\s+/g, ' ').trim();
+  // Said aloud, an address is noise ("phoebe dot zeller at …"): the prompt forbids them; a model that slips gets its
+  // domain kept (who it is from), a link its site.
+  t = t.replace(/\b[\w.+-]+@([\w-]+(?:\.[\w-]+)+)\b/g, '$1').replace(/\bhttps?:\/\/(?:www\.)?([^\s/?#]+)\S*/gi, '$1');
   t = t.replace(/^(from|your message to)\s+[^:—–]{1,60}?\s*[:—–]\s*/i, '').trim();
   if (!t || t.endsWith('?')) return null;
   t = t.charAt(0).toUpperCase() + t.slice(1);
