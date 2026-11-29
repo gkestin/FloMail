@@ -1,7 +1,8 @@
 /**
- * C2 item-centric reducer (docs/VOICE-UX.md §2, §4, §7, §8.4, §11) replayed against the shared
+ * C2 item-centric reducer (docs/VOICE-UX.md §2, §4, §7, §11) replayed against the shared
  * contract fixtures (scripts/voice/fixtures/contract/*.json, the server engineer's C0): cards keyed
- * by threadId, persistent vs ephemeral words by kind, the outcome slot's priority, failures that
+ * by threadId, where words go (VOICE-UX-V2: the summary, a receipt's words or an AI line in the
+ * lane — the v1 gist / notes / dock caption are gone), the outcome slot's priority, failures that
  * persist across navigation, receipts on RECEIPT_MS, the undo stack ids, the Done list.
  */
 import fs from 'node:fs';
@@ -9,6 +10,11 @@ import path from 'node:path';
 
 export async function run({ test, load, assert, root }) {
   const vm = await load('src/lib/agent/view-model.ts');
+  const st = await load('src/lib/voice/stage.ts');
+  /** The AI lines of the lane: [label, role, text]. */
+  const aiLines = (s) => s.voice.lane.filter((x) => x.kind === 'assistant').map((x) => [x.label, x.role, s.transcript.find((t) => t.id === x.key)?.text]);
+  /** The receipt line whose words are caption `key`'s. */
+  const receiptWords = (s) => s.voice.lane.filter((x) => x.kind === 'receipt' && x.ackKey).map((x) => s.transcript.find((t) => t.id === x.ackKey)?.text);
   const { RECEIPT_MS } = await load('src/lib/voice/contract.ts');
   const dir = path.join(root, 'scripts', 'voice', 'fixtures', 'contract');
   const fixture = (name) => JSON.parse(fs.readFileSync(path.join(dir, `${name}.json`), 'utf8'));
@@ -44,23 +50,21 @@ export async function run({ test, load, assert, root }) {
         assert.equal(s.voice.focusThreadId, 'fx-parth');
         const parth = s.voice.cards['fx-parth'];
         assert.equal(parth.header.subject, 'Thanks for the class');
-        assert.equal(parth.gist, null, '22 words: no gist line, the intro reads the body');
+        assert.equal(st.summaryOf(s, 'fx-parth'), null, '22 words: no summary, the intro reads the body');
         assert.ok(parth.introKey);
         assert.equal(parth.introPrefix, 'From Parth Nikumbh — '.length);
-        assert.equal(s.voice.ephemeral, null, 'an intro is not a dock caption');
       },
       1: (s) => {
         assert.equal(s.voice.focusThreadId, 'fx-maya');
-        const maya = s.voice.cards['fx-maya'];
-        assert.equal(maya.gist.text, 'the Thursday section moves to SC 304; writeups are due December 12th.');
-        assert.ok(maya.gist.key, 'the gist carries the intro\'s caption key (T1 while spoken)');
-        assert.equal(maya.gist.from, 'From Maya Chen — '.length);
-        assert.equal(s.voice.routes[maya.gist.key], 'gist');
+        const maya = st.summaryOf(s, 'fx-maya');
+        assert.deepEqual(maya.sentences.map((x) => x.text), ['the Thursday section moves to SC 304; writeups are due December 12th.']);
+        assert.ok(maya.key, 'the summary carries the intro\'s caption key (tinted while spoken)');
+        assert.equal(maya.prefixEnd, 'From Maya Chen — '.length);
         const slot = vm.outcomeSlot(s, s.voice.receipt.at + 10);
         assert.equal(slot.type, 'receipt');
         assert.deepEqual([slot.receipt.what, slot.receipt.who, slot.dim], ['Archived', 'Parth Nikumbh', false]);
         assert.equal(slot.receipt.undo.id, 'u-volatile');
-        assert.equal(s.voice.ephemeral, null, '"" ack: nothing to caption');
+        assert.deepEqual(receiptWords(s), [], '"" ack: no words to tint');
         assert.ok(!s.transcript.some((it) => it.kind === 'assistant' && it.text === ''), 'no empty bubble');
         assert.equal(s.voice.cards['fx-parth'].handled.action, 'archive');
         assert.equal(s.voice.cards['fx-parth'].header.inInbox, false, 'shown again: "Archived · Move to inbox"');
@@ -80,18 +84,15 @@ export async function run({ test, load, assert, root }) {
     assert.equal(state.voice.done[0].undo.id, 'u-volatile', 'the Done list keeps the undo id');
   });
 
-  await test('archive (intro uncached, Full): "Archived." is the dock\'s ephemeral line; the model\'s words about Maya become her gist, not a note on Parth', () => {
+  await test('archive (intro uncached, Full): "Archived." is the receipt\'s words; the model\'s words about Maya are her summary (routed "summary"), not an answer on Parth', () => {
     replay('archive-intro-uncached', {
       1: (s) => {
-        const ack = Object.entries(s.voice.routes).find(([, r]) => r === 'ephemeral');
-        assert.ok(ack, 'the ack is ephemeral');
-        assert.equal(captionOf(s, ack[0]), 'Archived.');
-        const maya = s.voice.cards['fx-maya'];
-        assert.equal(maya.gist.text, 'the Thursday section moves to SC 304.');
-        assert.equal(s.voice.routes[maya.gist.key], 'gist');
-        assert.deepEqual(s.voice.cards['fx-parth'].notes, [], 'nothing about Maya in Parth\'s card');
-        assert.deepEqual(maya.notes, [], 'one sentence: no remainder note');
-        assert.equal(s.voice.request, null);
+        assert.deepEqual(receiptWords(s), ['Archived.'], 'the ack tints its receipt line');
+        const maya = st.summaryOf(s, 'fx-maya');
+        assert.deepEqual(maya.sentences.map((x) => x.text), ['the Thursday section moves to SC 304.']);
+        assert.equal(s.voice.routes[maya.key], 'summary');
+        assert.equal(s.voice.cards['fx-maya'].introKey, maya.key, 'the card knows its intro');
+        assert.ok(!aiLines(s).some(([, role]) => role === 'answer'), 'no answer line about Maya on Parth');
       },
     });
   });
@@ -99,7 +100,7 @@ export async function run({ test, load, assert, root }) {
   await test('archive the last email: focus goes to the inbox; "That was the last one." is ephemeral', () => {
     const { state } = replay('archive-last-email');
     assert.equal(state.voice.focusThreadId, null);
-    assert.equal(state.voice.ephemeral.text, 'That was the last one.');
+    assert.ok(aiLines(state).some(([, , t]) => t === 'That was the last one.') || receiptWords(state).includes('That was the last one.'), 'said: in the lane');
     assert.equal(vm.toGo(state.focus), 0);
   });
 
@@ -110,8 +111,7 @@ export async function run({ test, load, assert, root }) {
         assert.equal(slot.type, 'failure', 'failures do not expire');
         assert.deepEqual([slot.failure.what, slot.failure.who, slot.failure.attempts], ["Couldn't archive Parth's email", undefined, 1]);
         assert.deepEqual(slot.failure.retry, { kind: 'archive', threadId: 'fx-parth', retry: true });
-        assert.equal(s.voice.ephemeral, null, 'the failure is on screen: its spoken line is not captioned again');
-        assert.ok(Object.values(s.voice.routes).includes('silent'));
+        assert.ok(s.voice.lane.some((x) => x.kind === 'receipt' && x.tone === 'failure'), 'the lane keeps a record of the failure');
       },
       2: (s) => {
         assert.equal(s.voice.failures.length, 1, 'replaced, not stacked');
@@ -147,9 +147,9 @@ export async function run({ test, load, assert, root }) {
         assert.equal(r.reason, 'tool');
       },
       2: (s) => {
-        const notes = s.voice.cards['fx-maya'].notes;
-        assert.deepEqual(notes.map((n) => [n.request, n.text]), [['Who is Maya?', 'She coordinates the lab sections.']]);
-        assert.equal(s.voice.ephemeral?.text === 'She coordinates the lab sections.', false, 'an answer is persistent, not a dock caption');
+        const lines = st.conversationLines(s.voice.lane, 'fx-maya').filter((x) => x.kind === 'user' || x.kind === 'assistant');
+        const said = lines.map((x) => [x.kind, s.transcript.find((t) => t.id === (x.kind === 'user' ? x.itemId : x.key))?.text]);
+        assert.deepEqual(said.slice(-2), [['user', 'Who is Maya?'], ['assistant', 'She coordinates the lab sections.']], 'the question, then the answer, in Maya\'s conversation');
       },
       3: (s) => {
         const r = s.voice.cards['fx-maya'].reading;
@@ -160,21 +160,21 @@ export async function run({ test, load, assert, root }) {
     });
   });
 
-  await test('skip: no receipt, no Done entry; Maya\'s gist and the "Next, from …" intro (prefix stripped)', () => {
+  await test('skip: no receipt, no Done entry; Maya\'s summary from the "Next, from …" intro (prefix stripped)', () => {
     const { state } = replay('skip');
     assert.equal(state.voice.receipt, null);
     assert.deepEqual(state.voice.done, []);
-    const maya = state.voice.cards['fx-maya'];
-    assert.equal(maya.gist.from, 'Next, from Maya Chen — '.length);
-    assert.equal(maya.gist.text, 'the Thursday section moves to SC 304; writeups are due December 12th.');
+    const maya = st.summaryOf(state, 'fx-maya');
+    assert.equal(maya.prefixEnd, 'Next, from Maya Chen — '.length);
+    assert.deepEqual(maya.sentences.map((x) => x.text), ['the Thursday section moves to SC 304; writeups are due December 12th.']);
     assert.equal(vm.toGo(state.focus), 1);
   });
 
-  await test('snooze: "Snoozed till Mon 8 AM · Parth Nikumbh"; the ack ("Till Monday, 8 AM.") is the dock line', () => {
+  await test('snooze: "Snoozed till Mon 8 AM · Parth Nikumbh"; the ack ("Till Monday, 8 AM.") is the receipt\'s words', () => {
     const { state } = replay('snooze');
     assert.equal(state.voice.receipt.what, 'Snoozed till Mon 8 AM');
     assert.equal(state.voice.receipt.who, 'Parth Nikumbh');
-    assert.equal(state.voice.ephemeral.text, 'Till Monday, 8 AM.');
+    assert.deepEqual(receiptWords(state), ['Till Monday, 8 AM.']);
     assert.equal(state.voice.done[0].what, 'Snoozed till Mon 8 AM');
   });
 
@@ -185,7 +185,7 @@ export async function run({ test, load, assert, root }) {
         assert.equal(s.voice.receipt.what, 'Starred');
         assert.equal(s.voice.receipt.who, 'Klarna');
         assert.equal(s.voice.cards['fx-klarna']?.flash?.text, '★ Starred');
-        assert.equal(s.voice.ephemeral.text, "Starred Klarna's email.");
+        assert.ok(receiptWords(s).includes("Starred Klarna's email."), 'the ack names it, on its receipt line');
         assert.deepEqual(s.voice.done.map((d) => d.threadId), ['fx-parth'], 'a star does not hand the email');
       },
     });
@@ -199,7 +199,7 @@ export async function run({ test, load, assert, root }) {
         assert.equal(s.voice.done[0].undone, true);
         assert.equal(s.voice.cards['fx-parth'].handled, undefined);
         assert.equal(s.voice.cards['fx-parth'].header.inInbox, true);
-        assert.equal(s.voice.ephemeral.text, 'Undone.');
+        assert.ok(receiptWords(s).includes('Undone.'));
         assert.equal(vm.toGo(s.focus), 1, 'Parth is back in the queue after Klarna');
       },
     });
@@ -212,12 +212,12 @@ export async function run({ test, load, assert, root }) {
         assert.equal(vm.outcomeSlot(s, Date.now()), null);
         assert.equal(s.voice.done[0].undone, true);
         assert.equal(s.voice.cards['fx-parth'].introKey !== undefined, true, 'the card kept what it had');
-        assert.equal(s.voice.ephemeral.text, "Undid the archive — Parth's email is back.");
+        assert.ok(aiLines(s).some(([, , t]) => t === "Undid the archive — Parth's email is back.") || receiptWords(s).includes("Undid the archive — Parth's email is back."), 'said in the lane');
       },
     });
   });
 
-  await test('notes: an answer (no action in the turn) goes to the card it is about, with the user\'s words; > 3 collapse', () => {
+  await test('answers: an answer (no action in the turn) goes in the conversation of the email it is about, after the user\'s words', () => {
     let s = vm.initialAgentView('voice');
     s = vm.applyUIEvent(s, { type: 'item', header: { threadId: 't1', from: { name: 'Parth', email: 'p@x' }, subject: 'S', date: 0, snippet: '', messageCount: 2, unread: false, starred: false, hasAttachments: false, latestMessageId: 'm', inInbox: true } });
     for (const q of ['who is Dana?', 'when?', 'where?', 'why?']) {
@@ -226,15 +226,12 @@ export async function run({ test, load, assert, root }) {
       s = vm.applyUIEvent(s, { type: 'assistant_text', text: `Answer to ${q}`, final: true, threadId: 't1' });
       s = vm.applyUIEvent(s, { type: 'turn_done' });
     }
-    const card = s.voice.cards.t1;
-    assert.deepEqual(card.notes.map((n) => n.request), ['who is Dana?', 'when?', 'where?', 'why?']);
-    assert.equal(card.notes[0].text, 'Answer to who is Dana?');
-    const { hidden, notes } = vm.visibleNotes(card);
-    assert.equal(hidden, 1);
-    assert.equal(notes.length, 3);
-    // inbox-level words (threadId null) are notes of the inbox card
+    const said = st.conversationLines(s.voice.lane, 't1').filter((x) => x.kind === 'user' || x.kind === 'assistant').map((x) => s.transcript.find((t) => t.id === (x.kind === 'user' ? x.itemId : x.key))?.text);
+    assert.deepEqual(said, ['who is Dana?', 'Answer to who is Dana?', 'when?', 'Answer to when?', 'where?', 'Answer to where?', 'why?', 'Answer to why?']);
+    assert.ok(Object.values(s.voice.routes).every((r) => r === 'answer'));
+    // inbox-level words (threadId null) are an answer outside any email
     s = vm.applyUIEvent(s, { type: 'assistant_text', text: 'You have four that need you.', final: true, threadId: null });
-    assert.equal(s.voice.cards[vm.INBOX_CARD].notes[0].text, 'You have four that need you.');
+    assert.deepEqual(aiLines(s).at(-1), ['AI', 'answer', 'You have four that need you.']);
   });
 
   const header = (threadId, name, extra = {}) => ({ threadId, from: { name, email: `${name.toLowerCase().split(' ')[0]}@x.edu` }, subject: 'S', date: 0, snippet: '', messageCount: 1, unread: false, starred: false, hasAttachments: false, latestMessageId: 'm', inInbox: true, ...extra });
@@ -325,7 +322,7 @@ export async function run({ test, load, assert, root }) {
     assert.equal(s.voice.notice.text, 'Restored unsent draft');
   });
 
-  await test('m3: "next one" with no action — the model\'s intro of the email it moved to is its gist, not a note with a request line', () => {
+  await test('m3: "next one" with no action — the model\'s intro of the email it moved to is its summary, not an answer', () => {
     let s = vm.initialAgentView('voice');
     s = vm.applyUIEvent(s, { type: 'focus', focus: { folder: 'inbox', queue: ['t1', 't2'], index: 0, queueSource: 'voice', handled: [], threadId: 't1' } });
     s = vm.applyUIEvent(s, { type: 'turn_done' });
@@ -337,15 +334,15 @@ export async function run({ test, load, assert, root }) {
     s = vm.applyUIEvent(s, { type: 'assistant_text', text, final: false, threadId: 't2' });
     s = vm.applyUIEvent(s, { type: 'assistant_text', text, final: true, threadId: 't2' });
     s = vm.applyUIEvent(s, { type: 'turn_done' });
-    const card = s.voice.cards.t2;
-    assert.equal(card.gist?.text, 'the Thursday section moves to SC 304.');
-    assert.ok(card.gist?.key, 'spoken under its caption key');
-    assert.ok(card.notes.every((n) => !n.request), 'no request line on it');
-    assert.equal(s.voice.cards.t1?.notes?.length ?? 0, 0, 'nothing landed on the email left');
-    // the next question about it (no navigation) is a note again
+    const sum = st.summaryOf(s, 't2');
+    assert.deepEqual(sum.sentences.map((x) => x.text), ['the Thursday section moves to SC 304.', 'Writeups are due December 12th.'], 'the whole intro is the summary (no first-sentence gist + remainder note)');
+    assert.ok(sum.key, 'spoken under its caption key');
+    assert.equal(s.voice.routes[sum.key], 'summary');
+    assert.ok(!aiLines(s).some(([, role]) => role === 'answer'), 'not an answer');
+    // the next question about it (no navigation) is an answer again
     s = vm.commitLiveUser(s, 'Who is Maya?', 't2');
     s = vm.applyUIEvent(s, { type: 'assistant_text', text: 'She coordinates the lab sections.', final: true, threadId: 't2' });
-    assert.deepEqual(s.voice.cards.t2.notes.at(-1).request, 'Who is Maya?');
+    assert.deepEqual(aiLines(s).at(-1), ['AI', 'answer', 'She coordinates the lab sections.']);
   });
 
   await test('preference saved: "Saved · no titles in confirmations" in the outcome slot', () => {

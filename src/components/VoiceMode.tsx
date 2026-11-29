@@ -22,7 +22,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useAgentTurn } from '@/hooks/useAgentTurn';
 import { useAttention } from '@/hooks/useAttention';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
-import { commitPending, dismissSheet, fetchSession, fetchVoiceGrants, isEmailRef, prefetchVoiceIntros, settlePending, streamTurn, userTz, voiceSessionId, type TranscriptItem } from '@/lib/agent-client';
+import { commitPending, fetchSession, fetchVoiceGrants, isEmailRef, prefetchVoiceIntros, settlePending, streamTurn, userTz, voiceSessionId, type TranscriptItem } from '@/lib/agent-client';
 import { usePendingCommits } from './voice/focus/usePendingCommits';
 import type { AgentSession, UIEvent } from '@/lib/agent/types';
 import { voicePrefsFrom, type VoiceSettings } from '@/lib/voice-settings';
@@ -143,10 +143,10 @@ export function VoiceMode({ thread, folder = 'inbox', navQueue, onPreviousEmail,
       displayedThreadId: displayedRef.current ?? undefined,
       reading: feed.readingReport?.() ?? undefined,
       summarySentence: feed.summarySentence?.() ?? undefined,
+      // The v2 screen (C0.1): a short email's intro is a read in place.
+      ui: 'v2',
     }),
     localCommand: (text) => (feed.localCommand?.(text) ?? false) || (feed.stageCommand?.(text) ?? false),
-    // "Never mind": the answer sheet folds away with the request (VOICE-TOOLS §13.14).
-    onDismiss: () => agentRef.current.update(dismissSheet),
     prefs,
     // A spoken "undo" inside the send window must win over the client commit timer.
     onUserSpeech: () => agentRef.current.extendCommit(SPEECH_UNDO_GRACE_MS),
@@ -237,8 +237,6 @@ export function VoiceMode({ thread, folder = 'inbox', navQueue, onPreviousEmail,
       list={listThreads ?? []}
       speed={voiceSettings.speed}
       desktop={desktop}
-      tapReads={voiceSettings.tapReads}
-      v2={voiceSettings.voiceUiV2}
       onOpenThread={(id) => onNavigateToThread?.(id)}
       onExit={exit}
       // undo_send keeps its fast path (/api/agent/action); its events are spoken like a turn.

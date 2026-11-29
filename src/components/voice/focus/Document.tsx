@@ -1,58 +1,21 @@
 'use client';
 
 /**
- * Documents (docs/VOICE-UX-V2.md §3, §10, §11): the email, a draft — the sender's or your
- * content only, shown once (P1, P2). The identity line (who, when, how many, the Read control)
- * never dims; the body (`[data-doc-body]`) steps back while someone talks (P5). Whatever is
- * read aloud is tinted where it is (P4), by attributes on DOM nodes from the audio clock.
+ * Documents (docs/VOICE-UX-V2.md §3, §10, §11): a short email's read plan tinted in place, a
+ * draft — the sender's or your content only, shown once (P1, P2). The body (`[data-doc-body]`)
+ * steps back while someone talks (P5). Whatever is read aloud is tinted where it is (P4), by
+ * attributes on DOM nodes from the audio clock. The email's identity card and stage: Stage.tsx.
  */
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { EmailDraft, EmailThread } from '@/types';
 import type { TranscriptItem, VoiceCard } from '@/lib/agent/view-model';
-import { FLASH_MS } from '@/lib/agent/view-model';
 import type { RevealStore } from '@/lib/voice/store';
 import type { Reader, ReaderSnapshot } from '@/lib/voice/reader';
 import type { ReadPlan } from '@/lib/agent/read-plan';
 import { Icon } from './icons';
-import { EmailBody, latestMessage } from './EmailBody';
-import { readDuration, timeLabel, type CardModel } from './model';
+import { EmailBody } from './EmailBody';
+import type { CardModel } from './model';
 import s from './v2.module.css';
-
-/** "to you" / "to you + 23 others" for the latest message's recipients. */
-export function recipientsLine(thread: EmailThread | undefined): string {
-  const m = latestMessage(thread);
-  const n = (m?.to?.length ?? 1) + (m?.cc?.length ?? 0);
-  return n <= 1 ? 'to you' : `to you + ${n - 1} ${n - 1 === 1 ? 'other' : 'others'}`;
-}
-
-function Identity({ model, thread, replied, readLabel, onRead, imagesOnly }: { model: CardModel; thread: EmailThread | undefined; replied: boolean; readLabel: string; onRead: () => void; imagesOnly: boolean }) {
-  const meta = [model.time, `${model.count} ${model.count === 1 ? 'msg' : 'msgs'}`, replied ? 'Replied' : ''].filter(Boolean).join(' · ');
-  return (
-    <div className={s.idl} data-doc-identity="1">
-      <div className={s.av} style={{ background: model.color }} aria-hidden="true">
-        {model.initial}
-      </div>
-      <div className={s.idText}>
-        <div className={s.idName} data-testid="vf-sender">
-          {model.unread && <i className={s.unread} aria-label="Unread" />}
-          {model.sender}
-        </div>
-        <div className={s.idMeta} data-testid="vf-meta">
-          {meta}
-          {model.page ? '' : ` · ${recipientsLine(thread)}`}
-        </div>
-      </div>
-      {imagesOnly ? (
-        <span className={s.readQuiet}>{model.images} images</span>
-      ) : (
-        <button className={s.readBtn} onClick={onRead} data-testid="vf-read">
-          <Icon name="play" small />
-          {readLabel}
-        </button>
-      )}
-    </div>
-  );
-}
 
 /**
  * The read plan's text, tinted as it is heard — for a short email's intro read in place (§11.2):
@@ -116,91 +79,6 @@ export function PlanBody({ plan, reveals, exact, reader, snapshot, introKey, int
   );
 }
 
-export interface EmailDocumentProps {
-  model: CardModel;
-  card: VoiceCard | null;
-  thread: EmailThread | undefined;
-  reveals: RevealStore;
-  exact: boolean;
-  speed: number;
-  continueLabel: string | null;
-  onRead: () => void;
-  onMoveToInbox: () => void;
-  /** A short email's intro is being read in place (§11.2): the plan's sentences instead of the body. */
-  introRead: { plan: ReadPlan; reader?: Reader | null; snapshot?: ReaderSnapshot | null; introKey?: string; introPrefix?: number } | null;
-  /** The intro reads the body but no plan is on hand (a list snippet): the body is tinted as a whole while heard. */
-  introSpeaking?: boolean;
-}
-
-/** The email as a document: identity line (+ Read), subject, the sender's body via EmailBody, earlier messages. */
-export const EmailDocument = memo(function EmailDocument({ model, card, thread, reveals, exact, speed, continueLabel, onRead, onMoveToInbox, introRead, introSpeaking }: EmailDocumentProps) {
-  const [earlierOpen, setEarlierOpen] = useState(false);
-  const [subjectOpen, setSubjectOpen] = useState(false);
-  const flash = card?.flash;
-  const [now, setNow] = useState(() => Date.now());
-  const flashing = !!flash && now - flash.at < FLASH_MS;
-  useEffect(() => {
-    if (!flash) return;
-    const left = FLASH_MS - (Date.now() - flash.at);
-    if (left <= 0) return;
-    const t = setTimeout(() => setNow(Date.now()), left + 20);
-    return () => clearTimeout(t);
-  }, [flash]);
-  const imagesOnly = model.wordCount === 0 && model.images > 0;
-  return (
-    <article className={s.doc} data-voice-document="email" data-testid="vf-document" data-thread-id={model.threadId}>
-      <Identity model={model} thread={thread} replied={!!card?.replied} readLabel={continueLabel ?? `Read · ${readDuration(model.wordCount, speed)}`} onRead={onRead} imagesOnly={imagesOnly} />
-      <h2 className={[s.subj, subjectOpen ? s.subjOpen : ''].join(' ')} tabIndex={-1} data-voice-heading="1" onClick={() => setSubjectOpen((o) => !o)} data-testid="vf-subject">
-        {model.subject}
-        {(model.starred && !flashing) || model.attachments ? (
-          <span className={s.badges}>
-            {model.starred && !flashing && <span aria-label="Starred">★</span>}
-            {model.attachments > 0 && <span aria-label={`${model.attachments} attachments`}>📎 {model.attachments}</span>}
-          </span>
-        ) : null}
-      </h2>
-      {flashing && (
-        <div className={s.inline} data-testid="vf-inline">
-          {flash?.text}
-        </div>
-      )}
-      {!model.inInbox && (
-        <div className={s.inline} data-testid="vf-inline">
-          Archived ·{' '}
-          <button onClick={onMoveToInbox} data-testid="vf-move-to-inbox">
-            Move to inbox
-          </button>
-        </div>
-      )}
-      <div className={s.dbody} data-doc-body="1">
-        {introRead ? (
-          <PlanBody {...introRead} reveals={reveals} exact={exact} />
-        ) : introSpeaking ? (
-          <div className={s.ls} data-on="1">
-            <EmailBody thread={thread} mode="full" fallback={model.paragraphs} />
-          </div>
-        ) : (
-          <EmailBody thread={thread} mode="full" fallback={model.paragraphs} />
-        )}
-        {model.earlier.length > 0 && (
-          <button className={s.earlierBtn} onClick={() => setEarlierOpen((o) => !o)} data-testid="vf-earlier">
-            {earlierOpen ? 'Hide earlier messages' : `Earlier (${model.earlier.length})`}
-          </button>
-        )}
-        {earlierOpen &&
-          model.earlier.map((m) => (
-            <div key={m.id} className={s.earlierMsg}>
-              <div className={s.earlierHead}>
-                {m.from?.name || m.from?.email} · {timeLabel(Date.parse(m.date))}
-              </div>
-              <EmailBody thread={thread} message={m} mode="preview" />
-            </div>
-          ))}
-      </div>
-    </article>
-  );
-});
-
 // ── drafts ────────────────────────────────────────────────────────────────────
 
 /** Word ranges of `after` that are new compared with `before` (a voice edit's marks, §3, §10.16). */
@@ -237,7 +115,7 @@ export function changedWords(before: string, after: string): Array<[number, numb
   return ranges;
 }
 
-/** Exact phrases of `body` the AI added (§11.5), as ranges. */
+/** Exact phrases of `body` the AI added (§11.5), as ranges (the server keeps only exact substrings; anything else is skipped). */
 function addedRanges(body: string, added: string[] | undefined): Array<[number, number]> {
   const out: Array<[number, number]> = [];
   for (const phrase of added ?? []) {
@@ -280,7 +158,8 @@ function DraftParagraph({ text, offset, marks, added, index }: { text: string; o
 }
 
 export interface DraftDocumentProps {
-  draft: EmailDraft & { added?: string[] };
+  /** `added` (VOICE-UX-V2 §11.5, server-kept): phrases the AI added that you did not say — dotted-underlined until you edit or send. */
+  draft: EmailDraft;
   /** "Maya Chen" for an address. */
   nameFor: (address: string) => string;
   sending: boolean;
@@ -395,12 +274,17 @@ export const DraftDocument = memo(function DraftDocument({ draft, nameFor, sendi
   );
 });
 
-/** The draft's footer while it is being sent (§3, §10.10): "Sending to Maya…" · Undo (44 px, clock icon, no countdown, no dim). */
-export function SendingFooter({ to, onUndo }: { to: string; onUndo: () => void }) {
+/**
+ * The draft's footer while it is being sent (§3, §10.10): "Sending to Maya…" · Undo (44 px, clock
+ * icon, no countdown, no dim); a reminder riding on the send says so ("· reminder Mon", §14.1).
+ */
+export function SendingFooter({ to, reminder, onUndo }: { to: string; reminder?: string; onUndo: () => void }) {
   return (
-    <div className={s.sendFoot} data-testid="vf-draft-footer">
+    <div className={s.sendFoot} data-testid="vf-draft-footer" data-reminder={reminder ? '1' : '0'}>
       <Icon name="clock" small />
-      <span className={s.sendWhat}>Sending to {to}…</span>
+      <span className={s.sendWhat}>
+        Sending to {to}…{reminder ? ` · ${reminder}` : ''}
+      </span>
       <button className={s.sendUndo} onClick={onUndo} data-testid="vf-undo-send">
         Undo
       </button>

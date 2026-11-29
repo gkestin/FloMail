@@ -6,7 +6,7 @@
 import type { EmailDraft, EmailMessage, EmailThread } from '@/types';
 import type { ItemHeader } from '@/lib/agent/types';
 import { buildReadPlan, type ReadPlan } from '@/lib/agent/read-plan';
-import { GIST_MIN_WORDS, type VoiceCard } from '@/lib/agent/view-model';
+import type { VoiceCard } from '@/lib/agent/view-model';
 import { messageBodyText, stripQuotedAndSignature } from '@/lib/agent/text';
 
 /** Average speaking rate the "Read · 25 s" estimate uses (words per minute at 1.0×). */
@@ -68,8 +68,6 @@ export interface CardModel {
   plan: ReadPlan | null;
   wordCount: number;
   images: number;
-  /** The gist line is shown (latest message > 60 words). */
-  showGist: boolean;
   earlier: EmailMessage[];
   inInbox: boolean;
   category?: ItemHeader['category'];
@@ -125,7 +123,6 @@ export function cardModel(threadId: string, card: VoiceCard | null, thread: Emai
     plan,
     wordCount,
     images: header?.imageCount ?? plan?.messages[0]?.images ?? 0,
-    showGist: !!card?.gist?.text && (header?.wordCount === undefined || header.wordCount > GIST_MIN_WORDS),
     earlier: messages.slice(0, -1),
     inInbox: header?.inInbox ?? (thread ?? listThread)?.labels?.includes('INBOX') ?? true,
     category: header?.category,
@@ -319,7 +316,6 @@ export function pageCardModel(page: { ref: string; host: string; title: string; 
     plan: page.plan,
     wordCount: words,
     images: 0,
-    showGist: false,
     earlier: [],
     inInbox: true,
     hasUnsubscribe: false,

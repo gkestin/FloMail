@@ -35,7 +35,7 @@ export function toolsScenarios({ sleep, trace, waitTrace, turnsDone, shot, frame
       fixture: 'archive-intro-cached',
       attention: 'full',
       extraTurns: [SEARCH_TURN('Find the email from Maya about the lab.')],
-      title: 'C1 · Full, a slow search: the status line has the label; at 3 s the spokenLabel replaces the caption (T9); "Still looking." at 7 s; the trace is in the Done list',
+      title: 'C1 · Full, a slow search: the status line has the label; at 3 s the spokenLabel is an AI status line in the lane (T9); "Still looking." at 7 s; the trace is in the Done list',
       async run({ page, flux, desktop }) {
         const results = [];
         await waitTrace(page, turnsDone(1), 30_000);
@@ -43,7 +43,7 @@ export function toolsScenarios({ sleep, trace, waitTrace, turnsDone, shot, frame
         flux.say('Find the email from Maya about the lab.', 1400);
         await waitTrace(page, `(t) => t.some((e) => e.type === 'turn_request' && /maya/i.test(e.text || ''))`, 10_000);
         await waitTrace(page, `(t) => t.some((e) => e.type === 'filler')`, 6000);
-        await page.waitForSelector('[data-testid="vf-caption"][data-kind="agent"]', { timeout: 3000 }).catch(() => undefined);
+        await page.waitForSelector('[data-testid="vf-lane-ai"][data-role="status"]', { timeout: 3000 }).catch(() => undefined);
         await sleep(350);
         await shot(page, 'tools-t9-slow-full', desktop);
         const tr = await trace(page);
@@ -52,15 +52,15 @@ export function toolsScenarios({ sleep, trace, waitTrace, turnsDone, shot, frame
         const firstAt = fillers[0] && req ? fillers[0].t - req.t : null;
         results.push({ name: 'the spoken status comes at ~3 s after the end of the turn (not before)', pass: fillers[0]?.text === 'One sec — searching your mail.' && firstAt !== null && firstAt >= 2800 && firstAt <= 3700, detail: firstAt !== null ? `${Math.round(firstAt)} ms` : 'none' });
         const status = await text(page, '[data-testid="vf-status"]');
-        const caption = await text(page, '[data-testid="vf-caption"]');
-        results.push({ name: 'T9: the caption says it in words, the status line keeps the tool label — never the same words', pass: !!caption && /one sec/i.test(caption) && status === 'Searching all mail for Maya · lab…', detail: `${status} | ${caption}` });
+        const caption = await text(page, '[data-testid="vf-lane-ai"][data-role="status"]');
+        results.push({ name: 'T9: the lane says it in words (an AI status line), the status line keeps the tool label', pass: !!caption && /one sec/i.test(caption) && status === 'Searching all mail for Maya · lab…', detail: `${status} | ${caption}` });
         await waitTrace(page, `(t) => t.filter((e) => e.type === 'filler').length >= 2`, 6000);
         const second = (await trace(page)).filter((e) => e.type === 'filler')[1];
         results.push({ name: '"Still looking." at ~7 s', pass: second?.text === 'Still looking.' && !!req && second.t - req.t >= 6800 && second.t - req.t <= 7800, detail: second && req ? `${Math.round(second.t - req.t)} ms` : 'none' });
         await waitTrace(page, turnsDone(2), 12_000);
         const dom = await page.evaluate(() => window.__dom);
-        const same = dom.filter((d) => d.status && d.caption && d.status.trim().toLowerCase() === d.caption.trim().toLowerCase());
-        results.push({ name: 'no frame shows the same words in the status line and the caption', pass: same.length === 0, detail: `${same.length} frames` });
+        const caption2 = dom.filter((d) => d.caption);
+        results.push({ name: 'no dock caption in any frame (V2 §4.3)', pass: caption2.length === 0, detail: `${caption2.length} frames` });
         await page.click(desktop ? '[data-testid="vf-rail-done"]' : '[data-testid="vf-done"]');
         await page.waitForSelector('[data-testid="vf-trace"]', { timeout: 3000 }).catch(() => undefined);
         const traceLine = await text(page, '[data-testid="vf-trace"]');
@@ -118,13 +118,13 @@ export function toolsScenarios({ sleep, trace, waitTrace, turnsDone, shot, frame
         results.push({ name: 'the search stops: the dock is back to listening', pass: state === 'listening', detail: state });
         await sleep(6500);
         const tr = await trace(page);
-        results.push({ name: 'the dropped run never reports back (no late "Nothing from Maya")', pass: !tr.some((e) => e.type === 'event' && e.event === 'tool_finished') && !(await text(page, '[data-testid="vf-caption"]'))?.includes('Nothing from Maya') });
+        results.push({ name: 'the dropped run never reports back (no late "Nothing from Maya")', pass: !tr.some((e) => e.type === 'event' && e.event === 'tool_finished') && !(await page.evaluate(() => document.body.innerText.includes('Nothing from Maya'))) });
         // the fixture: aborted on the server, no tool_finished, the turn still ends
         flux.say('Find the email from Maya about the lab.', 1300);
         await waitTrace(page, turnsDone(3), 15_000);
         await sleep(500);
         const status = await text(page, '[data-testid="vf-status"]');
-        results.push({ name: 'a server-aborted read-only run: no failure, the status line lets go', pass: status === 'Listening' && !(await page.$('[data-testid="vf-outcome"][data-kind="failure"]')), detail: status });
+        results.push({ name: 'a server-aborted read-only run: no failure, the status line lets go', pass: status === 'Listening' && !(await page.$('[data-testid="vf-pin"][data-kind="failure"]')), detail: status });
         return results;
       },
     },
@@ -144,12 +144,12 @@ export function toolsScenarios({ sleep, trace, waitTrace, turnsDone, shot, frame
         await waitTrace(page, turnsDone(1), 30_000);
         await sleep(400);
         flux.say('Unsubscribe from these.', 1100);
-        await page.waitForSelector('[data-testid="vf-outcome"][data-kind="pending"]', { timeout: 10_000 }).catch(() => undefined);
+        await page.waitForSelector('[data-testid="vf-pin"][data-kind="pending"]', { timeout: 10_000 }).catch(() => undefined);
         await waitTrace(page, `(t) => t.some((e) => e.type === 'displayed' && e.threadId === 'fx-maya')`, 10_000);
         await waitTrace(page, turnsDone(2), 15_000);
         await sleep(300);
         await shot(page, 'tools-t8-unsubscribe-pending', desktop);
-        const row = await text(page, '[data-testid="vf-outcome"]');
+        const row = await text(page, '[data-testid="vf-pin"]');
         results.push({ name: 'the pending row: "Unsubscribing · from Klarna · Also archive 2 · Undo"', pass: !!row && /Unsubscribing/.test(row) && /Klarna/.test(row) && /Also archive 2/.test(row) && /Undo/.test(row), detail: row });
         results.push({ name: 'the card left at once (Maya is on screen)', pass: (await attr(page, '[data-testid="voice-focus"]', 'data-displayed')) === 'fx-maya' });
         const prim = await primaries(page);
@@ -159,7 +159,7 @@ export function toolsScenarios({ sleep, trace, waitTrace, turnsDone, shot, frame
         const req = (await requests(page)).find((r) => r.voice?.cardAction?.kind === 'accept_offer');
         results.push({ name: 'the tap sends the offer\'s card action (accept_offer + its id)', pass: !!req?.voice.cardAction.ref, detail: JSON.stringify(req?.voice?.cardAction ?? null) });
         await sleep(400);
-        const slot = await text(page, '[data-testid="vf-outcome"]');
+        const slot = await text(page, '[data-testid="vf-pin"]');
         results.push({ name: 'the pending unsubscribe stays pinned while it waits (the batch receipt does not displace it)', pass: !!slot && /Unsubscribing/.test(slot), detail: slot });
         results.push({ name: '≤ 1 emphasized button and ≤ 1 T1 element in every frame', ...framesOk(await page.evaluate(() => window.__dom)) });
         return results;
@@ -176,13 +176,13 @@ export function toolsScenarios({ sleep, trace, waitTrace, turnsDone, shot, frame
         await waitTrace(page, turnsDone(1), 30_000);
         await sleep(400);
         flux.say('Unsubscribe from these.', 1100);
-        await page.waitForSelector('[data-testid="vf-outcome"][data-kind="pending"]', { timeout: 10_000 });
+        await page.waitForSelector('[data-testid="vf-pin"][data-kind="pending"]', { timeout: 10_000 });
         const shownAt = Date.now();
         await page.waitForFunction(() => window.__commits.length > 0, null, { timeout: 8000 }).catch(() => undefined);
         const after = Date.now() - shownAt;
         results.push({ name: 'the client commits at commitAt (POST commit-pending)', pass: (await page.evaluate(() => window.__commits.length)) === 1 && after >= 2000, detail: `${after} ms` });
         await sleep(600);
-        const slot = await attr(page, '[data-testid="vf-outcome"]', 'data-kind');
+        const slot = await attr(page, '[data-testid="vf-pin"]', 'data-kind');
         results.push({ name: 'the row is gone and nothing replaced it (silent)', pass: slot === null, detail: slot ?? 'none' });
         const tr = await trace(page);
         const said = tr.filter((e) => e.type === 'event' && e.event === 'speak' && e.t > (tr.find((x) => x.type === 'commit_pending')?.t ?? Infinity));
@@ -203,16 +203,16 @@ export function toolsScenarios({ sleep, trace, waitTrace, turnsDone, shot, frame
         await waitTrace(page, turnsDone(1), 30_000);
         await sleep(400);
         flux.say('Unsubscribe from these.', 1100);
-        await page.waitForSelector('[data-testid="vf-outcome"][data-kind="pending"]', { timeout: 10_000 });
+        await page.waitForSelector('[data-testid="vf-pin"][data-kind="pending"]', { timeout: 10_000 });
         await waitTrace(page, turnsDone(2), 15_000);
-        const rowId = await attr(page, '[data-testid="vf-outcome"][data-kind="pending"]', 'data-id');
+        const rowId = await attr(page, '[data-testid="vf-pin"][data-kind="pending"]', 'data-id');
         await page.keyboard.press('z');
         await waitTrace(page, turnsDone(3), 10_000);
         const undo = await page.evaluate(() => window.__voiceTrace.find((e) => e.type === 'card_action' && e.kind === 'undo') ?? null);
         results.push({ name: 'Z sends card_action undo naming the pending item (no threadId)', pass: !!undo && !!rowId && undo.undoId === rowId && !undo.threadId, detail: `${undo?.undoId} vs row ${rowId}` });
         await waitTrace(page, `(t) => t.filter((e) => e.type === 'displayed' && e.threadId === 'fx-klarna').length >= 2`, 8000);
         await sleep(400);
-        results.push({ name: 'Klarna is back on screen; the row is gone', pass: (await attr(page, '[data-testid="voice-focus"]', 'data-displayed')) === 'fx-klarna' && (await attr(page, '[data-testid="vf-outcome"]', 'data-kind')) !== 'pending' });
+        results.push({ name: 'Klarna is back on screen; the row is gone', pass: (await attr(page, '[data-testid="voice-focus"]', 'data-displayed')) === 'fx-klarna' && (await attr(page, '[data-testid="vf-pin"]', 'data-kind')) !== 'pending' });
         await shot(page, 'tools-unsubscribe-undone', desktop);
         return results;
       },
@@ -242,14 +242,15 @@ export function toolsScenarios({ sleep, trace, waitTrace, turnsDone, shot, frame
         await type(page, 'Unsubscribe me from Klarna.');
         await waitTrace(page, turnsDone(4), 10_000);
         await sleep(300);
-        results.push({ name: 'the newest pending item (the unsubscribe) is the pinned row', pass: (await attr(page, '[data-testid="vf-outcome"]', 'data-kind')) === 'pending' });
+        results.push({ name: 'the newest pending item (the unsubscribe) is the pinned row', pass: (await attr(page, '[data-testid="vf-pin"]', 'data-kind')) === 'pending' });
         flux.say('Undo.', 500);
         await waitTrace(page, turnsDone(5), 10_000);
         await sleep(500);
         const undoSends = await page.evaluate(() => window.__actions.filter((a) => a.kind === 'undo_send').length);
         results.push({ name: 'the client guard did not fire undo_send (interim "undo" left to the server)', pass: undoSends === 0, detail: `${undoSends}` });
         results.push({ name: '"Undo." went to the server as a turn', pass: (await requests(page)).some((r) => r.text && /undo/i.test(r.text)) });
-        results.push({ name: 'the send is still pending ("Sending · Undo" is back in the slot)', pass: (await attr(page, '[data-testid="vf-outcome"]', 'data-kind')) === 'sending' });
+        const sending = (await attr(page, '[data-testid="vf-pin"]', 'data-kind')) === 'sending' || !!(await page.$('[data-testid="vf-draft-footer"] [data-testid="vf-undo-send"]'));
+        results.push({ name: 'the send is still pending ("Sending · Undo" — on the draft footer while the draft is on screen, else the outcome row)', pass: sending });
         return results;
       },
     },
@@ -290,7 +291,7 @@ export function toolsScenarios({ sleep, trace, waitTrace, turnsDone, shot, frame
         await page.click('[data-testid="vf-action-offer"]');
         await waitTrace(page, turnsDone(3), 10_000);
         await sleep(300);
-        const slot = await text(page, '[data-testid="vf-outcome"]');
+        const slot = await text(page, '[data-testid="vf-pin"]');
         results.push({ name: 'its card action ran: the receipt "Archived 3 from Klarna"; the primary is the email\'s again', pass: !!slot && /Archived 3/.test(slot) && !(await primaries(page)).includes('Archive 3 from Klarna'), detail: slot });
         return results;
       },
@@ -462,13 +463,13 @@ export function toolsScenarios({ sleep, trace, waitTrace, turnsDone, shot, frame
         const req = (await requests(page)).find((r) => r.voice?.cardAction?.kind === 'archive_rows');
         results.push({ name: '"Archive all" is card_action archive_rows with the FYI rows\' refs', pass: JSON.stringify(req?.voice.cardAction.refs) === JSON.stringify(['r2', 'r3']), detail: JSON.stringify(req?.voice?.cardAction ?? null) });
         await sleep(400);
-        const slot = await text(page, '[data-testid="vf-outcome"]');
+        const slot = await text(page, '[data-testid="vf-pin"]');
         results.push({ name: 'one receipt "Archived 2 · Undo"', pass: !!slot && /Archived 2/.test(slot) && /Undo/.test(slot), detail: slot });
         await shot(page, 'tools-archive-fyi', desktop);
         flux.say('Undo.', 500);
         await waitTrace(page, turnsDone(5), 10_000);
         await sleep(300);
-        const after = await text(page, '[data-testid="vf-outcome"]');
+        const after = await text(page, '[data-testid="vf-pin"]');
         results.push({ name: '"Undo." brings both back as one', pass: !!after && /Back in inbox/.test(after), detail: after });
         return results;
       },
@@ -527,7 +528,7 @@ export function toolsScenarios({ sleep, trace, waitTrace, turnsDone, shot, frame
     {
       id: 'tools-web',
       tools: 'tools-web-page',
-      title: 'C4/C5 · An unrelated web question → the answer sheet (request, answer, sources) over the card, header and actions live; "Open the second one." → page card; Read → reader with page reports',
+      title: 'C4/C5 · An unrelated web question → an "AI · web" turn with its sources row (no answer sheet), the email live; "Open the second one." → page document; Read → reader with page reports',
       turns: (fx, base) => [
         ...base,
         { request: { text: 'What does it say about Friday?' }, events: [{ type: 'speak', kind: 'canned', text: 'Sunny, 47 degrees.' }, { type: 'turn_done' }] },
@@ -537,15 +538,18 @@ export function toolsScenarios({ sleep, trace, waitTrace, turnsDone, shot, frame
         await waitTrace(page, turnsDone(1), 30_000);
         await sleep(300);
         flux.say("What's the weather in Boston tomorrow?", 1500);
-        await page.waitForSelector('[data-testid="vf-answer-sheet"]', { timeout: 10_000 }).catch(() => undefined);
+        await page.waitForSelector('[data-testid="vf-lane-ai"][data-speaking]', { timeout: 10_000 }).catch(() => undefined);
         await waitTrace(page, turnsDone(2), 10_000);
         await sleep(600);
-        await shot(page, 'tools-t4-answer-sheet', desktop);
-        const sheet = await text(page, '[data-testid="vf-answer-sheet"]');
-        const sources = await page.$$('[data-testid="vf-source"]');
-        results.push({ name: 'the sheet: the question, the answer, the top 3 sources', pass: !!sheet && /You · What's the weather/.test(sheet) && /rain until mid-afternoon/.test(sheet) && sources.length === 3, detail: `${sources.length} sources` });
-        results.push({ name: 'the email underneath stays live: its header and action bar are on screen', pass: !!(await page.$('[data-testid="vf-subject"]')) && (await primaries(page)).length === 1 });
-        results.push({ name: 'nothing landed as a note on the email', pass: !(await page.$('[data-testid="vf-note"]')) });
+        if (await page.$('[data-testid="vf-lane-line"]')) await page.click('[data-testid="vf-lane-line"]');
+        await sleep(300);
+        await shot(page, 'tools-t4-web-answer', desktop);
+        const answer = await page.evaluate(() => [...document.querySelectorAll('[data-testid="vf-lane-ai"]')].map((e) => e.textContent).find((t) => /rain until mid-afternoon/.test(t)) ?? null);
+        const asked = await page.evaluate(() => [...document.querySelectorAll('[data-testid="vf-lane-user"]')].some((e) => /What's the weather/.test(e.textContent)));
+        const sources = await page.$$('[data-testid="vf-lane-ai"] [data-testid="vf-source"]');
+        results.push({ name: 'V2 §6: the question and an "AI · web" turn with the top 3 sources (no answer sheet)', pass: !!answer && /AI · web/.test(answer) && asked && sources.length === 3 && !(await page.$('[data-testid="vf-answer-sheet"]')), detail: `${sources.length} sources · ${answer?.slice(0, 60)}` });
+        results.push({ name: 'the email stays live: its identity and action bar are on screen', pass: !!(await page.$('[data-testid="vf-subject"]')) && (await primaries(page)).length === 1 });
+        results.push({ name: 'nothing landed inside the email document', pass: !(await page.$('[data-voice-document] [data-lane-item]')) });
         flux.say('Open the second one.', 900);
         await page.waitForSelector('[data-testid="vf-page"]', { timeout: 10_000 }).catch(() => undefined);
         await waitTrace(page, turnsDone(3), 10_000);
@@ -583,7 +587,7 @@ export function toolsScenarios({ sleep, trace, waitTrace, turnsDone, shot, frame
           ],
         },
       ],
-      title: 'C4 · A web question about the email: the answer is a note in its card with its sources row',
+      title: 'C4 · A web question about the email: an "AI · web" turn in its conversation with its sources row',
       async run({ page, desktop }) {
         const results = [];
         await waitTrace(page, turnsDone(1), 30_000);
@@ -592,8 +596,11 @@ export function toolsScenarios({ sleep, trace, waitTrace, turnsDone, shot, frame
         await waitTrace(page, turnsDone(2), 10_000);
         await sleep(2500);
         await shot(page, 'tools-t5-web-note', desktop);
-        const note = await text(page, '[data-testid="vf-note"]');
-        results.push({ name: 'the note with the request line and its source', pass: !!note && /You · Is Jefferson 256/.test(note) && /physics\.harvard\.edu/.test(note), detail: note });
+        if (await page.$('[data-testid="vf-lane-line"]')) await page.click('[data-testid="vf-lane-line"]');
+        await sleep(300);
+        const note = await page.evaluate(() => [...document.querySelectorAll('[data-testid="vf-lane-ai"]')].map((e) => e.textContent).find((t) => /Jefferson 256/.test(t)) ?? null);
+        const asked = await page.evaluate(() => [...document.querySelectorAll('[data-testid="vf-lane-user"]')].some((e) => /Is Jefferson 256/.test(e.textContent)));
+        results.push({ name: 'your words, then the "AI · web" answer with its source', pass: !!note && asked && /AI · web/.test(note) && /physics\.harvard\.edu/.test(note), detail: note });
         results.push({ name: 'no answer sheet', pass: !(await page.$('[data-testid="vf-answer-sheet"]')) });
         return results;
       },
@@ -619,7 +626,7 @@ export function toolsScenarios({ sleep, trace, waitTrace, turnsDone, shot, frame
           ],
         },
       ],
-      title: 'C4 · A search asked mid-read answers in the aside (the status inside it while working; then ≤ 3 chips + the total); the focus never moves',
+      title: 'C4 · A search asked mid-read: the status line says what it does; ≤ 3 hit chips under the reply in the lane; the focus never moves',
       async run({ page, flux, desktop }) {
         const results = [];
         await waitTrace(page, turnsDone(1), 30_000);
@@ -628,15 +635,15 @@ export function toolsScenarios({ sleep, trace, waitTrace, turnsDone, shot, frame
         await page.waitForSelector('[data-testid="vf-reading"][data-state="reading"]', { timeout: 15_000 }).catch(() => undefined);
         await sleep(2000);
         flux.say('Find her other lab emails.', 1200);
-        await page.waitForSelector('[data-testid="vf-aside-working"]', { timeout: 8000 }).catch(() => undefined);
-        const working = await text(page, '[data-testid="vf-aside-working"]');
-        results.push({ name: 'while it works, the aside says what it is doing', pass: working === 'Searching all mail for Maya · lab…', detail: working });
-        await page.waitForSelector('[data-testid="vf-hits"]', { timeout: 10_000 }).catch(() => undefined);
-        await sleep(300);
+        await page.waitForFunction(() => /Searching all mail for Maya/.test(document.querySelector('[data-testid="vf-status"]')?.textContent ?? ''), null, { timeout: 8000 }).catch(() => undefined);
+        const working = await text(page, '[data-testid="vf-status"]');
+        results.push({ name: 'while it works, the status line says what it is doing', pass: working === 'Searching all mail for Maya · lab…', detail: working });
+        await waitTrace(page, turnsDone(3), 15_000);
+        if (await page.$('[data-testid="vf-lane-line"]')) await page.click('[data-testid="vf-lane-line"]');
+        await sleep(400);
         await shot(page, 'tools-read-aside-hits', desktop);
-        const chips = await page.$$('[data-testid="vf-hit"]');
-        const more = await text(page, '[data-testid="vf-hits"]');
-        results.push({ name: 'the hits are chips beside the read (3 + "+4 more")', pass: chips.length === 3 && !!more && /\+4 more/.test(more), detail: `${chips.length} chips` });
+        const chips = await page.$$('[data-testid="vf-lane-chip"]');
+        results.push({ name: 'V2: the hits are ≤ 3 chips under the reply in the lane', pass: chips.length === 3, detail: `${chips.length} chips` });
         results.push({ name: 'the focus did not move (still reading Maya)', pass: (await attr(page, '[data-testid="voice-focus"]', 'data-displayed')) === 'fx-maya' && !!(await page.$('[data-testid="vf-reading"]')) });
         return results;
       },
@@ -658,15 +665,15 @@ export function toolsScenarios({ sleep, trace, waitTrace, turnsDone, shot, frame
         await waitTrace(page, turnsDone(2), 10_000);
         await sleep(300);
         await shot(page, 'tools-receipt-label', desktop);
-        const slot = await text(page, '[data-testid="vf-outcome"]');
+        const slot = await text(page, '[data-testid="vf-pin"]');
         results.push({ name: 'receipt "Filed under Physics 101 · Undo"; the card stays', pass: !!slot && /Filed under Physics 101/.test(slot) && /Undo/.test(slot) && (await attr(page, '[data-testid="voice-focus"]', 'data-displayed')) === 'fx-maya', detail: slot });
         flux.say('Label it physics.', 900);
         await waitTrace(page, turnsDone(3), 10_000);
-        results.push({ name: 'the question ("Physics 101 or Physics 201?") changes nothing', pass: !(await page.$('[data-testid="vf-outcome"][data-kind="failure"]')) });
+        results.push({ name: 'the question ("Physics 101 or Physics 201?") changes nothing', pass: !(await page.$('[data-testid="vf-pin"][data-kind="failure"]')) });
         flux.say('Make Maya a VIP.', 900);
         await waitTrace(page, turnsDone(4), 10_000);
         await sleep(300);
-        const vip = await text(page, '[data-testid="vf-outcome"]');
+        const vip = await text(page, '[data-testid="vf-pin"]');
         results.push({ name: '"Saved · Maya is a VIP · Edit" in the outcome slot', pass: !!vip && /Saved/.test(vip) && /Maya is a VIP/.test(vip), detail: vip });
         await shot(page, 'tools-receipt-vip', desktop);
         return results;
@@ -685,13 +692,13 @@ export function toolsScenarios({ sleep, trace, waitTrace, turnsDone, shot, frame
         flux.say("Remind me if Parth doesn't reply in three days.", 1800);
         await waitTrace(page, turnsDone(2), 10_000);
         await sleep(300);
-        const slot = await text(page, '[data-testid="vf-outcome"]');
+        const slot = await text(page, '[data-testid="vf-pin"]');
         results.push({ name: 'receipt "Reminder Mon 11 AM if no reply · Undo"', pass: !!slot && /Reminder Mon 11 AM if no reply/.test(slot) && /Undo/.test(slot), detail: slot });
         await shot(page, 'tools-receipt-follow-up', desktop);
         flux.say('Undo.', 500);
         await waitTrace(page, turnsDone(3), 10_000);
         await sleep(300);
-        const after = await text(page, '[data-testid="vf-outcome"]');
+        const after = await text(page, '[data-testid="vf-pin"]');
         results.push({ name: 'undo: "Reminder removed"; the email stays', pass: !!after && /Reminder removed/.test(after) && (await attr(page, '[data-testid="voice-focus"]', 'data-displayed')) === 'fx-sent', detail: after });
         return results;
       },
@@ -712,13 +719,15 @@ export function toolsScenarios({ sleep, trace, waitTrace, turnsDone, shot, frame
         flux.say("Remind me if he doesn't reply in three days.", 1700);
         await waitTrace(page, turnsDone(4), 10_000);
         await sleep(300);
-        const row = await text(page, '[data-testid="vf-outcome"]');
-        results.push({ name: 'one pinned row: "Sending · to … · reminder Mon · Undo"', pass: !!row && /Sending/.test(row) && /reminder Mon/.test(row) && /Undo/.test(row), detail: row });
+        // V2: while the draft is on screen the pending send is its footer (else the outcome row).
+        const sendRow = async () => (await text(page, '[data-testid="vf-draft-footer"]')) ?? (await text(page, '[data-testid="vf-pin"]'));
+        const row = await sendRow();
+        results.push({ name: 'one row: "Sending to … · reminder Mon · Undo"', pass: !!row && /Sending/.test(row) && /reminder Mon/.test(row) && /Undo/.test(row), detail: row });
         await shot(page, 'tools-send-remind', desktop);
         flux.say('Undo.', 500);
         await waitTrace(page, turnsDone(5), 10_000);
         await sleep(300);
-        const after = await text(page, '[data-testid="vf-outcome"]');
+        const after = await sendRow();
         results.push({ name: 'undo removes the reminder; the send stays pending', pass: !!after && /Sending/.test(after) && !/reminder/.test(after), detail: after });
         return results;
       },

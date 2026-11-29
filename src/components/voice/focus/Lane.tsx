@@ -100,7 +100,8 @@ function AckTint({ ackKey, reveals, children }: { ackKey?: string; reveals: Reve
     const line = el.closest<HTMLElement>('[data-lane-item]');
     const apply = (): void => {
       const speaking = reveals.get(ackKey)?.status === 'speaking';
-      el.toggleAttribute('data-on', speaking);
+      if (speaking) el.setAttribute('data-on', '1');
+      else el.removeAttribute('data-on');
       line?.toggleAttribute('data-speaking', speaking);
     };
     apply();
@@ -526,7 +527,7 @@ export function Lane({ lane, api, liveUserId, desktop, expanded, onExpand, live,
       aria-label="Conversation"
     >
       {open && (
-        <div className={s.laneScroll} ref={scrollRef} onScroll={onScroll} role="log" aria-live="polite" aria-busy={busy} data-testid="vf-lane-log">
+        <div className={s.laneScroll} ref={scrollRef} onScroll={onScroll} role="log" aria-live="polite" aria-busy={busy} data-testid="vf-lane-log" tabIndex={-1}>
           <div className={s.laneFill} />
           {!desktop && (
             <button className={s.laneHide} onClick={() => onExpand(false)} aria-label="Hide the conversation" data-testid="vf-lane-hide">

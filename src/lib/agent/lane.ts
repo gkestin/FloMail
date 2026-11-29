@@ -212,11 +212,11 @@ function pushAssistant(v: VoiceItems, key: string, text: string, base: LaneRole,
 }
 
 /** Model words that may be the receipt's own (§11.4): attached while short, an AI line once they are not. */
-function placeActedWords(v: VoiceItems, key: string, text: string, threadId: string | null, now: number): VoiceItems {
+function placeActedWords(v: VoiceItems, key: string, text: string, threadId: string | null, now: number, ack = false): VoiceItems {
   const holder = v.lane.find((x): x is LaneItemOf<'receipt'> => x.kind === 'receipt' && x.ackKey === key);
   const isLine = v.lane.some((x) => x.kind === 'assistant' && x.key === key);
   if (isLine) return pushAssistant(v, key, text, 'line', null, threadId, now);
-  if (isShortAck(text)) {
+  if (ack || isShortAck(text)) {
     if (holder) return v;
     const open = openReceipt(v);
     if (open) return replaceLane(v, open.id, (x) => (x.kind === 'receipt' ? { ...x, ackKey: key } : x));
@@ -287,14 +287,15 @@ export function applyLane(prev: AgentViewState, next: AgentViewState, event: UIE
       if (!ref) return v;
       const text = captionTextOf(next, ref.itemId);
       const route = v.routes[ref.key];
-      const threadId = event.threadId === undefined ? v.request?.threadId ?? v.focusThreadId : event.threadId;
+      const threadId = event.threadId === undefined ? v.focusThreadId : event.threadId;
       const web = event.webId ? v.web[event.webId] : undefined;
       if (web) {
         const subject: LaneSubject = web.aboutThreadId === null ? { kind: 'web', webId: web.id } : emailSubject(web.aboutThreadId);
         return pushAssistant(v, ref.key, text, 'answer', subject, web.aboutThreadId, now, web.id);
       }
-      if (event.purpose === 'intro' || route === 'gist') return pushAssistant(v, ref.key, text, 'summary', emailSubject(threadId), threadId, now);
-      if (route === 'ephemeral') return placeActedWords(v, ref.key, text, threadId ?? null, now);
+      if (event.purpose === 'intro' || route === 'summary') return pushAssistant(v, ref.key, text, 'summary', emailSubject(threadId), threadId, now);
+      // Words of a turn that acted (§11.4): the server marks a short acknowledgement 'ack' (it tints the receipt); older servers: ≤ 6 words, no "?".
+      if (route === 'acted' || event.purpose === 'ack') return placeActedWords(v, ref.key, text, threadId ?? null, now, event.purpose === 'ack');
       return pushAssistant(v, ref.key, text, 'answer', event.threadId === null ? null : emailSubject(threadId), event.threadId === null ? null : threadId ?? null, now);
     }
     case 'summary': {

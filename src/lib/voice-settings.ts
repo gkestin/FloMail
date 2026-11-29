@@ -47,9 +47,9 @@ export interface VoiceSettings {
   showTimings: boolean;
   /** Voice mode pauses itself (mic + connections closed) after this many minutes without anyone speaking. 0 = never. */
   autoPauseMinutes: AutoPauseMinutes;
-  /** Tapping an email's body opens the reading view and reads it aloud (VOICE-UX §4.3). v1 screen only (v2 reads from the Read control). */
+  /** v1 screen only (retired): tapping an email's body read it aloud. Kept so stored settings parse; v2 reads from "Read it". */
   tapReads: boolean;
-  /** Voice mode v2 (docs/VOICE-UX-V2.md): the email as a document, the conversation in its own lane. */
+  /** Voice mode v2 (docs/VOICE-UX-V2.md) — now the only voice screen (on by default; kept so stored settings parse). */
   voiceUiV2: boolean;
 }
 
@@ -69,7 +69,7 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   showTimings: false,
   autoPauseMinutes: 5,
   tapReads: true,
-  voiceUiV2: false,
+  voiceUiV2: true,
 };
 
 const STT_CHOICES: readonly SttChoice[] = ['auto', 'deepgram-flux', 'elevenlabs-scribe', 'webspeech'];

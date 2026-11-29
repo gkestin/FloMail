@@ -43,7 +43,8 @@ function useNameTint(ref: React.RefObject<HTMLElement | null>, reveals: RevealSt
     const apply = (): void => {
       const r = reveals.get(tint.key);
       const on = r?.status === 'speaking' && ('lead' in tint ? true : r.chars > 0 && r.chars <= tint.until);
-      el.toggleAttribute('data-on', on);
+      if (on) el.setAttribute('data-on', '1');
+      else el.removeAttribute('data-on');
     };
     apply();
     const off = reveals.subscribe(apply);
@@ -201,7 +202,9 @@ export interface SummaryBlockProps {
 export function SummaryBlock({ summary, shape, reveals, exact, affordances, onSentence, onHover, onHeard, onExpand }: SummaryBlockProps) {
   const ref = useRef<HTMLDivElement>(null);
   const onHeardRef = useRef(onHeard);
-  onHeardRef.current = onHeard;
+  useLayoutEffect(() => {
+    onHeardRef.current = onHeard;
+  });
   const full = shape === 'full' || shape === 'column';
   useLayoutEffect(() => {
     const root = ref.current;
@@ -218,8 +221,10 @@ export function SummaryBlock({ summary, shape, reveals, exact, affordances, onSe
         const range = activeRange(text, r, exact, sentences);
         if (range.active) lit = sentences.flatMap((x, i) => (x.start < (range.active as { end: number }).end && x.end > (range.active as { start: number }).start ? [i] : []));
       }
-      spans.forEach((el, i) => el.toggleAttribute('data-on', lit.includes(i)));
+      spans.forEach((el, i) => (lit.includes(i) ? el.setAttribute('data-on', '1') : el.removeAttribute('data-on')));
       root.toggleAttribute('data-speaking', r?.status === 'speaking');
+      // Heard: it stays as the user's external memory, muted (§12.1), never re-tinted.
+      root.toggleAttribute('data-heard', r?.status === 'done' || r?.status === 'interrupted');
       const heard = lit.length ? lit[lit.length - 1] : -1;
       if (heard !== last) {
         last = heard;
@@ -344,7 +349,7 @@ export function ConversationStage({ summary, shape, lines, earlier, api, liveUse
   const visible = lines.filter((x) => x.kind !== 'receipt');
   const lastAi = [...visible].reverse().find((x) => x.kind === 'assistant')?.id;
   return (
-    <div className={s.convScroll} ref={scrollRef} onScroll={onScroll} data-scroll="1">
+    <div className={s.convScroll} ref={scrollRef} onScroll={onScroll} data-scroll="1" tabIndex={-1}>
       <div className={s.conv}>
         {summary && shape !== 'none' && shape !== 'chip' && shape !== 'side' ? (
           <SummaryBlock summary={summary} shape={shape} reveals={api.reveals} exact={api.exact} affordances={affordances} onSentence={onSentence} onHeard={onHeard} onExpand={onExpandSummary} />
@@ -357,7 +362,7 @@ export function ConversationStage({ summary, shape, lines, earlier, api, liveUse
           </button>
         )}
         {(visible.length > 0 || (showEarlier && earlier.length > 0) || sweep) && (
-          <div className={s.convLog} role="log" aria-live="polite" aria-busy={busy} data-testid="vf-lane-log" aria-label="Conversation">
+          <div className={s.convLog} role="log" aria-live="polite" aria-busy={busy} data-testid="vf-lane-log" aria-label="Conversation" tabIndex={-1}>
             {showEarlier && (
               <div className={s.groupOld}>
                 <LaneLines items={earlier} api={lineApi} liveUserId={null} lastAiId={null} />
@@ -431,7 +436,7 @@ export function EmailStage({ model, thread, body, chip, onChip, readLabel, onRea
   useEffect(() => () => clearPassage(docRef.current), []);
   const n = earlier.length;
   return (
-    <div className={s.docScroll} ref={scrollRef} data-scroll="1" onScroll={(e) => onScrolled((e.currentTarget as HTMLDivElement).scrollTop > 24)}>
+    <div className={s.docScroll} ref={scrollRef} data-scroll="1" tabIndex={-1} role="region" aria-label="The email" onScroll={(e) => onScrolled((e.currentTarget as HTMLDivElement).scrollTop > 24)}>
       {chip && <SummaryChip summary={chip} onOpen={onChip} />}
       <div className={s.docHead}>
         {n > 0 ? (

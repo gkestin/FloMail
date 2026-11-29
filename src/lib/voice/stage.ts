@@ -161,7 +161,8 @@ export function summaryOf(state: Pick<AgentViewState, 'transcript' | 'voice'>, t
     }
   }
   if (cached?.sentences.length) return { sentences: cached.sentences.map((s) => ({ text: s.text, ...(s.quote ? { quote: s.quote, messageId: s.messageId } : {}) })), prefixEnd: 0, ...meta(cached) };
-  const gist = card?.gist?.text?.trim();
+  // An older server's cached intro (the header's gist, without "From Maya —").
+  const gist = card?.header?.gist?.trim();
   if (gist && (card?.header?.wordCount === undefined || card.header.wordCount > SHORT_EMAIL_WORDS)) return { sentences: splitSentences(gist).map((p) => ({ text: p.text })), prefixEnd: 0 };
   return null;
 }

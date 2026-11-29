@@ -8,12 +8,11 @@
  * resume ("Back to the email —") after 1 s with no voice activity.
  */
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
-import type { AgentViewState, VoiceNote } from '@/lib/agent/view-model';
+import type { AgentViewState } from '@/lib/agent/view-model';
 import type { VoiceSessionApi } from '@/lib/voice/session';
 import { clock } from './model';
 import { Reader, readerCommand, SPEED_PRESETS, type ReaderAudio, type ReaderSnapshot } from '@/lib/voice/reader';
 import type { EventFeed } from './VoiceFocusScreen';
-import type { ReadingAside } from './ReadingView';
 
 /** After the answer, this long without any voice activity before the read goes on (§7.6.3). */
 export const RESUME_QUIET_MS = 1000;
@@ -46,7 +45,6 @@ export interface ReadingApi {
   introFor: string | null;
   reader: (threadId: string | null) => Reader | null;
   snapshot: (threadId: string | null) => ReaderSnapshot | null;
-  asides: (threadId: string, notes: VoiceNote[]) => ReadingAside[];
   /** Read row: "Continue · 1:10 left" when the email has a place. */
   continueLabel: (threadId: string) => string | null;
   /** Open the view and go on from the place. */
@@ -71,8 +69,8 @@ export function useReading(opts: {
   view: AgentViewState;
   displayed: string | null;
   desktop: boolean;
-  /** v2: the AI's words since `at` (the lane), to tell whether an answer mid-read asked something. Default: the card's notes (v1). */
-  answerSince?: (threadId: string, at: number) => string | null;
+  /** The AI's words since `at` (the lane), to tell whether an answer mid-read asked something (VOICE-UX-V2 §5). */
+  answerSince: (threadId: string, at: number) => string | null;
 }): ReadingApi {
   const { session, feed, view, displayed, desktop } = opts;
   const answerSinceRef = useRef(opts.answerSince);
@@ -84,7 +82,6 @@ export function useReading(opts: {
   const [openFor, setOpenFor] = useState<string | null>(null);
   const seen = useRef(new Map<string, number>());
   const detour = useRef<Detour | null>(null);
-  const folded = useRef(new Map<string, Array<{ text: string; at: number; after: string }>>());
   const displayedRef = useRef(displayed);
   displayedRef.current = displayed;
   const viewRef = useRef(view);
@@ -218,9 +215,8 @@ export function useReading(opts: {
     if (d.blocked) return;
     const timer = setTimeout(() => {
       const v = viewRef.current;
-      const card = v.voice.cards[d.threadId];
-      const answerText = answerSinceRef.current ? answerSinceRef.current(d.threadId, d.startedAt - 50) : card?.notes.filter((n) => n.at >= d.startedAt - 50).at(-1)?.text;
-      const asked = /\?\s*$/.test(answerText ?? '') || (!answerSinceRef.current && /\?\s*$/.test(v.voice.ephemeral?.at && v.voice.ephemeral.at >= d.startedAt ? v.voice.ephemeral.text : ''));
+      const answerText = answerSinceRef.current(d.threadId, d.startedAt - 50);
+      const asked = /\?\s*$/.test(answerText ?? '');
       const acted = !!v.voice.receipt && v.voice.receipt.at >= d.startedAt;
       const long = d.requests.length > DETOUR_MAX_TURNS || Date.now() - d.startedAt > DETOUR_MAX_MS;
       if (asked || acted || long || v.draft) {
@@ -229,22 +225,10 @@ export function useReading(opts: {
         return;
       }
       d.done = true;
-      const list = folded.current.get(d.threadId) ?? [];
-      for (const r of d.requests) list.push({ text: r.text, at: r.at, after: d.after });
-      folded.current.set(d.threadId, list);
       current.resume({ lead: true });
     }, RESUME_QUIET_MS);
     return () => clearTimeout(timer);
   }, [quiet, snap, current]);
-
-  const asides = useCallback((threadId: string, notes: VoiceNote[]): ReadingAside[] => {
-    const out: ReadingAside[] = [];
-    const noteFor = (text: string, at: number): VoiceNote | undefined => notes.find((n) => n.request === text && n.at >= at - 50);
-    for (const f of folded.current.get(threadId) ?? []) out.push({ after: f.after, note: noteFor(f.text, f.at), folded: true, request: f.text });
-    const d = detour.current;
-    if (d && d.threadId === threadId && !d.done) for (const r of d.requests) out.push({ after: d.after, note: noteFor(r.text, r.at), folded: false, request: r.text });
-    return out;
-  }, []);
 
   const toggle = useCallback(() => {
     const reader = readerFor(openFor);
@@ -282,7 +266,6 @@ export function useReading(opts: {
     introFor,
     reader: readerFor,
     snapshot: (id) => readerFor(id)?.snapshot ?? null,
-    asides,
     continueLabel: (id) => {
       const reader = readerFor(id);
       const s = reader?.snapshot;

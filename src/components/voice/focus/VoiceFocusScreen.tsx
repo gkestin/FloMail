@@ -24,34 +24,30 @@ import {
   addSpokenLine,
   declineOffer,
   dismissFailure,
-  dismissSheet,
   DOCK_ALERT_MS,
   INBOX_CARD,
   isEmailRef,
   newerPending,
   offerPrimary,
-  outcomeSlot,
   PAGE_REF,
   RECEIPT_FULL_MS,
   RESULTS_REF,
-  sheetToNote,
   toGo,
   type AgentViewState,
-  type OutcomeView,
 } from '@/lib/agent/view-model';
 import { RECEIPT_MS } from '@/lib/voice/contract';
 import { Choreographer, swapDirection, type CardRef, type Swap, type SwapDirection } from '@/lib/voice/choreographer';
 import type { CardAction, ReadingReport } from '@/lib/voice/contract';
 import type { VoiceSessionApi } from '@/lib/voice/session';
 import type { SnoozeOptionId } from '@/lib/snooze-options';
-import { BatchCardContent, EmailCardContent, InboxCardContent, type InboxRow } from './Card';
-import { ActionBar, DoneSheet, OutcomeSlot, Rail, TopStrip, type RailItem } from './Chrome';
+import { BatchCardContent, InboxCardContent, type InboxRow } from './Card';
+import { ActionBar, DoneSheet, Rail, reminderShort, TopStrip, type RailItem } from './Chrome';
 import { Dock, Transport, type DockView, type RightButton } from './Dock';
 import { ReadingView } from './ReadingView';
 import { browserHintStorage, HINT_MS, HINT_TEXT, HintBook, type HintId } from './hints';
 import { useReading } from './useReading';
 import { actionsFor, batchLabels, cardModel, draftForThread, nameForAddress, pageCardModel, readDuration, TOOL_ACTION, type ActionId } from './model';
-import { AnswerSheet, needsYouCount, PageCardContent, ResultsCardContent, ToolsContext, useSpeakingRow, type ToolsApi } from './Tools';
+import { needsYouCount, PageCardContent, ResultsCardContent, ToolsContext, useSpeakingRow, type ToolsApi } from './Tools';
 import { firstPlace } from '@/lib/agent/read-plan';
 import { BACK_TO_EMAIL } from '@/lib/voice/reader';
 import { pinned, type LaneItem, type LaneRef, type MailChip } from '@/lib/agent/lane';
@@ -141,8 +137,6 @@ export interface VoiceFocusScreenProps {
   speed: number;
   /** Desktop layout (≥ 1024 px): rail on, done count only there. */
   desktop: boolean;
-  /** Setting "Tap opens and reads aloud" (§4.3). */
-  tapReads?: boolean;
   /** The user opened an email by hand (rail, inbox row, Done list). */
   onOpenThread: (threadId: string) => void;
   onExit: () => void;
@@ -156,11 +150,6 @@ export interface VoiceFocusScreenProps {
    */
   onDisplayed: (ref: string | null) => void;
   onEditPreference?: () => void;
-  /**
-   * Voice mode v2 (docs/VOICE-UX-V2.md, setting `voiceUiV2`): the email is a document (the
-   * sender's content only), the conversation lives in its own labelled lane.
-   */
-  v2?: boolean;
 }
 
 export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
@@ -306,16 +295,9 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
     const item = st.transcript.find((t) => t.id === line.key);
     return item && (item.kind === 'assistant' || item.kind === 'summary') ? item.text : null;
   }, []);
-  const reading = useReading({ session, feed, view, displayed: shown ?? null, desktop: props.desktop, answerSince: props.v2 ? answerSince : undefined });
+  const reading = useReading({ session, feed, view, displayed: shown ?? null, desktop: props.desktop, answerSince });
   const readingRef = useRef(reading);
   readingRef.current = reading;
-  // While a read is open, a web answer goes beside it, not over it (VOICE-TOOLS §13.8): the sheet becomes its aside.
-  const sheetKey = view.voice.sheet?.key;
-  useEffect(() => {
-    const open = reading.openFor;
-    if (!sheetKey || !open || props.v2) return;
-    agent.update((st) => sheetToNote(st, open));
-  }, [sheetKey, reading.openFor, agent, props.v2]);
 
   // ── one-time hints in the status line (§13) ──────────────────────────────
   const hintBook = useMemo(() => new HintBook(browserHintStorage()), []);
@@ -374,12 +356,10 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
   // ── receipts (RECEIPT_MS timer), automatic retry ─────────────────────────
   // Receipts are timed by the screen from their ONSET on screen (below), not from the event; `now` re-renders.
   void now;
-  const outcomeRaw = outcomeSlot(view, view.voice.receipt?.at ?? Date.now());
   useEffect(() => {
     const timer = setTimeout(() => setNow(Date.now()), 0);
     return () => clearTimeout(timer);
   }, [view.voice.receipt]);
-  const failure = view.voice.failures[view.voice.failures.length - 1];
   // One automatic retry per failure (§7.9, M1): AUTO_RETRY_MS after it, and only while nothing is going on —
   // it never cuts the user or the agent off (no reset, no interrupt); a failure over by then is not retried.
   const retried = useRef(new Set<string>());
@@ -410,23 +390,8 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
   }, [autoRetryIds]);
 
   // The receipt of an action that takes the displayed email away has its onset with the swap (§7.1);
-  // its 1 s of full salience and its RECEIPT_MS count from that onset.
+  // its 1 s of full salience and its RECEIPT_MS count from that onset (the outcome row, below).
   const onsets = useRef(new Map<string, number>());
-  let outcome: OutcomeView | null =
-    outcomeRaw?.type === 'receipt' && outcomeRaw.receipt.kind === 'action' && shown && outcomeRaw.receipt.threadIds.includes(shown) && view.voice.cards[shown]?.handled ? null : outcomeRaw;
-  if (outcome?.type === 'receipt') {
-    const id = outcome.receipt.id;
-    if (!onsets.current.has(id)) onsets.current.set(id, Date.now());
-    const onset = onsets.current.get(id) as number;
-    const age = Date.now() - onset;
-    outcome = age >= RECEIPT_MS ? null : { ...outcome, dim: age >= RECEIPT_FULL_MS, expiresAt: onset + RECEIPT_MS };
-  }
-  const receiptTimer = outcome?.type === 'receipt' ? (outcome.dim ? outcome.expiresAt : outcome.expiresAt - RECEIPT_MS + RECEIPT_FULL_MS) : null;
-  useEffect(() => {
-    if (receiptTimer === null) return;
-    const timer = setTimeout(() => setNow(Date.now()), Math.max(10, receiptTimer - Date.now() + 5));
-    return () => clearTimeout(timer);
-  }, [receiptTimer]);
 
   // ── pressed state (L4): taps at once; exact spoken commands through the pure reflex matcher ──
   const lastUser = [...view.transcript].reverse().find((it) => it.kind === 'user' && !it.interim);
@@ -555,11 +520,9 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
   const card_ = useCallback(
     (action: CardAction) => {
       completeTransition();
-      // Any command on the card folds the answer sheet away (§13.7).
-      if (stateRef.current.voice.sheet) agent.update(dismissSheet);
       session.cardAction(action);
     },
-    [agent, completeTransition, session],
+    [completeTransition, session],
   );
   const openRef = useCallback(
     (ref: string, resultsId?: string) => {
@@ -738,7 +701,6 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
       }
       if (ref) card_({ kind, threadId: ref });
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [card_, choreo, openRef],
   );
   const undoLatest = useCallback(
@@ -785,7 +747,7 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
     [session],
   );
 
-  // Keys (desktop §3): E archive · R reply · S snooze · Space read · J/K next/previous · Z undo · Esc stop · / type.
+  // Keys (desktop §3): E archive · R reply · S snooze · Space read · J/K next/previous · Z undo · Esc stop · / type · L lane · D document.
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
       const target = e.target as HTMLElement | null;
@@ -805,6 +767,9 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
           if (st === 'speaking' || st === 'thinking' || st === 'acting') session.tap();
         },
         '/': () => setInputOpen(true),
+        // VOICE-UX-V2 §8: L the conversation, D the document.
+        l: () => document.querySelector<HTMLElement>('[data-testid="vf-lane-log"]')?.focus({ preventScroll: true }),
+        d: () => document.querySelector<HTMLElement>('[data-testid="vf-stage"] [data-scroll], [data-testid="vf-reading"]')?.focus({ preventScroll: true }),
       };
       const fn = map[key];
       if (!fn) return;
@@ -825,16 +790,12 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
     const timer = setTimeout(() => setNow(Date.now()), Math.max(0, alertAt + DOCK_ALERT_MS - Date.now()) + 10);
     return () => clearTimeout(timer);
   }, [alertAt]);
-  const live = view.liveUserId ? view.transcript.find((i) => i.id === view.liveUserId) : null;
   const dockView: DockView = {
     state: session.state,
     muted: session.muted,
     needsGesture: session.needsGesture,
     error: session.error,
     activity: view.status,
-    live: live && live.kind === 'user' ? live.text : null,
-    final: lastUser && lastUser.kind === 'user' && (session.state === 'thinking' || session.state === 'acting') ? lastUser.text : null,
-    ephemeral: view.voice.ephemeral,
     alert: alertShown ? view.voice.alert : null,
     toolRunning: toolRunning(view),
     hint: view.voice.notice && Date.now() - view.voice.notice.at < 6000 ? view.voice.notice.text : hint && hintVisible && hint.id !== 'read' ? HINT_TEXT[hint.id] : null,
@@ -865,11 +826,8 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
     [view.voice.rowLines, resultsShown],
   );
   const speakingRow = useSpeakingRow(session.reveals, rowLines);
-  // The answer sheet sits over the card body, above the outcome slot (never over a pending item or a failure).
-  const sheet = view.voice.sheet && !readerSnap && !batch ? view.voice.sheet : null;
 
   // ── v2: documents and the conversation lane (docs/VOICE-UX-V2.md) ─────────────
-  const v2 = !!props.v2;
   const exact = session.tts === 'elevenlabs';
   const transcriptById = useMemo(() => new Map(view.transcript.map((t) => [t.id, t] as const)), [view.transcript]);
   const lane = view.voice.lane;
@@ -877,7 +835,7 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
   // The draft (or the one being sent) is the document: on its email, or alone for a new email (§3, M6).
   const draftV2 = view.draft ?? view.voice.sending?.draft ?? null;
   const sendingV2 = !!view.voice.sending && !!view.pendingSend;
-  const draftShown = v2 && draftV2 && !batch && (draftV2.threadId ? draftV2.threadId === threadId : true) ? draftV2 : null;
+  const draftShown = draftV2 && !batch && (draftV2.threadId ? draftV2.threadId === threadId : true) ? draftV2 : null;
   const [replyEmailOpen, setReplyEmailOpen] = useState(false);
   useEffect(() => setReplyEmailOpen(false), [draftShown?.threadId, threadId]);
   const draftRead = useMemo(() => {
@@ -916,15 +874,13 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
   }, [working]);
   // The outcome row (§10.6, §11.1): receipts timed from their onset on screen, like v1's slot.
   const hideReceipt = !!(view.voice.receipt && view.voice.receipt.kind === 'action' && shown && view.voice.receipt.threadIds.includes(shown) && view.voice.cards[shown]?.handled);
-  const pinRows = v2
-    ? pinned(hideReceipt ? { ...view, voice: { ...view.voice, receipt: null } } : view, Date.now(), {
+  const pinRows = pinned(hideReceipt ? { ...view, voice: { ...view.voice, receipt: null } } : view, Date.now(), {
         draftOnScreen: !!draftShown,
         receiptAt: (r) => {
           if (!onsets.current.has(r.id)) onsets.current.set(r.id, Date.now());
           return onsets.current.get(r.id) as number;
         },
-      })
-    : [];
+  });
   const pinReceipt = pinRows.find((r) => r.type === 'receipt');
   const pinTimer = pinReceipt && pinReceipt.type === 'receipt' ? (pinReceipt.dim ? pinReceipt.expiresAt : pinReceipt.expiresAt - RECEIPT_MS + RECEIPT_FULL_MS) : null;
   useEffect(() => {
@@ -1077,7 +1033,7 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
   // "Back to the email —" (the read going on after an answer) is said in the conversation: an AI line, tinted while heard (§5, §10.11).
   const leadKey = readerSnap?.lead && readerSnap.lead.text === BACK_TO_EMAIL ? readerSnap.lead.key : null;
   useEffect(() => {
-    if (!leadKey || !v2) return;
+    if (!leadKey) return;
     agent.update((st) => addSpokenLine(st, leadKey, BACK_TO_EMAIL, isEmailRef(readRef) ? readRef : null));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [leadKey]);
@@ -1086,7 +1042,7 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
   const [docScrolled, setDocScrolled] = useState(false);
   useEffect(() => setDocScrolled(false), [threadId, stageV.stage]);
 
-  if (v2) {
+  {
     const desktop = props.desktop;
     const draftReading = !!draftShown && liveV2.signal === 'document' && !readerSnap;
     const category = model?.category ?? summaryV?.category;
@@ -1157,8 +1113,6 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
           snapshot={readerSnap}
           reveals={session.reveals}
           exact={exact}
-          asides={[]}
-          notesCount={0}
           onCollapse={reading.collapse}
           v2
           bare={!!model && readRef === threadId}
@@ -1245,7 +1199,7 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
 
     const sendTo = view.pendingSend ? view.pendingSend.to.map(nameFor).join(', ') : '';
     const footer = keyboard ? null : draftShown && sendingV2 ? (
-      <SendingFooter to={sendTo} onUndo={props.onUndoSend} />
+      <SendingFooter to={sendTo} reminder={view.pendingSend?.followUp ? reminderShort(view.pendingSend.followUp.label) : undefined} onUndo={props.onUndoSend} />
     ) : (
       <ActionBar
         set={actionSetV2}
@@ -1302,7 +1256,6 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
     const dockEl = (
       <Dock
         view={dockView}
-        reveals={session.reveals}
         onLevel={session.onLevel}
         onRight={onRight}
         onSendText={session.sendText}
@@ -1312,7 +1265,6 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
         transport={readerSnap ? <Transport speed={reading.speed} playing={reading.playing} onSpeed={reading.cycleSpeed} onBack={reading.back} onToggle={reading.toggle} onForward={reading.forward} /> : undefined}
         readingStatus={readerSnap ? readingStatus : null}
         readingPlays={!!readerSnap && reading.playing}
-        captions={false}
         className={s2.dock2}
       />
     );
@@ -1386,157 +1338,4 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
     );
   }
 
-  return (
-    <ToolsContext.Provider value={tools}>
-    <div
-      className={s.root}
-      data-testid="voice-focus"
-      data-displayed={shown ?? INBOX_CARD}
-      data-attention={attention.mode}
-      data-keyboard={keyboard ? '1' : '0'}
-      style={keyboard ? { position: 'fixed', left: 0, right: 0, top: keyboard.top, height: keyboard.height, zIndex: 50 } : undefined}
-    >
-      {props.desktop && <Rail items={railItems} current={threadId} doneCount={doneCount} onOpen={openThread} onDone={() => setDoneOpen(true)} />}
-      <div className={s.main}>
-        <div className={s.col}>
-          <TopStrip
-            toGo={togo}
-            inboxLabel={`${toGo(shownFocus) || inboxRows.length} in inbox`}
-            attention={attention.mode}
-            doneCount={doneCount}
-            desktop={props.desktop}
-            position={position}
-            canPrevious={canPrevious}
-            canSkip={canSkip}
-            onPrevious={() => step('previous')}
-            onSkip={() => step('skip')}
-            onToggleAttention={attention.toggle}
-            onDone={() => setDoneOpen(true)}
-            onEnd={props.onExit}
-          />
-          <div className={s.cardwrap}>
-            <div className={s.card} data-testid="vf-card" data-thread-id={threadId ?? ''} data-card={shown ?? INBOX_CARD}>
-              <div className={s.stage} ref={scope}>
-                {batch && batchText ? (
-                  <div className={s.scroll} data-scroll="1">
-                    <BatchCardContent title={batchText.title} items={batch.items} excluded={excluded} onToggle={toggleBatchRow} />
-                  </div>
-                ) : readModel && readerSnap && readRef ? (
-                  <ReadingView
-                    model={readModel}
-                    reader={reading.reader(readRef) as NonNullable<ReturnType<typeof reading.reader>>}
-                    snapshot={readerSnap}
-                    reveals={session.reveals}
-                    exact={session.tts === 'elevenlabs'}
-                    asides={reading.asides(readRef, view.voice.cards[readRef]?.notes ?? [])}
-                    notesCount={view.voice.cards[readRef]?.notes.length ?? 0}
-                    onCollapse={reading.collapse}
-                    working={toolRunning(view) ? view.status : null}
-                  />
-                ) : resultsShown ? (
-                  <div className={s.scroll} data-scroll="1">
-                    <ResultsCardContent
-                      results={resultsShown}
-                      speakingRef={speakingRow}
-                      onOpen={(ref) => openRef(ref, resultsShown.id)}
-                      onClose={() => card_({ kind: 'close_results', resultsId: resultsShown.id })}
-                      onMore={() => card_({ kind: 'results_more', resultsId: resultsShown.id })}
-                      // C0.1: "Archive all" on the FYI row is one batch (archive_rows): one receipt, one undo.
-                      onArchiveFyi={() => card_({ kind: 'archive_rows', resultsId: resultsShown.id, refs: resultsShown.rows.slice(needsYouCount(resultsShown)).map((r) => r.ref) })}
-                    />
-                  </div>
-                ) : pageShown ? (
-                  <div className={s.scroll} data-scroll="1">
-                    <PageCardContent page={pageShown} speed={props.speed} continueLabel={reading.continueLabel(`${PAGE_REF}${pageShown.ref}`)} onRead={() => act('read')} />
-                  </div>
-                ) : (
-                <div className={s.scroll} data-scroll="1">
-                  {model ? (
-                    <EmailCardContent
-                      model={model}
-                      card={card}
-                      draft={draft}
-                      sending={sending}
-                      reveals={session.reveals}
-                      speed={props.speed}
-                      onRead={() => act('read')}
-                      onBodyTap={props.tapReads === false ? undefined : () => act('read')}
-                      continueLabel={threadId ? reading.continueLabel(threadId) : null}
-                      onMoveToInbox={() => act('move_to_inbox')}
-                      nameFor={nameFor}
-                    />
-                  ) : (
-                    <InboxCardContent brief={view.brief} rows={inboxRows} total={inboxRows.length} onOpen={openThread} />
-                  )}
-                </div>
-                )}
-              </div>
-              {sheet && <AnswerSheet sheet={sheet} reveals={session.reveals} aboveOutcome={!!outcome} onClose={() => agent.update(dismissSheet)} />}
-              <OutcomeSlot
-                outcome={outcome}
-                onUndo={(undoId) => undoLatest(undoId)}
-                onUndoSend={props.onUndoSend}
-                onUndoPending={(id) => card_({ kind: 'undo', undoId: id })}
-                onAcceptOffer={(o) => {
-                  agent.update(declineOffer);
-                  card_(o.cardAction);
-                }}
-                onRetry={() => {
-                  if (!failure?.retry) return;
-                  retried.current.add(failure.id);
-                  card_({ ...failure.retry, retry: true });
-                }}
-                onDismiss={(id) => agent.update((st) => dismissFailure(st, id))}
-                onEditPreference={() => props.onEditPreference?.()}
-                nameFor={nameFor}
-              />
-              {!keyboard && (
-              <ActionBar
-                set={actionSet}
-                pressed={pressed && pressed.threadId === threadId ? pressed.id : null}
-                pressedAt={pressed?.at ?? 0}
-                onAction={act}
-                onSnooze={snooze}
-                waitingCount={view.brief?.waitingOn?.length}
-                batchLabel={batchText?.primary}
-                labels={actionLabels}
-                onRemind={remind}
-              />
-              )}
-            </div>
-          </div>
-          <Dock
-            view={dockView}
-            reveals={session.reveals}
-            onLevel={session.onLevel}
-            onRight={onRight}
-            onSendText={session.sendText}
-            onTyping={session.typing}
-            inputOpen={inputOpen}
-            onInputOpen={setInputOpen}
-            transport={readerSnap ? <Transport speed={reading.speed} playing={reading.playing} onSpeed={reading.cycleSpeed} onBack={reading.back} onToggle={reading.toggle} onForward={reading.forward} /> : undefined}
-            readingStatus={readerSnap ? readingStatus : null}
-            readingPlays={!!readerSnap && reading.playing}
-          />
-        </div>
-      </div>
-      {doneOpen && (
-        <DoneSheet
-          done={view.voice.done}
-          traces={view.voice.traces}
-          transcript={view.transcript}
-          onUndo={(d) => {
-            setDoneOpen(false);
-            card_({ kind: 'undo', threadId: d.threadId, ...(d.undo ? { undoId: d.undo.id } : {}) });
-          }}
-          onReopen={(id) => {
-            setDoneOpen(false);
-            openThread(id);
-          }}
-          onClose={() => setDoneOpen(false)}
-        />
-      )}
-    </div>
-    </ToolsContext.Provider>
-  );
 }

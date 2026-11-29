@@ -1,23 +1,19 @@
 'use client';
 
 /**
- * The dock (docs/VOICE-UX.md §6): fixed height; ⌨ on the left, the right button
- * (one glyph = one meaning), and a text column with the status line (always,
- * the one role="status") and under it a caption of ≤ 2 lines: the tail of the
- * user's live words, or an ephemeral agent line (§8.4) that fades 2 s after it
- * was spoken. Reading mode swaps ⌨ for the transport (ReadingDock).
+ * The dock (docs/VOICE-UX.md §6, VOICE-UX-V2 §4.3): fixed height; ⌨ on the left, the right
+ * button (one glyph = one meaning), and the status line (always, the one role="status", one line,
+ * never wrapping, §10.15). No captions: your words and the AI's are in the conversation (P3).
+ * Reading mode swaps ⌨ for the transport.
  */
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { VoiceState } from '@/lib/voice/turn-manager';
-import type { RevealStore } from '@/lib/voice/store';
-import { useReveal } from '@/lib/voice/session';
 import { Icon } from './icons';
 import s from './focus.module.css';
 
 /** No spinner under 1 s (L5). */
 export const SLOW_MS = 1000;
 const CONNECTING_LABEL_MS = 600;
-const CAPTION_FADE_MS = 2000;
 
 export type RightButton = 'mic' | 'muted' | 'stop' | 'resume' | 'blocked' | 'connecting';
 
@@ -28,13 +24,7 @@ export interface DockView {
   error: string | null;
   /** Tool label while a tool runs ("Searching your mail…"). */
   activity: string | null;
-  /** The user's words while they speak (interim). */
-  live: string | null;
-  /** The user's final words, while the agent thinks / works. */
-  final: string | null;
-  /** The agent's ephemeral line (ack / canned / words of a turn that acted). */
-  ephemeral: { key: string; text: string; at: number } | null;
-  /** An error that is not an action's (the turn failed …): the caption while it lasts (DOCK_ALERT_MS). */
+  /** An error that is not an action's (the turn failed …): the status line says it while it lasts (DOCK_ALERT_MS; its line is in the lane). */
   alert?: { id: string; text: string } | null;
   /** One-time hint or notice for the status line when idle (§13). */
   hint: string | null;
@@ -84,31 +74,8 @@ function Bars({ onLevel }: { onLevel: (fn: (level: number) => void) => () => voi
   );
 }
 
-function AgentCaption({ reveals, line, onFaded }: { reveals: RevealStore; line: { key: string; text: string; at: number }; onFaded: (key: string) => void }) {
-  const reveal = useReveal(reveals, line.key);
-  const [faded, setFaded] = useState(false);
-  const status = reveal?.status;
-  useEffect(() => {
-    setFaded(false);
-    if (status === 'speaking' || status === 'pending') return;
-    const timer = setTimeout(() => {
-      setFaded(true);
-      onFaded(line.key);
-    }, CAPTION_FADE_MS);
-    return () => clearTimeout(timer);
-  }, [status, line.key, onFaded]);
-  const text = reveal && reveal.status !== 'done' ? line.text.slice(0, reveal.chars) : line.text;
-  if (!text.trim()) return null;
-  return (
-    <div className={[s.cap, s.capAgent, faded ? s.capFaded : ''].join(' ')} data-testid="vf-caption" data-kind="agent">
-      {text}
-    </div>
-  );
-}
-
 export interface DockProps {
   view: DockView;
-  reveals: RevealStore;
   onLevel: (fn: (level: number) => void) => () => void;
   onRight: (button: RightButton) => void;
   onSendText: (text: string) => void;
@@ -121,33 +88,14 @@ export interface DockProps {
   readingStatus?: { text: string; indicator: 'spk' | 'ring' } | null;
   /** The read is playing: the right button stays the mic. */
   readingPlays?: boolean;
-  /**
-   * v2 (VOICE-UX-V2 §4.3): the dock shows no captions — your words and the AI's are in the lane;
-   * its status line still names the state, on one line (§10.15).
-   */
-  captions?: boolean;
   className?: string;
 }
 
-export function Dock({ view, reveals, onLevel, onRight, onSendText, onTyping, inputOpen, onInputOpen, transport, readingStatus, readingPlays, captions = true, className }: DockProps) {
+export function Dock({ view, onLevel, onRight, onSendText, onTyping, inputOpen, onInputOpen, transport, readingStatus, readingPlays, className }: DockProps) {
   const slowThinking = useElapsed(view.state, SLOW_MS);
   const slowConnect = useElapsed(view.state, CONNECTING_LABEL_MS);
   const [typed, setTyped] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
-  // An agent line is shown once: faded, or talked over, it never comes back.
-  const spent = useRef(new Set<string>());
-  const [, rerender] = useState(0);
-  const markSpent = useMemo(
-    () => (key: string) => {
-      if (spent.current.has(key)) return;
-      spent.current.add(key);
-      rerender((n) => n + 1);
-    },
-    [],
-  );
-  useEffect(() => {
-    if (view.state === 'hearing' && view.ephemeral) spent.current.add(view.ephemeral.key);
-  }, [view.state, view.ephemeral]);
   useEffect(() => {
     if (inputOpen) inputRef.current?.focus();
   }, [inputOpen]);
@@ -156,7 +104,6 @@ export function Dock({ view, reveals, onLevel, onRight, onSendText, onTyping, in
   let indicator: ReactNode = <div className={s.ind}><i className={s.dot} /></div>;
   let status = 'Listening';
   let sweep = false;
-  let caption: ReactNode = null;
   const ring = <div className={s.ind}><i className={s.ring} /></div>;
   const speaker = <div className={[s.ind, s.spkr].join(' ')}><Icon name="spk" small /></div>;
 
@@ -172,29 +119,16 @@ export function Dock({ view, reveals, onLevel, onRight, onSendText, onTyping, in
   } else if (view.state === 'hearing') {
     indicator = <Bars onLevel={onLevel} />;
     status = 'Listening';
-    if (view.live) {
-      const words = view.live.trim().split(/\s+/);
-      const tail = words.pop() ?? '';
-      caption = (
-        <div className={s.cap} data-testid="vf-caption" data-kind="user">
-          {words.length ? `${words.join(' ')} ` : ''}
-          <span className={s.capInterim}>{tail}</span>
-        </div>
-      );
-    }
   } else if (view.state === 'thinking' || view.state === 'acting') {
     if (slowThinking) {
       sweep = true;
       status = view.state === 'acting' && view.activity ? view.activity : 'Thinking…';
     } else status = 'Listening';
-    if (view.final) caption = <div className={s.cap} data-testid="vf-caption" data-kind="user">{view.final}</div>;
   } else if (view.state === 'speaking') {
     indicator = speaker;
     status = 'Speaking';
-    // The spoken status of a slow tool (T6/T9): the caption says it in words, the status line keeps the tool's label —
-    // never the same words twice.
-    const said = view.ephemeral?.text.trim().toLowerCase();
-    if (view.toolRunning && view.activity && view.activity.trim().toLowerCase() !== said) {
+    // The spoken status of a slow tool (T6/T9) is an AI status line in the lane; the status line keeps the tool's label.
+    if (view.toolRunning && view.activity) {
       status = view.activity;
       sweep = true;
     }
@@ -208,18 +142,8 @@ export function Dock({ view, reveals, onLevel, onRight, onSendText, onTyping, in
     status = readingStatus.text;
     indicator = readingStatus.indicator === 'ring' ? ring : speaker;
   }
-  if (!caption && view.alert && view.state !== 'hearing') {
-    caption = (
-      <div className={[s.cap, s.capErr].join(' ')} data-testid="vf-caption" data-kind="error" role="alert" key={view.alert.id}>
-        {view.alert.text}
-      </div>
-    );
-  }
-  if (!caption && view.ephemeral && !spent.current.has(view.ephemeral.key) && (view.state === 'speaking' || view.state === 'listening' || view.state === 'thinking')) {
-    caption = <AgentCaption key={view.ephemeral.key} reveals={reveals} line={view.ephemeral} onFaded={markSpent} />;
-  }
-  if (transport) caption = caption && view.state === 'hearing' ? caption : null;
-  if (!captions) caption = null;
+  const alert = !!view.alert && (view.state === 'listening' || view.state === 'speaking') && !view.muted && right !== 'blocked';
+  if (alert && view.alert) status = view.alert.text;
 
   const submit = (): void => {
     const text = typed.trim();
@@ -245,7 +169,7 @@ export function Dock({ view, reveals, onLevel, onRight, onSendText, onTyping, in
   const statusLine = (
     <div className={s.sline}>
       {indicator}
-      <span className={s.slineText} role="status" data-testid="vf-status" data-state={view.state} style={captions ? undefined : { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}>
+      <span className={[s.slineText, alert ? s.slineErr : ''].join(' ')} role="status" data-testid="vf-status" data-state={view.state} data-alert={alert ? '1' : undefined} style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}>
         {status}
       </span>
       {sweep && <i className={s.sweep} aria-hidden="true" />}
@@ -255,7 +179,7 @@ export function Dock({ view, reveals, onLevel, onRight, onSendText, onTyping, in
   if (transport) {
     return (
       <div className={[s.dock, s.dockRd, className ?? ''].join(' ')} data-testid="vf-dock" data-mode="reading">
-        {caption ?? statusLine}
+        {statusLine}
         <div className={s.trow}>
           {transport}
           {rightBtn}
@@ -293,10 +217,7 @@ export function Dock({ view, reveals, onLevel, onRight, onSendText, onTyping, in
           <button className={s.kb} onClick={() => onInputOpen(true)} aria-label="Type" data-testid="vf-keyboard">
             <Icon name="kb" />
           </button>
-          <div className={s.tcol}>
-            {statusLine}
-            {caption}
-          </div>
+          <div className={s.tcol}>{statusLine}</div>
         </>
       )}
       {rightBtn}

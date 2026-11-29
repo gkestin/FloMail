@@ -413,13 +413,13 @@ export function setLiveUser(state: AgentViewState, text: string): AgentViewState
 
 /**
  * The utterance is final: the same item turns solid with exactly `text` (what is sent to the brain).
- * `threadId`: the email whose card was on screen when the user started speaking — the answer's
- * note goes there, with these words as its request line (VOICE-UX §7.8, §16.6b).
+ * `threadId`: the email whose card was on screen when the user started speaking — the words go in
+ * that email's conversation (VOICE-UX-V2 P3, §16.6b).
  */
 export function commitLiveUser(state: AgentViewState, text: string, threadId?: string | null): AgentViewState {
   const withRequest =
     state.mode === 'voice'
-      ? { ...state, voice: { ...closeSheet(state.voice), request: { text, threadId: threadId ?? state.voice.focusThreadId }, turn: { acted: [], failed: false, refocused: false } } }
+      ? { ...state, voice: { ...state.voice, turn: { acted: [], failed: false, refocused: false } } }
       : state;
   if (!withRequest.liveUserId) {
     const added = addTranscriptItem(withRequest, { kind: 'user', text });
@@ -458,12 +458,12 @@ export function consumeNavigate(state: AgentViewState): AgentViewState {
 // ---------------------------------------------------------------------------
 // Voice: the item-centric view (docs/VOICE-UX.md §2, §4, §7, §8.4, §11)
 //
-// One card per email, keyed by threadId; everything the agent says about an
-// email lands IN its card (gist, notes, draft, read-aloud) or, when it is only
-// a confirmation, in the dock as an ephemeral line. The outcome slot shows one
-// thing by priority (failure > pending send > receipt / saved preference);
-// failures persist across navigation. Pure: the receipt timer is the screen's
-// (RECEIPT_MS, `outcomeSlot(state, now)`).
+// One card per email, keyed by threadId (its header, read place, flash, reply
+// mark, the summary as spoken); what is SAID lives in the conversation lane
+// (lane.ts, VOICE-UX-V2 §4 — the v1 gist, card notes, answer sheet and dock
+// caption are gone, §7). Outcomes: receipts, persistent failures, pending items
+// (`pinned` in lane.ts; `outcomeSlot` keeps v1's single-slot priority). Pure:
+// the receipt timer is the screen's (RECEIPT_MS).
 // ---------------------------------------------------------------------------
 
 /** Card key of the inbox (nothing open). */
@@ -472,41 +472,13 @@ export const INBOX_CARD = '__inbox__';
 export const FLASH_MS = 1000;
 /** A receipt is at full salience this long, then 70 % (L9). */
 export const RECEIPT_FULL_MS = 1000;
-/** A non-action error is the dock's caption this long (M7); action failures stay in the outcome slot. */
+/** A non-action error is the dock's status hint this long (M7; its line is in the lane); action failures stay in the outcome row. */
 export const DOCK_ALERT_MS = 6000;
-/** The latest message is longer than this: the card has a gist line and the intro speaks it (§4.2). */
-export const GIST_MIN_WORDS = 60;
 const MAX_DONE = 50;
 const MAX_TRACES = 60;
 const MAX_ROUTES = 200;
 
 export type VoiceActionKind = UndoableActionKind | 'unsubscribe';
-
-export interface VoiceNote {
-  id: string;
-  /** Caption key of the answer: its words are revealed at speech pace. */
-  key: string;
-  /** The user's words that asked for it ("You · who is Dana?"). */
-  request?: string;
-  text: string;
-  /** Characters of the caption before this note's text (a model intro whose first sentence is the gist). */
-  from?: number;
-  /** A web answer about this email: its sources row (docs/VOICE-TOOLS.md §4.3). */
-  webId?: string;
-  /** Mail hits shown beside a read (§14.3): chips that open them, and the total. */
-  hits?: { resultsId: string; refs: string[]; total: number };
-  at: number;
-}
-
-/** The answer sheet (docs/VOICE-TOOLS.md §13.7): an unrelated web answer over the card body. */
-export interface VoiceSheet {
-  webId: string;
-  /** Caption key of the answer (revealed as spoken). */
-  key: string;
-  request?: string;
-  text: string;
-  at: number;
-}
 
 /** A delayed action pinned in the outcome slot (§13.2, §14.9): "Unsubscribing from Klarna · Undo". */
 export interface VoicePending extends PendingActionView {
@@ -532,14 +504,6 @@ export function isEmailRef(ref: string | null | undefined): ref is string {
   return !!ref && !ref.startsWith(RESULTS_REF) && !ref.startsWith(PAGE_REF);
 }
 
-export interface VoiceGist {
-  text: string;
-  /** Caption key it is spoken under (T1 while spoken); absent = from the header, not spoken yet. */
-  key?: string;
-  /** Characters of the caption before the gist ("From Maya Chen — "). */
-  from?: number;
-}
-
 export interface VoiceReading {
   plan: ReadPlan;
   startAt: ReadPlace;
@@ -554,12 +518,10 @@ export interface VoiceReading {
 export interface VoiceCard {
   threadId: string;
   header: ItemHeader | null;
-  gist: VoiceGist | null;
-  /** Caption key of the last intro (a short email's body is read under it, §4.2). */
+  /** Caption key of the last intro: its AI summary (a long email), or an older server's short email read under it (§4.2). */
   introKey?: string;
   /** Characters of that intro before the body ("From Parth Nikumbh — "). */
   introPrefix?: number;
-  notes: VoiceNote[];
   /** Left the inbox in this session (shown again: "Archived · Move to inbox"). */
   handled?: { action: VoiceActionKind; at: number };
   /** Inline state under the header for FLASH_MS ("★ Starred"). */
@@ -625,7 +587,8 @@ export interface VoiceDoneEntry {
   at: number;
 }
 
-export type VoiceRoute = 'ephemeral' | 'note' | 'gist' | 'silent' | 'sheet';
+/** Where model words go (lane.ts): an email's intro summary, the words of a turn that acted (its receipt's), or an answer. */
+export type VoiceRoute = 'summary' | 'acted' | 'answer';
 
 export interface VoiceItems {
   cards: Record<string, VoiceCard>;
@@ -637,15 +600,11 @@ export interface VoiceItems {
   receipt: VoiceReceipt | null;
   /** This session's handled emails, newest last (Done list: Undo / Reopen). */
   done: VoiceDoneEntry[];
-  /** The dock's ephemeral agent line: ack, canned, words of a turn that acted (§8.4). */
-  ephemeral: { key: string; text: string; at: number } | null;
-  /** The user's final words, waiting to become the request line of the answer's note. */
-  request: { text: string; threadId: string | null } | null;
   /** Caption key → where its words went. */
   routes: Record<string, VoiceRoute>;
   /** The turn in progress: emails acted on, a tool failed, an undo brought the email just left back, the focus moved, a results set came. */
   turn: { acted: string[]; failed: boolean; refocused: boolean; moved?: boolean; results?: string; /** Emails other than the focus whose content the brain read in this turn (mail source chips, VOICE-UX-V2 §11.3). */ read?: string[] };
-  /** An error that is not an action's (the turn failed, a request was refused): the dock's caption for DOCK_ALERT_MS. */
+  /** An error that is not an action's (the turn failed, a request was refused): a lane note (and the dock's hint for DOCK_ALERT_MS). */
   alert: { id: string; text: string; at: number } | null;
   /** One line for the status line (provider fallback, auto-pause …). */
   notice: { text: string; at: number } | null;
@@ -669,8 +628,6 @@ export interface VoiceItems {
   /** Web pages by ref (the page card). */
   pages: Record<string, PageView>;
   lastPageRef: string | null;
-  /** The answer sheet, while open. */
-  sheet: VoiceSheet | null;
   /** When (client clock) the pending send in force was armed: "newest pending first" compares it with pending items' `at` (§14.1). */
   sendAt: number | null;
   /** Caption keys of lines about one results row ({resultsId, row}): the T1 bar follows them as they are heard (C0.1). */
@@ -706,7 +663,7 @@ export interface VoicePassage {
 }
 
 export function initialVoiceItems(): VoiceItems {
-  return { cards: {}, focusThreadId: null, failures: [], receipt: null, done: [], ephemeral: null, request: null, routes: {}, turn: { acted: [], failed: false, refocused: false }, alert: null, notice: null, traces: [], focusCard: null, offer: null, pending: [], results: {}, web: {}, lastList: null, pages: {}, lastPageRef: null, sheet: null, sendAt: null, rowLines: {}, style: null, readingSeq: 0, seq: 0, lane: [], laneTurn: 0, sending: null, passage: null };
+  return { cards: {}, focusThreadId: null, failures: [], receipt: null, done: [], routes: {}, turn: { acted: [], failed: false, refocused: false }, alert: null, notice: null, traces: [], focusCard: null, offer: null, pending: [], results: {}, web: {}, lastList: null, pages: {}, lastPageRef: null, sendAt: null, rowLines: {}, style: null, readingSeq: 0, seq: 0, lane: [], laneTurn: 0, sending: null, passage: null };
 }
 
 /** "Parth Nikumbh" (or the address). */
@@ -842,7 +799,7 @@ function nextVoiceId(v: VoiceItems, prefix: string): [string, VoiceItems] {
 }
 
 function blankCard(threadId: string): VoiceCard {
-  return { threadId, header: null, gist: null, notes: [] };
+  return { threadId, header: null };
 }
 
 function updateCard(v: VoiceItems, threadId: string, fn: (card: VoiceCard) => VoiceCard): VoiceItems {
@@ -863,39 +820,15 @@ function captionText(state: AgentViewState, itemId: string): string {
   return item && (item.kind === 'assistant' || item.kind === 'summary') ? item.text : '';
 }
 
-/** Where do these words go (§8.4)? Notes for answers; the dock for confirmations; a model intro becomes the gist. */
-function routeModelText(v: VoiceItems, threadId: string | null | undefined): { where: VoiceRoute; card: string } {
+/** Where do these words go (VOICE-UX-V2 §4.3)? An uncached intro is the email's summary; words of a turn that acted are its receipt's; else an answer. */
+function routeModelText(v: VoiceItems, threadId: string | null | undefined): VoiceRoute {
   const target = threadId ?? undefined;
-  // An uncached intro: about the email that came into focus in this turn, which has no spoken gist yet (§7.1).
-  const intro = !!target && target === v.focusThreadId && !v.cards[target]?.gist?.key && !v.turn.acted.includes(target);
-  if (v.turn.acted.length) return intro ? { where: 'gist', card: target as string } : { where: 'ephemeral', card: '' };
-  // "Next one" / "go back" with no action: the model's intro of the email it moved to is its gist, not a note (m3).
-  if (v.turn.moved && intro) return { where: 'gist', card: target as string };
-  const card = threadId === null ? INBOX_CARD : threadId ?? v.request?.threadId ?? v.focusThreadId ?? INBOX_CARD;
-  return { where: 'note', card };
-}
-
-/** Puts (or refreshes) the words of caption `key` where they were routed. */
-function placeModelText(v: VoiceItems, key: string, text: string, where: VoiceRoute, cardId: string, now: number, webId?: string): VoiceItems {
-  if (where === 'ephemeral') return { ...v, ephemeral: { key, text, at: v.ephemeral?.key === key ? v.ephemeral.at : now } };
-  if (where === 'gist') {
-    const from = introPrefixLength(text);
-    const end = firstSentenceEnd(text, from);
-    const rest = text.slice(end).trim();
-    return updateCard(v, cardId, (c) => {
-      const notes = c.notes.filter((n) => n.key !== key);
-      if (rest) notes.push({ id: `${key}~rest`, key, text: rest, from: text.length - rest.length, at: c.notes.find((n) => n.key === key)?.at ?? now });
-      return { ...c, gist: { text: text.slice(from, end).trim(), key, from }, notes };
-    });
-  }
-  if (where === 'note') {
-    return updateCard(v, cardId, (c) => {
-      const existing = c.notes.find((n) => n.key === key);
-      if (existing) return { ...c, notes: c.notes.map((n) => (n.key === key ? { ...n, text } : n)) };
-      return { ...c, notes: [...c.notes, { id: key, key, text, request: v.request?.text, at: now, ...(webId ? { webId } : {}) }] };
-    });
-  }
-  return v;
+  // An uncached intro: about the email that came into focus in this turn, which has no spoken intro yet (§7.1).
+  const intro = !!target && target === v.focusThreadId && !v.cards[target]?.introKey && !v.turn.acted.includes(target);
+  if (v.turn.acted.length) return intro ? 'summary' : 'acted';
+  // "Next one" / "go back" with no action: the model's intro of the email it moved to is its summary (m3).
+  if (v.turn.moved && intro) return 'summary';
+  return 'answer';
 }
 
 function addDone(v: VoiceItems, entry: Omit<VoiceDoneEntry, 'id' | 'undone'>): VoiceItems {
@@ -911,12 +844,7 @@ function applyVoiceItems(prev: AgentViewState, next: AgentViewState, event: UIEv
   switch (event.type) {
     case 'item': {
       const header = event.header;
-      v = updateCard(v, header.threadId, (c) => ({
-        ...c,
-        header,
-        // The header's gist (cached intro) shows at once; a spoken intro keeps its caption key.
-        gist: header.gist ? { ...(c.gist ?? {}), text: c.gist?.key ? c.gist.text : header.gist } : c.gist,
-      }));
+      v = updateCard(v, header.threadId, (c) => ({ ...c, header }));
       break;
     }
     case 'focus':
@@ -924,7 +852,7 @@ function applyVoiceItems(prev: AgentViewState, next: AgentViewState, event: UIEv
       const card = event.type === 'focus' ? focusCardOf(v, event.focus) : event.target.kind === 'thread' ? event.target.threadId : event.target.kind === 'inbox' ? null : v.focusCard;
       const to = isEmailRef(card) ? card : null;
       if (to !== v.focusThreadId) v = { ...v, focusThreadId: to, turn: { ...v.turn, moved: true } };
-      if (card !== v.focusCard) v = { ...closeSheet(v), focusCard: card, turn: { ...v.turn, moved: true } };
+      if (card !== v.focusCard) v = { ...v, focusCard: card, turn: { ...v.turn, moved: true } };
       break;
     }
     case 'offer':
@@ -993,51 +921,25 @@ function applyVoiceItems(prev: AgentViewState, next: AgentViewState, event: UIEv
       }
       if (event.kind === 'intro' && threadId) {
         const prefix = introPrefixLength(event.text);
-        v = updateCard(v, threadId, (c) => {
-          const short = c.header?.wordCount !== undefined && c.header.wordCount <= GIST_MIN_WORDS;
-          const gist: VoiceGist | null = short ? c.gist : { text: c.header?.gist ?? event.text.slice(prefix).trim(), key, from: prefix };
-          return { ...c, introKey: key, introPrefix: event.summary?.spans[0]?.[0] ?? prefix, gist, spoken: event.summary };
-        });
-        v = route(v, key, 'gist');
-      } else if (event.kind === 'ack' || event.kind === 'canned' || event.kind === 'intro') {
-        // A failure is on screen already: its spoken line is not captioned again (§8.4).
-        if (event.earcon === 'error' && v.turn.failed) v = route(v, key, 'silent');
-        else v = route({ ...v, ephemeral: { key, text: event.text, at: now } }, key, 'ephemeral');
+        v = updateCard(v, threadId, (c) => ({ ...c, introKey: key, introPrefix: event.summary?.spans[0]?.[0] ?? prefix, spoken: event.summary }));
       }
       break;
     }
     case 'assistant_text': {
       const ref = next.lastCaption;
-      if (!ref) break;
-      const text = captionText(next, ref.itemId);
-      const known = v.routes[ref.key];
-      if (!known) {
-        const web = event.webId ? v.web[event.webId] : undefined;
-        if (web && web.aboutThreadId === null) {
-          // An unrelated web answer: the answer sheet over the card (§13.7).
-          v = { ...route(v, ref.key, 'sheet'), sheet: { webId: web.id, key: ref.key, request: v.request?.text, text, at: now }, request: null };
-          break;
-        }
-        const { where, card } = web?.aboutThreadId ? { where: 'note' as const, card: web.aboutThreadId } : routeModelText(v, event.threadId);
-        v = placeModelText(route(v, ref.key, where), ref.key, text, where, card, now, web?.id);
-        // The answer's note took the user's words as its request line.
-        if (where === 'note') v = { ...v, request: null };
-      } else if (known === 'sheet') {
-        if (v.sheet?.key === ref.key) v = { ...v, sheet: { ...v.sheet, text } };
-      } else if (known !== 'silent') {
-        const card = Object.values(v.cards).find((c) => c.gist?.key === ref.key || c.notes.some((n) => n.key === ref.key))?.threadId ?? '';
-        v = placeModelText(v, ref.key, text, known, card, now);
+      if (!ref || v.routes[ref.key]) break;
+      // Decided once, on the first words: a web answer is an answer (lane.ts labels it "AI · web").
+      const where: VoiceRoute = event.purpose === 'intro' ? 'summary' : event.webId && v.web[event.webId] ? 'answer' : routeModelText(v, event.threadId);
+      v = route(v, ref.key, where);
+      // A model intro is the email's summary: the card knows its caption key (no second intro in the turn).
+      if (where === 'summary') {
+        const target = event.threadId ?? v.focusThreadId;
+        const text = captionText(next, ref.itemId);
+        if (target) v = updateCard(v, target, (c) => ({ ...c, introKey: ref.key, introPrefix: introPrefixLength(text) }));
       }
       break;
     }
-    case 'summary': {
-      const id = next.transcript[next.transcript.length - 1]?.id ?? `summary-${now}`;
-      v = updateCard(v, event.threadId, (c) => ({ ...c, notes: [...c.notes, { id, key: id, text: event.text, request: v.request?.text, at: now }] }));
-      v = { ...v, request: null };
-      break;
-    }
     case 'action': {
-      v = closeSheet(v);
       const threadIds = event.threadIds;
       const first = threadIds[0];
       const header = first ? v.cards[first]?.header : null;
@@ -1179,17 +1081,9 @@ function applyVoiceItems(prev: AgentViewState, next: AgentViewState, event: UIEv
       } else v = { ...v, notice: { text: event.text, at: now } };
       break;
     }
-    case 'turn_done': {
-      const shown = v.turn.results ? v.results[v.turn.results] : undefined;
-      // Hits that did not take the focus (a read in progress, §14.3): beside the email, with chips that open them.
-      if (shown && !shown.closed && shown.rows.length > 0 && !v.turn.moved && isEmailRef(v.focusCard)) {
-        const id = `hits-${shown.id}`;
-        const request = v.request?.text;
-        v = updateCard(v, v.focusCard, (c) => (c.notes.some((n) => n.id === id) ? c : { ...c, notes: [...c.notes, { id, key: id, text: shown.filterLine, request, hits: { resultsId: shown.id, refs: shown.rows.slice(0, 3).map((r) => r.ref), total: shown.total }, at: now }] }));
-      }
-      v = { ...v, turn: { acted: [], failed: false, refocused: false }, request: null };
+    case 'turn_done':
+      v = { ...v, turn: { acted: [], failed: false, refocused: false } };
       break;
-    }
     default:
       break;
   }
@@ -1244,29 +1138,6 @@ function focusCardOf(v: VoiceItems, focus: SessionFocus): string | null {
   }
   if (focus.subject === 'page') return v.lastPageRef ? `${PAGE_REF}${v.lastPageRef}` : null;
   return focus.threadId ?? null;
-}
-
-/** The answer sheet folds away (an email command, the focus moved, the next turn, its ✕, "never mind"). */
-function closeSheet(v: VoiceItems): VoiceItems {
-  return v.sheet ? { ...v, sheet: null } : v;
-}
-
-/** The sheet's ✕ / "never mind" (the reducer's own copy of closeSheet for the screen and the engine). */
-export function dismissSheet(state: AgentViewState): AgentViewState {
-  return state.voice.sheet ? { ...state, voice: { ...state.voice, sheet: null } } : state;
-}
-
-/**
- * A web answer that arrived while the email (or page) `cardId` is being read: it goes beside
- * the read, not over it (§13.8) — the sheet becomes a note of that card, its words still revealed as spoken.
- */
-export function sheetToNote(state: AgentViewState, cardId: string): AgentViewState {
-  const sheet = state.voice.sheet;
-  if (!sheet) return state;
-  const v = updateCard(route({ ...state.voice, sheet: null }, sheet.key, 'note'), cardId, (c) =>
-    c.notes.some((n) => n.key === sheet.key) ? c : { ...c, notes: [...c.notes, { id: sheet.key, key: sheet.key, text: sheet.text, request: sheet.request, webId: sheet.webId, at: sheet.at }] },
-  );
-  return { ...state, voice: v };
 }
 
 /** "No thanks": the offer primary goes away (the server's offer expires on its own). */
@@ -1352,8 +1223,3 @@ export function voiceCard(state: Pick<AgentViewState, 'voice'>, threadId: string
   return state.voice.cards[threadId] ?? null;
 }
 
-/** Notes beyond the latest 3 collapse ("2 earlier notes", §4.5). */
-export function visibleNotes(card: Pick<VoiceCard, 'notes'>, max = 3): { hidden: number; notes: VoiceNote[] } {
-  const hidden = Math.max(0, card.notes.length - max);
-  return { hidden, notes: card.notes.slice(hidden) };
-}

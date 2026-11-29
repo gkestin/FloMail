@@ -556,7 +556,7 @@
 .ocErr > svg {
   color: var(--err);
 }
-.capErr {
+.slineErr {
   color: var(--err);
 }
 
@@ -730,29 +730,6 @@
   to {
     background-position: -100% 0;
   }
-}
-.cap {
-  font-size: 17px;
-  line-height: 24px;
-  font-weight: 500;
-  color: var(--t1);
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-.capInterim {
-  color: var(--t3);
-}
-.capAgent {
-  font-size: 15px;
-  line-height: 22px;
-  font-weight: 400;
-  color: var(--t2);
-  transition: opacity 200ms linear;
-}
-.capFaded {
-  opacity: 0;
 }
 .mic {
   width: 52px;

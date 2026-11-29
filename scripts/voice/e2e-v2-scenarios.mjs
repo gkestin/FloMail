@@ -16,6 +16,35 @@
  * Screenshots: VOICE_E2E_SHOTS (phone-v2-*.png, desk-v2-*.png).
  */
 
+import { voiceTiming } from './e2e-mocks.mjs';
+
+/**
+ * §9.2: each summary sentence is tinted only once it is heard — its first frame with the tint vs.
+ * when its first character is heard (the mock voice's own timing placed on the playback schedule;
+ * L20 allows −45 ms). Returns the per-sentence lag.
+ */
+export function summaryTintTiming(dom, heard, sentences) {
+  const rows = [];
+  for (const sn of sentences) {
+    let at = null;
+    for (const [chunk, times] of heard) {
+      const i = chunk.indexOf(sn);
+      if (i >= 0) {
+        at = times[0] + voiceTiming(chunk).startMs[i];
+        break;
+      }
+    }
+    const first = dom.find((d) => d.onText === sn);
+    rows.push({ sn, heard: at, tint: first ? first.t : null });
+  }
+  const measured = rows.filter((r) => r.heard !== null && r.tint !== null);
+  const early = measured.filter((r) => r.tint < r.heard - 45);
+  return {
+    pass: measured.length === sentences.length && early.length === 0,
+    detail: `${measured.length}/${sentences.length} sentences, tint ${measured.map((r) => Math.round(r.tint - r.heard)).join(' / ')} ms after heard${early.length ? `; EARLY: ${early.map((r) => r.sn.slice(0, 24)).join(' | ')}` : ''}`,
+  };
+}
+
 // ── the mailbox ────────────────────────────────────────────────────────────────
 const MAYA_BODY = [
   'Hi all, a few updates before the last stretch of the term. First, the Thursday section is moving to Science Center 304 starting December 3. The old room’s projector is being replaced, and facilities couldn’t promise it back in time.',
@@ -287,7 +316,7 @@ export function bodyWordsOnScreen(probes) {
 
 // ── scenarios ─────────────────────────────────────────────────────────────────
 
-export function v2Scenarios({ sleep, waitTrace, turnsDone, shot }) {
+export function v2Scenarios({ sleep, waitTrace, turnsDone, shot, trace, sentenceHeardTimes }) {
   const stageOf = (page) => page.evaluate(() => document.querySelector('[data-testid="vf-stage"]')?.getAttribute('data-stage') ?? null);
   const docOk = async (page, results, when) => {
     const bad = await page.evaluate(aiInsideDocuments);
@@ -326,6 +355,15 @@ export function v2Scenarios({ sleep, waitTrace, turnsDone, shot }) {
         // A-after — the summary stays, untinted.
         await waitTrace(page, turnsDone(1), 20_000);
         await sleep(700);
+        {
+          const dom = await page.evaluate(() => window.__dom);
+          const probe = await page.evaluate(() => window.__voiceProbe());
+          const heard = sentenceHeardTimes(await trace(page), probe.audio.schedule);
+          results.push({ name: '§9.2 each summary sentence is tinted when it is heard, never ahead', ...summaryTintTiming(dom, heard, SUMMARY.sentences.map((x) => x.text)) });
+          const name = dom.find((d) => d.onText === 'Maya Chen');
+          const first = dom.find((d) => d.onText === SUMMARY.sentences[0].text);
+          results.push({ name: '§12.7.6 "From Maya Chen —" tints the sender\'s name in the identity card while heard, before the summary', pass: !!name && !!first && name.t < first.t, detail: name && first ? `name ${Math.round(first.t - name.t)} ms before the first sentence` : 'never' });
+        }
         await shot(page, 'v2-a-after', desktop);
         const after = await page.evaluate(() => ({ on: document.querySelectorAll('[data-testid="vf-summary-sentence"][data-on]').length, n: document.querySelectorAll('[data-testid="vf-summary-sentence"]').length }));
         results.push({ name: 'A-after: the summary stays (all 3 sentences), untinted', pass: after.on === 0 && after.n === 3, detail: JSON.stringify(after) });
@@ -635,6 +673,30 @@ export function v2Scenarios({ sleep, waitTrace, turnsDone, shot }) {
         const records = await page.evaluate(() => [...document.querySelectorAll('[data-testid="vf-lane-receipt"]')].map((r) => r.textContent));
         results.push({ name: '§10.7 fast triage merges receipts: "Archived 3 · Undo last"', pass: /Archived 3/.test(pin ?? '') && /Undo last/.test(pin ?? ''), detail: pin ?? 'none' });
         if (desktop) results.push({ name: 'the lane keeps one muted record ("Archived 3")', pass: records.length === 0 || records.filter((r) => /Archived/.test(r)).length === 1, detail: records.join(' | ') || 'no side column (no conversation)' });
+        return results;
+      },
+    },
+    {
+      id: 'v2-aura',
+      ui: 'v2',
+      tts: 'aura',
+      phoneOnly: true,
+      mail: v2Mail,
+      turns: () => v2Turns(),
+      title: 'v2 on Aura (no timestamps): the summary is tinted turn-level as heard (§10.18), never ahead',
+      async run({ page }) {
+        const results = [];
+        await waitTrace(page, turnsDone(1), 30_000);
+        await sleep(500);
+        const dom = await page.evaluate(() => window.__dom);
+        const counts = dom.map((d) => d.t1);
+        const many = await page.evaluate(() => window.__dom.some((d) => d.gistT1));
+        const probe = await page.evaluate(() => window.__voiceProbe());
+        const heard = sentenceHeardTimes(await trace(page), probe.audio.schedule);
+        const firstHeard = Math.min(...[...heard.entries()].filter(([k]) => /She needs two/.test(k)).map(([, v]) => v[0]));
+        const firstTint = dom.find((d) => d.gistT1)?.t ?? null;
+        results.push({ name: 'the summary is tinted while heard (turn-level), not before its audio', pass: many && firstTint !== null && Number.isFinite(firstHeard) && firstTint >= firstHeard - 45, detail: firstTint !== null && Number.isFinite(firstHeard) ? `${Math.round(firstTint - firstHeard)} ms after heard` : 'n/a' });
+        results.push({ name: 'one tinted place at a time', pass: counts.every((c) => c <= 1), detail: `max ${Math.max(...counts)}` });
         return results;
       },
     },

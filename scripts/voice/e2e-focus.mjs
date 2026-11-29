@@ -137,7 +137,10 @@ function installSampler() {
     if (!root) return;
     const stage = root.querySelector('[data-testid="vf-card"] > div');
     const cs = stage ? getComputedStyle(stage) : null;
-    const outcome = root.querySelector('[data-testid="vf-outcome"]');
+    // The outcome row (VOICE-UX-V2 §10.6, §11.1): the first row (failure > pending > receipt).
+    const outcome = root.querySelector('[data-testid="vf-pin"]');
+    // "One highlight" (P4): the places with something tinted as heard — the summary, a lane line, a document, the identity name, the outcome row.
+    const places = new Set([...root.querySelectorAll('[data-on]')].map((el) => el.closest('[data-testid="vf-summary"], [data-lane-item], [data-voice-document], [data-testid="vf-identity"], [data-testid="vf-pin"], [data-testid="vf-draft"]')).filter(Boolean));
     window.__dom.push({
       t: performance.now(),
       displayed: root.getAttribute('data-displayed'),
@@ -145,9 +148,13 @@ function installSampler() {
       transform: cs ? cs.transform : null,
       sender: root.querySelector('[data-testid="vf-sender"]')?.textContent ?? null,
       primaries: root.querySelectorAll('[data-primary="1"]').length,
-      t1: root.querySelectorAll('[data-t1="1"]').length,
-      gistT1: root.querySelector('[data-testid="vf-gist"]')?.getAttribute('data-t1') === '1',
-      bodyT1: root.querySelector('[data-testid="vf-body"]')?.getAttribute('data-t1') === '1',
+      t1: places.size,
+      // The AI summary being heard (it replaces v1's gist line, §12.3 A).
+      gistT1: !!root.querySelector('[data-testid="vf-summary"] [data-on]'),
+      bodyT1: !!root.querySelector('[data-voice-document] [data-on]'),
+      pinOn: root.querySelector('[data-testid="vf-pin"] [data-on]')?.textContent ?? null,
+      laneOn: root.querySelector('[data-lane-item] [data-on]')?.textContent ?? null,
+      stage: root.querySelector('[data-testid="vf-stage"]')?.getAttribute('data-stage') ?? null,
       sentenceOn: root.querySelectorAll('[data-on="1"]').length,
       onText: root.querySelector('[data-on="1"]')?.textContent ?? null,
       paraActive: root.querySelector('p[data-state="active"]')?.getAttribute('data-block') ?? null,
@@ -354,13 +361,13 @@ const scenarios = [
       const b = await page.screenshot();
       results.push({ name: 'idle frames 1 s apart are pixel-identical', pass: a.equals(b) });
       flux.say('Archive it.', 900);
-      await page.waitForSelector('[data-testid="vf-caption"][data-kind="user"]', { timeout: 5000 }).catch(() => undefined);
+      await page.waitForSelector('[data-testid="vf-lane-user"]', { timeout: 5000 }).catch(() => undefined);
       await sleep(250);
       await shot(page, 'hearing', desktop);
       await waitTrace(page, `(t) => t.some((e) => e.type === 'displayed' && e.threadId === 'fx-maya')`, 15_000);
       await sleep(470);
       await shot(page, 'archived', desktop);
-      await page.waitForSelector('[data-testid="vf-gist"][data-t1="1"]', { timeout: 8000 }).catch(() => undefined);
+      await page.waitForSelector('[data-testid="vf-summary"] [data-on]', { timeout: 8000 }).catch(() => undefined);
       await sleep(400);
       await shot(page, 'intro', desktop);
       await waitTrace(page, turnsDone(2), 20_000);
@@ -377,7 +384,7 @@ const scenarios = [
       const swapAt = tr.find((e) => e.type === 'displayed' && e.threadId === 'fx-maya')?.t;
       results.push({ name: 'the card changes when the ack is heard (not when the event arrives)', pass: !!swapAt && !!m?.earconHeard && swapAt >= m.earconHeard - 15, detail: swapAt && m?.earconHeard ? `swap ${Math.round(swapAt - m.earconHeard)} ms after the earcon is heard` : 'n/a' });
       const firstT1 = dom.find((d) => d.displayed === 'fx-maya' && d.gistT1);
-      results.push({ name: 'the gist highlight is never ahead of the audio', pass: !!firstT1 && !!m && firstT1.t >= m.introHeard - 5, detail: firstT1 && m ? `T1 ${Math.round(firstT1.t - m.introHeard)} ms after the intro is heard` : 'n/a' });
+      results.push({ name: 'the summary\'s tint is never ahead of the audio', pass: !!firstT1 && !!m && firstT1.t >= m.introHeard - 5, detail: firstT1 && m ? `T1 ${Math.round(firstT1.t - m.introHeard)} ms after the intro is heard` : 'n/a' });
       const rec = dom.filter((d) => d.outcome === 'action');
       const firstRec = rec[0];
       const dimAt = rec.find((d) => d.dim === '1');
@@ -390,7 +397,7 @@ const scenarios = [
       // RECEIPT_MS: gone at 10 s
       const pageNow = await page.evaluate(() => performance.now());
       if (firstRec) await sleep(Math.max(0, firstRec.t + 10_300 - pageNow));
-      const late = await page.evaluate(() => document.querySelector('[data-testid="vf-outcome"]')?.getAttribute('data-kind') ?? null);
+      const late = await page.evaluate(() => document.querySelector('[data-testid="vf-pin"]')?.getAttribute('data-kind') ?? null);
       results.push({ name: 'the receipt is gone at RECEIPT_MS (10 s)', pass: late === null, detail: late ?? 'gone' });
       await shot(page, 'after-receipt', desktop);
       return results;
@@ -400,24 +407,23 @@ const scenarios = [
     id: 'full',
     fixture: 'archive-intro-uncached',
     attention: 'full',
-    title: 'Full (audio only): "Can you archive this one?" — "Archived." is the dock line; the model intro fills the gist',
+    title: 'Full (audio only): "Can you archive this one?" — "Archived." tints its receipt; the model intro is Maya\'s AI summary',
     async run({ page, flux, desktop }) {
       const results = [];
       await waitTrace(page, turnsDone(1), 30_000);
       await sleep(500);
       flux.say('Can you archive this one?', 1300);
-      await page.waitForSelector('[data-testid="vf-caption"][data-kind="agent"]', { timeout: 15_000 }).catch(() => undefined);
-      await sleep(120);
+      await page.waitForFunction(() => window.__dom.some((d) => d.pinOn), null, { timeout: 15_000 }).catch(() => undefined);
       await shot(page, 'full-ack', desktop);
-      const caption = await page.evaluate(() => document.querySelector('[data-testid="vf-caption"][data-kind="agent"]')?.textContent ?? null);
-      results.push({ name: 'the ack "Archived." is the dock caption (ephemeral)', pass: !!caption && caption.startsWith('Archived'), detail: caption ?? 'none' });
+      const tinted = await page.evaluate(() => window.__dom.find((d) => d.pinOn)?.pinOn ?? null);
+      results.push({ name: '§10.11 the ack "Archived." is on screen while heard: its receipt row is tinted (no dock caption)', pass: !!tinted && tinted.startsWith('Archived') && !(await page.$('[data-testid="vf-caption"]')), detail: tinted ?? 'never tinted' });
       await waitTrace(page, turnsDone(2), 20_000);
       const tr = await trace(page);
       const probe = await page.evaluate(() => window.__voiceProbe());
       const m = ackToIntro(tr, probe.audio.schedule, 'fx-maya');
       results.push({ name: 'Full: ≥ 350 ms of silence between "Archived." and the intro', pass: !!m && m.silenceMs >= 350, detail: m ? `${Math.round(m.silenceMs)} ms` : 'not measured' });
-      const gist = await page.evaluate(() => document.querySelector('[data-testid="vf-gist"]')?.textContent ?? null);
-      results.push({ name: "the model's intro of Maya became her gist (prefix stripped)", pass: gist === 'the Thursday section moves to SC 304.', detail: gist ?? 'none' });
+      const gist = await page.evaluate(() => [...document.querySelectorAll('[data-testid="vf-summary-sentence"]')].map((e) => e.textContent).join(' ') || null);
+      results.push({ name: "the model's intro of Maya became her AI summary (prefix stripped)", pass: gist === 'the Thursday section moves to SC 304.', detail: gist ?? 'none' });
       const requests = await page.evaluate(() => window.__requests);
       results.push({ name: 'turns carry attention eyes-free', pass: requests.every((r) => r.request.voice?.attention === 'eyes-free') });
       results.push({ name: '≤ 1 emphasized button and ≤ 1 T1 element in every frame', ...framesOk(await page.evaluate(() => window.__dom)) });
@@ -437,7 +443,7 @@ const scenarios = [
       const pressedAt = Date.now() - t0;
       const pressed = await page.evaluate(() => document.querySelector('[data-testid="vf-action-archive"]')?.getAttribute('aria-pressed'));
       results.push({ name: 'the tapped button shows pressed at once (L4)', pass: pressed === 'true', detail: `${pressedAt} ms` });
-      await page.waitForSelector('[data-testid="vf-outcome"][data-kind="failure"]', { timeout: 10_000 });
+      await page.waitForSelector('[data-testid="vf-pin"][data-kind="failure"]', { timeout: 10_000 });
       await sleep(300);
       await shot(page, 'failed', desktop);
       const caption = await page.evaluate(() => document.querySelector('[data-testid="vf-caption"]')?.textContent ?? null);
@@ -448,12 +454,12 @@ const scenarios = [
       await sleep(3500);
       const retries = (await trace(page)).filter((e) => e.type === 'card_action' && e.retry).length;
       results.push({ name: '… and only one', pass: retries === 1, detail: `${retries}` });
-      const still = await page.evaluate(() => document.querySelector('[data-testid="vf-outcome"]')?.getAttribute('data-kind'));
+      const still = await page.evaluate(() => document.querySelector('[data-testid="vf-pin"]')?.getAttribute('data-kind'));
       results.push({ name: 'the failure persists (no timer)', pass: still === 'failure' });
       await page.click('[data-testid="vf-retry"]');
       await waitTrace(page, `(t) => t.some((e) => e.type === 'displayed' && e.threadId === 'fx-maya')`, 15_000);
       await sleep(600);
-      const after = await page.evaluate(() => document.querySelector('[data-testid="vf-outcome"]')?.getAttribute('data-kind'));
+      const after = await page.evaluate(() => document.querySelector('[data-testid="vf-pin"]')?.getAttribute('data-kind'));
       results.push({ name: 'Retry → archived: the failure is replaced by the receipt, next card in', pass: after === 'action', detail: after ?? 'none' });
       results.push({ name: '≤ 1 emphasized button and ≤ 1 T1 element in every frame', ...framesOk(await page.evaluate(() => window.__dom)) });
       return results;
@@ -499,7 +505,7 @@ const scenarios = [
       await waitTrace(page, turnsDone(2), 20_000);
       const tr = await trace(page);
       results.push({ name: 'no earcon for a skip', pass: !tr.some((e) => e.type === 'cue' && e.earcon) });
-      const outcome = await page.evaluate(() => document.querySelector('[data-testid="vf-outcome"]')?.getAttribute('data-kind') ?? null);
+      const outcome = await page.evaluate(() => document.querySelector('[data-testid="vf-pin"]')?.getAttribute('data-kind') ?? null);
       results.push({ name: 'no receipt for a skip', pass: outcome === null, detail: outcome ?? 'none' });
       const probe = await page.evaluate(() => window.__voiceProbe());
       const m = ackToIntro(tr, probe.audio.schedule, 'fx-maya');
@@ -550,7 +556,7 @@ const scenarios = [
     id: 'reading',
     fixture: 'read-start-resume',
     delays: { 2: 1400 },
-    title: '"Read it." → reading view, sentence tint behind the audio; "Who is Maya?" → marker + aside; resume "Back to the email —"; "Stop." local; "Keep reading." from the server',
+    title: '"Read it." → reading view, sentence tint behind the audio; "Who is Maya?" → marker + the answer in the lane; resume "Back to the email —"; "Stop." local; "Keep reading." from the server',
     async run({ page, flux, desktop }) {
       const results = [];
       await waitTrace(page, turnsDone(1), 30_000);
@@ -561,8 +567,8 @@ const scenarios = [
       await page.waitForSelector('[data-on="1"]', { timeout: 10_000 }).catch(() => undefined);
       await sleep(2200);
       await shot(page, 'reading', desktop);
-      const header = await page.evaluate(() => document.querySelector('[data-testid="vf-reading-header"] [data-testid="vf-sender"]')?.textContent ?? null);
-      results.push({ name: 'identity stays: compact header with sender and count while reading (L14)', pass: !!header && header.includes('Maya Chen'), detail: header });
+      const header = await page.evaluate(() => `${document.querySelector('[data-testid="vf-identity"] [data-testid="vf-sender"]')?.textContent ?? ''} · ${document.querySelector('[data-testid="vf-identity"] [data-testid="vf-meta"]')?.textContent ?? ''}`);
+      results.push({ name: 'identity stays: the identity card (sender, count) above the reading view (L14, §12.3 D)', pass: header.includes('Maya Chen') && /msg/.test(header), detail: header });
       const transport = await page.$('[data-testid="vf-playpause"]');
       results.push({ name: 'the transport replaces ⌨ in the dock; ⏸ is the one emphasized control', pass: !!transport && (await page.$$('[data-primary="1"]')).length === 1 });
       const right = await page.evaluate(() => document.querySelector('[data-testid="vf-mic"]')?.getAttribute('data-button'));
@@ -570,26 +576,27 @@ const scenarios = [
       // A question mid-read.
       flux.say('Who is Maya?', 900);
       await page.waitForSelector('[data-mk="1"]', { timeout: 8000 }).catch(() => undefined);
-      await page.waitForSelector('[data-testid="vf-aside"]', { timeout: 8000 }).catch(() => undefined);
-      await sleep(1700);
-      await shot(page, 'interrupt', desktop);
       const marked = await page.evaluate(() => document.querySelector('[data-mk="1"]')?.textContent ?? null);
+      await page.waitForSelector('[data-testid="vf-lane-ai"][data-speaking]', { timeout: 8000 }).catch(() => undefined);
+      await sleep(400);
+      await shot(page, 'interrupt', desktop);
       results.push({ name: 'the interrupted sentence keeps a grey place marker', pass: !!marked, detail: marked ?? 'none' });
+      const inLane = await page.evaluate(() => ({ answer: [...document.querySelectorAll('[data-testid="vf-lane"] [data-testid="vf-lane-ai"]')].map((e) => e.textContent).join(' | '), aside: !!document.querySelector('[data-testid="vf-aside"]') }));
+      results.push({ name: 'V2 §5: the answer is in the lane, not an aside in the email', pass: /coordinates the lab/.test(inLane.answer) && !inLane.aside, detail: JSON.stringify(inLane) });
       const requests = () => page.evaluate(() => window.__requests);
       const q = (await requests()).find((r) => r.request.text && /maya/i.test(r.request.text));
       results.push({ name: 'the question carries voice.reading {state: paused, place = the marker}', pass: q?.request.voice?.reading?.state === 'paused' && !!q.request.voice.reading.place && q.request.voice.reading.hash === '422:9163ee', detail: JSON.stringify(q?.request.voice?.reading ?? null) });
       results.push({ name: 'read audio is not the agent\'s interrupted reply (no voice.interrupted)', pass: !q?.request.voice?.interrupted, detail: JSON.stringify(q?.request.voice?.interrupted ?? null) });
       const resumed = await waitTrace(page, `(t) => t.some((e) => e.type === 'read' && e.lead)`, 15_000);
       results.push({ name: 'after the answer and 1 s of quiet: "Back to the email —", the read goes on', pass: resumed });
-      await page.waitForSelector('[data-testid="vf-aside-chip"]', { timeout: 4000 }).catch(() => undefined);
       await sleep(1600);
       await shot(page, 'resumed', desktop);
       const tr = await trace(page);
       const lastRead = tr.filter((e) => e.type === 'read').at(-1);
       const markerKey = q?.request.voice?.reading?.place;
       results.push({ name: 'it resumes at the marked sentence', pass: !!lastRead && !!markerKey && lastRead.from.endsWith(`:${markerKey.message}.${markerKey.block}.${markerKey.sentence}`), detail: `${lastRead?.from} vs ${JSON.stringify(markerKey)}` });
-      const chip = await page.$('[data-testid="vf-aside-chip"]');
-      results.push({ name: 'the aside folded into a chip ("You asked: …")', pass: !!chip });
+      const back = await page.evaluate(() => window.__dom.some((d) => /Back to the email/.test(d.laneOn ?? '')));
+      results.push({ name: 'V2 §5: "Back to the email —" is said in the lane (tinted while heard)', pass: back });
       // "Stop." is local; "Keep reading." goes to the server, which resumes from the reported place.
       const n = (await requests()).length;
       flux.say('Stop.', 500);
@@ -761,7 +768,7 @@ const scenarios = [
       },
     ],
     delays: { 2: 1600 },
-    title: 'More states: thinking (> 1 s), an answer as a note, a saved preference, a draft with Send, sending with Undo',
+    title: 'More states: thinking (> 1 s), an answer in the lane, a saved preference, a draft with Send, sending with Undo on its footer',
     async run({ page, flux, desktop }) {
       const results = [];
       await waitTrace(page, turnsDone(1), 30_000);
@@ -771,18 +778,22 @@ const scenarios = [
       await sleep(1250);
       await shot(page, 'thinking', desktop);
       const thinking = await page.evaluate(() => document.querySelector('[data-testid="vf-status"]')?.textContent);
-      results.push({ name: '"Thinking…" only after 1 s (L5), with the user\'s words as the caption', pass: thinking === 'Thinking…', detail: thinking });
-      await page.waitForSelector('[data-testid="vf-note"][data-t1="1"]', { timeout: 10_000 }).catch(() => undefined);
+      const words = await page.evaluate(() => ({ lane: [...document.querySelectorAll('[data-testid="vf-lane-user"]')].map((e) => e.textContent).join(' | '), sweep: !!document.querySelector('[data-testid="vf-lane-sweep"]'), caption: !!document.querySelector('[data-testid="vf-caption"]') }));
+      results.push({ name: '"Thinking…" only after 1 s (L5); the user\'s words in the conversation with the sweep (no dock caption)', pass: thinking === 'Thinking…' && /office hours/.test(words.lane) && words.sweep && !words.caption, detail: `${thinking} · ${JSON.stringify(words)}` });
+      await page.waitForSelector('[data-testid="vf-lane-ai"][data-speaking]', { timeout: 10_000 }).catch(() => undefined);
       await sleep(3200);
       await shot(page, 'answer', desktop);
       await waitTrace(page, turnsDone(2), 20_000);
-      const note = await page.evaluate(() => document.querySelector('[data-testid="vf-note"]')?.textContent ?? '');
-      results.push({ name: 'the answer is a note in the card (revealed as spoken), with the request line', pass: /You · Did I already answer him/i.test(note) && /mentioned\.$/.test(note), detail: note.slice(-40) });
+      const answer = await page.evaluate(() => {
+        const lines = [...document.querySelectorAll('[data-testid="vf-lane-user"], [data-testid="vf-lane-ai"]')].map((e) => e.textContent.replace(/\s*—$/, ''));
+        return lines.slice(-2);
+      });
+      results.push({ name: 'V2: the answer is an AI line right after your words (revealed as spoken), not a note in the email', pass: /You:?Did I already answer him/i.test(answer[0] ?? '') && /mentioned\./.test(answer[1] ?? '') && !(await page.$('[data-voice-document] [data-lane-item]')), detail: answer.join(' / ').slice(0, 120) });
       flux.say("Don't say the titles.", 900);
-      await page.waitForSelector('[data-testid="vf-outcome"][data-kind="preference"]', { timeout: 10_000 }).catch(() => undefined);
+      await page.waitForSelector('[data-testid="vf-pin"][data-kind="preference"]', { timeout: 10_000 }).catch(() => undefined);
       await sleep(300);
       await shot(page, 'pref', desktop);
-      results.push({ name: 'a saved preference shows in the outcome slot ("Saved · … · Edit")', pass: !!(await page.$('[data-testid="vf-outcome"][data-kind="preference"]')) });
+      results.push({ name: 'a saved preference shows in the outcome slot ("Saved · … · Edit")', pass: !!(await page.$('[data-testid="vf-pin"][data-kind="preference"]')) });
       await waitTrace(page, turnsDone(3), 20_000);
       flux.say('Reply saying office hours are Tuesday three to five.', 2000);
       await page.waitForSelector('[data-testid="vf-draft"]', { timeout: 10_000 }).catch(() => undefined);
@@ -792,11 +803,12 @@ const scenarios = [
       results.push({ name: 'draft present: Send is the one primary', pass: primary.length === 1 && primary[0] === 'Send', detail: primary.join(',') });
       await waitTrace(page, turnsDone(4), 20_000);
       flux.say('Send it.', 700);
-      await page.waitForSelector('[data-testid="vf-outcome"][data-kind="sending"]', { timeout: 10_000 }).catch(() => undefined);
+      await page.waitForSelector('[data-testid="vf-draft-footer"]', { timeout: 10_000 }).catch(() => undefined);
       await sleep(600);
       await shot(page, 'sending', desktop);
       const sendingPrimary = await page.$$('[data-primary="1"]');
-      results.push({ name: 'sending: "Sending · to parth · Undo", the draft stays dimmed, nothing emphasized', pass: !!(await page.$('[data-testid="vf-outcome"][data-kind="sending"]')) && !!(await page.$('[data-testid="vf-draft"]')) && sendingPrimary.length === 0 });
+      const footer = await page.evaluate(() => document.querySelector('[data-testid="vf-draft-footer"]')?.textContent ?? null);
+      results.push({ name: 'sending: "Sending to Parth Nikumbh… · Undo" on the draft\'s footer (the draft stays), nothing emphasized', pass: /Sending to Parth/.test(footer ?? '') && !!(await page.$('[data-testid="vf-draft"]')) && sendingPrimary.length === 0, detail: footer ?? 'none' });
       const tr = await trace(page);
       results.push({ name: 'the "sent" earcon plays (in the graph)', pass: tr.some((e) => e.type === 'cue' && e.earcon === 'sent') });
       results.push({ name: 'Brief: no end-of-turn tick', pass: !tr.some((e) => e.type === 'earcon' && e.name === 'tick') });
@@ -881,7 +893,7 @@ const scenarios = [
         { type: 'speak', kind: 'canned', text: 'Okay — not sent. The draft is still here.' },
       ],
     },
-    title: 'A pending send: tapped Send is a card_action; an error keeps "Sending · Undo" (dock caption instead); Z cancels the SEND, not the star before it',
+    title: 'A pending send: tapped Send is a card_action; "Sending · Undo" on the draft footer survives an error (said in the status line + the lane); Z cancels the SEND, not the star before it',
     async run({ page, desktop }) {
       const results = [];
       const type = async (text) => {
@@ -895,22 +907,22 @@ const scenarios = [
       await page.waitForSelector('[data-testid="vf-action-send"]', { timeout: 10_000 });
       await waitTrace(page, turnsDone(2), 15_000);
       await page.click('[data-testid="vf-action-send"]');
-      await page.waitForSelector('[data-testid="vf-outcome"][data-kind="sending"]', { timeout: 10_000 }).catch(() => undefined);
+      await page.waitForSelector('[data-testid="vf-draft-footer"]', { timeout: 10_000 }).catch(() => undefined);
       const reqs = () => page.evaluate(() => window.__requests.map((r) => r.request));
       const send = (await reqs()).find((r) => r.event === 'card_action' && r.voice?.cardAction?.kind === 'send');
       results.push({ name: 'M5: a tapped Send is a card_action turn {kind: send} (not /api/agent/action)', pass: !!send && send.voice.cardAction.threadId === 'fx-parth' && (await page.evaluate(() => window.__actions.length)) === 0, detail: JSON.stringify(send?.voice?.cardAction ?? null) });
-      results.push({ name: '… and shows "Sending · Undo"', pass: !!(await page.$('[data-testid="vf-outcome"][data-kind="sending"]')) });
+      results.push({ name: '… and shows "Sending to … · Undo" on the draft footer (not repeated in the outcome row)', pass: !!(await page.$('[data-testid="vf-draft-footer"] [data-testid="vf-undo-send"]')) && !(await page.$('[data-testid="vf-pin"][data-kind="sending"]')) });
       await waitTrace(page, turnsDone(3), 15_000);
       await type('Star it.');
       await waitTrace(page, turnsDone(4), 15_000);
       await type("What's the weather tomorrow?");
-      await page.waitForSelector('[data-testid="vf-caption"][data-kind="error"]', { timeout: 8000 }).catch(() => undefined);
+      await page.waitForSelector('[data-testid="vf-status"][data-alert="1"]', { timeout: 8000 }).catch(() => undefined);
       await sleep(150);
       await shot(page, 'send-error', desktop);
-      const slot = await page.evaluate(() => document.querySelector('[data-testid="vf-outcome"]')?.getAttribute('data-kind') ?? null);
-      const caption = await page.evaluate(() => document.querySelector('[data-testid="vf-caption"][data-kind="error"]')?.textContent ?? null);
-      results.push({ name: 'M7: error + pending send — the outcome slot keeps "Sending · Undo"', pass: slot === 'sending', detail: slot ?? 'none' });
-      results.push({ name: 'M7: the error is the dock caption, not a failure', pass: caption === 'The agent could not answer.' && !(await page.evaluate(() => window.__voiceProbe().voice.failures.length)), detail: caption ?? 'no caption' });
+      const footer = !!(await page.$('[data-testid="vf-draft-footer"] [data-testid="vf-undo-send"]'));
+      const status = await page.evaluate(() => document.querySelector('[data-testid="vf-status"][data-alert="1"]')?.textContent ?? null);
+      results.push({ name: 'M7: error + pending send — "Sending · Undo" stays on the draft footer', pass: footer, detail: footer ? 'kept' : 'gone' });
+      results.push({ name: 'M7: the error is said in the status line (and the lane), not a failure', pass: status === 'The agent could not answer.' && !(await page.evaluate(() => window.__voiceProbe().voice.failures.length)), detail: status ?? 'no status' });
       await waitTrace(page, turnsDone(5), 15_000);
       await page.evaluate(() => (document.activeElement instanceof HTMLElement ? document.activeElement.blur() : undefined));
       await page.keyboard.press('z');
@@ -919,15 +931,15 @@ const scenarios = [
       const tr = await trace(page);
       results.push({ name: 'B1: Z while a send is pending calls the send off (undo_send fast path)', pass: tr.some((e) => e.type === 'undo_send_tap') && (await page.evaluate(() => window.__actions.filter((a) => a.kind === 'undo_send').length)) === 1 });
       results.push({ name: 'B1: … and never undoes the star before it (no card_action undo)', pass: !tr.some((e) => e.type === 'card_action' && e.kind === 'undo') && !(await reqs()).some((r) => r.voice?.cardAction?.kind === 'undo') });
-      const after = await page.evaluate(() => document.querySelector('[data-testid="vf-outcome"]')?.getAttribute('data-kind') ?? null);
-      results.push({ name: 'the send is cancelled: "Sending" is gone, the draft is back with Send', pass: after !== 'sending' && !!(await page.$('[data-testid="vf-action-send"]')), detail: after ?? 'none' });
+      const after = !!(await page.$('[data-testid="vf-draft-footer"]'));
+      results.push({ name: 'the send is cancelled: "Sending" is gone, the draft is back with Send', pass: !after && !!(await page.$('[data-testid="vf-action-send"]')), detail: after ? 'still sending' : 'cancelled' });
       // a second send, called off by the slot's Undo
       await page.click('[data-testid="vf-action-send"]');
       await page.waitForSelector('[data-testid="vf-undo-send"]', { timeout: 10_000 }).catch(() => undefined);
       await waitTrace(page, turnsDone(6), 15_000);
       await page.click('[data-testid="vf-undo-send"]');
       await page.waitForFunction(() => window.__actions.filter((a) => a.kind === 'undo_send').length >= 2, null, { timeout: 5000 }).catch(() => undefined);
-      results.push({ name: 'a second send: the slot\'s Undo calls it off too', pass: (await page.evaluate(() => window.__actions.filter((a) => a.kind === 'undo_send').length)) === 2 });
+      results.push({ name: 'a second send: the footer\'s Undo calls it off too', pass: (await page.evaluate(() => window.__actions.filter((a) => a.kind === 'undo_send').length)) === 2 });
       return results;
     },
   },
@@ -954,7 +966,7 @@ const scenarios = [
       await waitTrace(page, turnsDone(1), 30_000);
       await sleep(400);
       await page.click('[data-testid="vf-action-archive"]');
-      await page.waitForSelector('[data-testid="vf-outcome"][data-kind="failure"]', { timeout: 10_000 });
+      await page.waitForSelector('[data-testid="vf-pin"][data-kind="failure"]', { timeout: 10_000 });
       const failedAt = await page.evaluate(() => performance.now());
       // the user starts talking before the 3 s are up and is still talking when they are
       await sleep(1500);
@@ -968,7 +980,7 @@ const scenarios = [
       results.push({ name: 'it is the automatic one (sent when quiet, no interrupt)', pass: !!retry?.auto && !tr.some((e) => e.type === 'barge_in' && e.t >= (retry?.t ?? 0) - 5 && e.t <= (retry?.t ?? 0) + 5) });
       await waitTrace(page, turnsDone(4), 15_000);
       await sleep(600);
-      const slot = await page.evaluate(() => document.querySelector('[data-testid="vf-outcome"]')?.getAttribute('data-kind') ?? null);
+      const slot = await page.evaluate(() => document.querySelector('[data-testid="vf-pin"]')?.getAttribute('data-kind') ?? null);
       results.push({ name: '"already archived" (ok tool_finished, same tool + email) ends the failure', pass: slot !== 'failure', detail: slot ?? 'none' });
       await sleep(4000);
       const retries = (await trace(page)).filter((e) => e.type === 'card_action' && e.retry).length;
@@ -1064,7 +1076,7 @@ const scenarios = [
       await page.waitForSelector('[data-testid="vf-batch"]', { state: 'detached', timeout: 5000 }).catch(() => undefined);
       await sleep(300);
       const gone = !(await page.$('[data-testid="vf-batch"]'));
-      const slot = await page.evaluate(() => document.querySelector('[data-testid="vf-outcome"]')?.textContent ?? null);
+      const slot = await page.evaluate(() => document.querySelector('[data-testid="vf-pin"]')?.textContent ?? null);
       results.push({ name: 'the batch card leaves; the receipt "Archived 2 · Undo"', pass: gone && !!slot && /Archived 2/.test(slot) && /Undo/.test(slot), detail: slot ?? 'none' });
       await shot(page, 'batch-done', desktop);
       return results;

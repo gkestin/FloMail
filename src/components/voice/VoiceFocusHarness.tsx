@@ -20,7 +20,7 @@ import { useVoiceSession } from '@/lib/voice/session';
 import { arrayTrace, type TraceEntry } from '@/lib/voice/trace';
 import { createGrantSource, mockAction, mockCommitPending, mockStreamTurn } from './harness-mock';
 import { usePendingCommits } from './focus/usePendingCommits';
-import { dismissSheet, isEmailRef, settlePending } from '@/lib/agent/view-model';
+import { isEmailRef, settlePending } from '@/lib/agent/view-model';
 import { EventFeed, VoiceFocusScreen } from './focus/VoiceFocusScreen';
 import { useVoiceNavigation } from './useVoiceNavigation';
 
@@ -90,9 +90,8 @@ function FocusHarness() {
       streamTurn: mockStreamTurn,
     },
     reducer: { dispatch: agent.dispatch, update: agent.update },
-    getContext: () => ({ tz: 'America/New_York', focus: focusOf(), threadId: threadRef.current, serverOwnedFocus: true, attention: attention.get(), displayedThreadId: displayedRef.current ?? undefined, reading: feed.readingReport?.() ?? undefined, summarySentence: feed.summarySentence?.() ?? undefined }),
+    getContext: () => ({ tz: 'America/New_York', focus: focusOf(), threadId: threadRef.current, serverOwnedFocus: true, attention: attention.get(), displayedThreadId: displayedRef.current ?? undefined, reading: feed.readingReport?.() ?? undefined, summarySentence: feed.summarySentence?.() ?? undefined, ...(query('ui') === 'v1' ? {} : { ui: 'v2' as const }) }),
     localCommand: (text) => (feed.localCommand?.(text) ?? false) || (feed.stageCommand?.(text) ?? false),
-    onDismiss: () => agent.update(dismissSheet),
     prefs,
     sounds: query('sounds') !== '0',
     hiddenPauseMs: 0,
@@ -138,7 +137,7 @@ function FocusHarness() {
         audio: s.debug(),
         displayed: displayedRef.current,
         focus: view.voice.focusThreadId,
-        voice: { receipt: view.voice.receipt, failures: view.voice.failures, ephemeral: view.voice.ephemeral, done: view.voice.done.length },
+        voice: { receipt: view.voice.receipt, failures: view.voice.failures, done: view.voice.done.length },
         attention: attention.get(),
         attentionLive: attention.live(),
       };
@@ -164,7 +163,6 @@ function FocusHarness() {
           list={mail}
           speed={1}
           desktop={desktop}
-          v2={query('ui') === 'v2'}
           onOpenThread={(id) => setThreadId(id)}
           onExit={session.end}
           onUndoSend={() => {

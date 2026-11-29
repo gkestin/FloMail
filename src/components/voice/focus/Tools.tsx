@@ -2,16 +2,14 @@
 
 /**
  * What the tools leave on screen (docs/VOICE-TOOLS.md §3.5, §4.3, §13–14): the
- * results card (a search, or a catch-up "Since 9:00"), the answer sheet over the
- * card body, the page card, the sources row and the hit chips. Each result lands
+ * results document (a search, or a catch-up "Since 9:00"), the page document and
+ * the sources row under a web answer (VOICE-UX-V2 §6: no answer sheet). Each result lands
  * in exactly one known place; nothing here talks to the network — taps go back
  * to the screen as card actions.
  */
 import { createContext, useCallback, useContext, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { MailResults, PageView, ResultBadge, ResultRow, WebSource } from '@/lib/agent/types';
-import type { VoiceNote, VoiceSheet } from '@/lib/agent/view-model';
 import type { RevealStore } from '@/lib/voice/store';
-import { useReveal } from '@/lib/voice/session';
 import { Icon } from './icons';
 import { avatarColor, initialOf, readDuration, timeLabel } from './model';
 import s from './focus.module.css';
@@ -67,34 +65,6 @@ export function SourcesRow({ webId }: { webId: string }) {
 }
 
 /** Mail hits beside a read (§14.3): ≤ 3 labelled chips that open them, and the total. */
-export function HitChips({ hits }: { hits: NonNullable<VoiceNote['hits']> }) {
-  const tools = useContext(ToolsContext);
-  const set = tools.results(hits.resultsId);
-  const rows = hits.refs.map((ref) => set?.rows.find((r) => r.ref === ref)).filter((r): r is ResultRow => !!r);
-  if (!rows.length) return null;
-  const more = Math.max(0, hits.total - rows.length);
-  return (
-    <div className={s.chips} data-testid="vf-hits">
-      {rows.map((r) => (
-        <button key={r.ref} className={s.chip} onClick={() => tools.open(r.ref, hits.resultsId)} data-testid="vf-hit" data-ref={r.ref}>
-          {timeLabel(r.date)} · {r.label || r.subject}
-          <Icon name="chevR" small />
-        </button>
-      ))}
-      {more > 0 && <span className={s.chipMore}>+{more} more</span>}
-    </div>
-  );
-}
-
-/** A note's extras: its sources (a web answer about the email) or its hits (a search during a read). */
-export function NoteExtras({ note }: { note: VoiceNote }) {
-  if (note.webId) return <SourcesRow webId={note.webId} />;
-  if (note.hits) return <HitChips hits={note.hits} />;
-  return null;
-}
-
-// ── results card (§3.5, §14.8) ────────────────────────────────────────────────
-
 function Badges({ badges }: { badges: ResultBadge[] }) {
   const shown = badges.map((b) => BADGE[b]).filter(Boolean);
   if (!shown.length) return null;
@@ -254,29 +224,6 @@ function howFound(results: MailResults): string {
 
 // ── answer sheet (§13.7, §14.5) ───────────────────────────────────────────────
 
-export function AnswerSheet({ sheet, reveals, aboveOutcome, onClose }: { sheet: VoiceSheet; reveals: RevealStore; aboveOutcome: boolean; onClose: () => void }) {
-  const reveal = useReveal(reveals, sheet.key);
-  const speaking = reveal?.status === 'speaking';
-  let text = sheet.text;
-  if (reveal && (reveal.status === 'speaking' || reveal.status === 'pending' || reveal.status === 'interrupted')) text = sheet.text.slice(0, Math.max(0, reveal.chars));
-  return (
-    <div className={s.asheet} data-above-outcome={aboveOutcome ? '1' : '0'} data-testid="vf-answer-sheet" role="region" aria-label="Answer">
-      <div className={s.grab} aria-hidden="true" />
-      <button className={s.asheetX} onClick={onClose} aria-label="Close the answer" data-testid="vf-sheet-close">
-        <Icon name="x" small />
-      </button>
-      {sheet.request && <div className={s.noteQ}>You · {sheet.request}</div>}
-      <div className={[s.noteA, speaking ? s.t1 : ''].join(' ')} data-testid="vf-sheet-answer" data-t1={speaking ? '1' : '0'}>
-        {text}
-      </div>
-      <SourcesRow webId={sheet.webId} />
-    </div>
-  );
-}
-
-// ── page card (§4.3, §13.24, §14.5) ───────────────────────────────────────────
-
-/** A page's blocks as reader text: headings, list items, paragraphs (the reading view uses the same plan). */
 function PageBlocks({ page }: { page: PageView }) {
   const out: ReactNode[] = [];
   const blocks = page.plan.messages[0]?.blocks ?? [];

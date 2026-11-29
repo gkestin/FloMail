@@ -15,25 +15,14 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useReducedMotion } from 'framer-motion';
 import type { ReadPlace } from '@/lib/agent/read-plan';
-import type { VoiceNote } from '@/lib/agent/view-model';
 import type { RevealStore } from '@/lib/voice/store';
 import { placeKey, type Reader, type ReaderSnapshot } from '@/lib/voice/reader';
 import { Icon } from './icons';
 import type { CardModel } from './model';
-import { NoteExtras } from './Tools';
 import s from './focus.module.css';
 
 const FOLLOW_AT = 0.3;
 const FOLLOW_LIMIT = 0.75;
-
-export interface ReadingAside {
-  /** Block (paragraph) it follows: "message.block". */
-  after: string;
-  note: VoiceNote | undefined;
-  /** The answer is over and the read went on: a one-line chip. */
-  folded: boolean;
-  request: string;
-}
 
 export interface ReadingViewProps {
   model: CardModel;
@@ -42,11 +31,7 @@ export interface ReadingViewProps {
   reveals: RevealStore;
   /** Sentence tint (alignment) or paragraph bar + progress (no timestamps). */
   exact: boolean;
-  asides: ReadingAside[];
-  notesCount: number;
   onCollapse: () => void;
-  /** A tool is working on the question asked mid-read: its label shows inside the open aside (§13.8). */
-  working?: string | null;
   onJump?: (place: ReadPlace) => void;
   /**
    * v2 (VOICE-UX-V2 §5, §10.10): no asides (answers are in the lane), no notes count, the body
@@ -62,7 +47,7 @@ export interface ReadingViewProps {
   bare?: boolean;
 }
 
-export function ReadingView({ model, reader, snapshot, reveals, exact, asides, notesCount, onCollapse, working, v2, laneCover = 0, bare }: ReadingViewProps) {
+export function ReadingView({ model, reader, snapshot, reveals, exact, onCollapse, v2, laneCover = 0, bare }: ReadingViewProps) {
   const followLimit = Math.max(0.35, Math.min(FOLLOW_LIMIT, 1 - laneCover - 0.12));
   const followAt = Math.min(FOLLOW_AT, followLimit - 0.12);
   const limits = useRef({ followAt, followLimit });
@@ -280,31 +265,6 @@ export function ReadingView({ model, reader, snapshot, reveals, exact, asides, n
           ))}
         </p>,
       );
-      for (const aside of v2 ? [] : asides.filter((a) => a.after === block)) {
-        body.push(
-          aside.folded ? (
-            <button key={`aside-${aside.request}`} className={s.achip} data-testid="vf-aside-chip">
-              <Icon name="note" small />
-              You asked: {aside.request}
-            </button>
-          ) : (
-            <div key={`aside-${aside.request}`} className={s.aside} data-testid="vf-aside">
-              <div className={s.noteQ}>You · {aside.request}</div>
-              {aside.note ? (
-                <div className={[s.noteA, s.t1].join(' ')}>{aside.note.text}</div>
-              ) : working ? (
-                <div className={s.workingLine} data-testid="vf-aside-working">
-                  {working}
-                </div>
-              ) : (
-                <div className={[s.noteA, s.t1].join(' ')} />
-              )}
-              {aside.note && <NoteExtras note={aside.note} />}
-              <div className={s.asideF}>Back to the {model.page ? 'page' : 'email'} when you&rsquo;re quiet</div>
-            </div>
-          ),
-        );
-      }
     });
   });
 
@@ -327,7 +287,6 @@ export function ReadingView({ model, reader, snapshot, reveals, exact, asides, n
         <button className={s.rs} onClick={() => setSubjectOpen((o) => !o)} style={{ padding: 0 }}>
           <div className={s.rsL1} data-testid="vf-sender">
             {model.sender} · {model.page ? 'web page' : `${model.count} ${model.count === 1 ? 'msg' : 'msgs'}`}
-            {!v2 && notesCount > 0 ? ` · ${notesCount} ${notesCount === 1 ? 'note' : 'notes'}` : ''}
           </div>
           <div className={s.rsL2} style={subjectOpen ? { whiteSpace: 'normal' } : undefined}>
             {model.subject}

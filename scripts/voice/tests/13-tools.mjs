@@ -268,7 +268,7 @@ export async function runFixtures({ test, load, assert, root }) {
         assert.equal(s.voice.results[id].rows.length, 3);
         assert.deepEqual(s.voice.results[id].rows.map((r) => r.badges[0]), ['inbox', 'archived', 'archived']);
         assert.deepEqual(s.voice.traces.map((t) => t.text), ['Searched all mail: from Maya Chen, about “lab” → 3 results']);
-        assert.equal(s.voice.cards['fx-parth'].notes.length, 0, 'the focus moved: no hits note on the email left');
+        assert.ok(!s.voice.lane.some((x) => x.kind === 'sources'), 'the focus moved: no hit chips under an answer');
       },
     });
   });
@@ -307,18 +307,21 @@ export async function runFixtures({ test, load, assert, root }) {
     });
   });
 
-  await test('C4/C5: an unrelated web answer is the answer sheet (request, words, sources); opening a source is the page card; Read is a page plan', () => {
+  const aiOf = (s, key) => s.transcript.find((t) => t.id === key)?.text;
+
+  await test('C4/C5 (v2): an unrelated web answer is an AI turn "AI · web" under its own divider (no answer sheet); opening a source is the page document; Read is a page plan', () => {
     replay('tools-web-page', {
       1: (s) => {
-        assert.ok(s.voice.sheet, 'the sheet is open');
-        assert.equal(s.voice.sheet.request, 'What’s the weather in Boston tomorrow?'.replace('’', "'"));
-        assert.equal(s.voice.sheet.text, 'Tomorrow in Boston: rain until mid-afternoon and a high near 41.');
-        assert.equal(s.voice.web[s.voice.sheet.webId].results.length, 3);
+        const line = s.voice.lane.filter((x) => x.kind === 'assistant').at(-1);
+        assert.deepEqual([line.label, line.role, line.webId, aiOf(s, line.key)], ['AI · web', 'answer', s.voice.lastList.id, 'Tomorrow in Boston: rain until mid-afternoon and a high near 41.']);
+        assert.equal(line.subject, `web:${line.webId}`, 'filed under the web question, not "about this email"');
+        const before = s.voice.lane[s.voice.lane.indexOf(line) - 1];
+        assert.equal(before.kind, 'user', 'your words moved under the web divider with it');
+        assert.equal(s.voice.web[line.webId].results.length, 3);
         assert.deepEqual(s.voice.lastList?.kind, 'web');
-        assert.equal(s.voice.cards['fx-parth']?.notes?.length ?? 0, 0, 'not a note on the email');
+        assert.equal(s.voice.routes[line.key], 'answer');
       },
       2: (s) => {
-        assert.equal(s.voice.sheet, null, 'the next turn folds it away');
         assert.equal(s.voice.focusCard, 'page:w2');
         assert.equal(s.voice.focusThreadId, null);
         assert.deepEqual(s.voice.pages.w2.plan.messages[0].blocks.map((b) => b.kind), ['heading', 'paragraph', 'heading', 'list_item', 'list_item', 'paragraph']);
@@ -327,28 +330,24 @@ export async function runFixtures({ test, load, assert, root }) {
     });
   });
 
-  await test('C4: a web answer ABOUT the email is a note in its card with its sources; a read in progress takes the sheet as its aside (sheetToNote)', () => {
+  await test('C4 (v2): a web answer ABOUT the email is an "AI · web" line in its conversation; an unrelated one while reading is "AI · web" in its own group', () => {
     let s = vm.initialAgentView('voice');
     s = vm.applyUIEvent(s, { type: 'focus', focus: { folder: 'inbox', threadId: 't1', queue: ['t1'], index: 0, queueSource: 'voice', handled: [] } });
     s = vm.commitLiveUser(s, 'Is Jefferson 256 still the lab room?', 't1');
     s = vm.applyUIEvent(s, { type: 'web_results', id: 'web-a', query: 'Jefferson 256 physics lab', aboutThreadId: 't1', results: [{ ref: 'w1', title: 'Spring schedule', host: 'physics.harvard.edu', url: 'https://physics.harvard.edu/x', date: '2026-10-02' }] });
     s = vm.applyUIEvent(s, { type: 'assistant_text', text: 'Yes — the spring schedule still lists it.', final: true, threadId: 't1', webId: 'web-a' });
-    const note = s.voice.cards.t1.notes.at(-1);
-    assert.deepEqual([note.webId, note.request, note.text], ['web-a', 'Is Jefferson 256 still the lab room?', 'Yes — the spring schedule still lists it.']);
-    assert.equal(s.voice.sheet, null);
-    // an unrelated one while reading t1: the screen moves the sheet into the read's aside
+    let line = s.voice.lane.filter((x) => x.kind === 'assistant').at(-1);
+    assert.deepEqual([line.label, line.webId, line.subject, aiOf(s, line.key)], ['AI · web', 'web-a', 'email:t1', 'Yes — the spring schedule still lists it.']);
+    s = vm.applyUIEvent(s, { type: 'turn_done' });
     s = vm.commitLiveUser(s, 'Will it rain tomorrow?', 't1');
     s = vm.applyUIEvent(s, { type: 'web_results', id: 'web-b', query: 'rain tomorrow', aboutThreadId: null, results: [] });
     s = vm.applyUIEvent(s, { type: 'assistant_text', text: 'Probably not', final: false, threadId: null, webId: 'web-b' });
-    assert.ok(s.voice.sheet);
-    s = vm.sheetToNote(s, 't1');
-    assert.equal(s.voice.sheet, null);
     s = vm.applyUIEvent(s, { type: 'assistant_text', text: 'Probably not — a 10% chance.', final: true, threadId: null, webId: 'web-b' });
-    assert.deepEqual(s.voice.cards.t1.notes.at(-1).text, 'Probably not — a 10% chance.', 'its words keep arriving in the aside');
-    assert.equal(s.voice.cards.t1.notes.at(-1).request, 'Will it rain tomorrow?');
+    line = s.voice.lane.filter((x) => x.kind === 'assistant').at(-1);
+    assert.deepEqual([line.label, line.subject, aiOf(s, line.key)], ['AI · web', 'web:web-b', 'Probably not — a 10% chance.'], 'its words keep arriving in the same line');
   });
 
-  await test('C4: a search during a read (the focus did not move) becomes chips beside the read: ≤ 3 hits and the total', () => {
+  await test('C4 (v2): a search during a read (the focus did not move) leaves ≤ 3 hit chips under the reply in the lane', () => {
     let s = vm.initialAgentView('voice');
     s = vm.applyUIEvent(s, { type: 'focus', focus: { folder: 'inbox', threadId: 't1', queue: ['t1'], index: 0, queueSource: 'voice', handled: [] } });
     s = vm.applyUIEvent(s, { type: 'turn_done' });
@@ -357,9 +356,8 @@ export async function runFixtures({ test, load, assert, root }) {
     s = vm.applyUIEvent(s, { type: 'results', results: { id: 'res-x', kind: 'search', filterLine: 'Maya Chen · “lab” · all mail · 9', query: {}, rows, total: 9, hasMore: true, confident: false, mode: 'card', at: 0 } });
     s = vm.applyUIEvent(s, { type: 'speak', kind: 'canned', text: 'Nine from Maya: Tuesday, Lab a; …' });
     s = vm.applyUIEvent(s, { type: 'turn_done' });
-    const note = s.voice.cards.t1.notes.at(-1);
-    assert.deepEqual(note.hits, { resultsId: 'res-x', refs: ['r1', 'r2', 'r3'], total: 9 });
-    assert.equal(note.request, 'Find Maya’s lab emails.');
+    const src = s.voice.lane.filter((x) => x.kind === 'sources').at(-1);
+    assert.deepEqual(src.mail.map((m) => [m.ref, m.resultsId]), [['r1', 'res-x'], ['r2', 'res-x'], ['r3', 'res-x']]);
     assert.equal(s.voice.focusCard, 't1');
   });
 

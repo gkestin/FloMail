@@ -2,13 +2,12 @@
 
 /**
  * The periphery of the voice screen (docs/VOICE-UX.md §3, §5): top strip (T3),
- * outcome slot (T2), action bar with fixed slots and at most one emphasized
- * button, the desktop rail and the Done list. Still, except for one onset.
+ * action bar with fixed slots and at most one emphasized button, the desktop
+ * rail and the Done list. Still, except for one onset.
  */
 import { useEffect, useRef, useState } from 'react';
-import { motion, useReducedMotion } from 'framer-motion';
 import type { AttentionMode } from '@/lib/agent/types';
-import type { OutcomeView, TranscriptItem, VoiceDoneEntry, VoiceTrace } from '@/lib/agent/view-model';
+import type { TranscriptItem, VoiceDoneEntry, VoiceTrace } from '@/lib/agent/view-model';
 import { SNOOZE_OPTIONS, type SnoozeOptionId } from '@/lib/snooze-options';
 import { Icon } from './icons';
 import { ACTION_LABEL, ACTION_PROGRESS, type ActionId, type ActionSet } from './model';
@@ -82,20 +81,7 @@ export function TopStrip(p: TopStripProps) {
   );
 }
 
-// ── outcome slot ─────────────────────────────────────────────────────────────
-
-export interface OutcomeSlotProps {
-  outcome: OutcomeView | null;
-  onUndo: (undoId: string | undefined) => void;
-  onUndoSend: () => void;
-  /** A pending item's Undo (card_action undo with its id) and the offer it carries ("Also archive 2"). */
-  onUndoPending?: (id: string) => void;
-  onAcceptOffer?: (offer: NonNullable<Extract<OutcomeView, { type: 'pending' }>['offer']>) => void;
-  onRetry: () => void;
-  onDismiss: (id: string) => void;
-  onEditPreference: () => void;
-  nameFor: (address: string) => string;
-}
+// ── the outcome row lives in Lane.tsx (OutcomeRows, VOICE-UX-V2 §11.1) ──────────
 
 /** "Reminder Monday 11 AM if no reply" → "reminder Mon". */
 export function reminderShort(label: string): string {
@@ -104,97 +90,6 @@ export function reminderShort(label: string): string {
   const m = /\b(today|tomorrow|tonight)\b/i.exec(label);
   return m ? `reminder ${m[1].toLowerCase()}` : 'reminder';
 }
-
-/** One 44 px row by priority, in a constant 52 px inset (nothing moves when it comes or goes). One onset, then still. */
-export function OutcomeSlot({ outcome, onUndo, onUndoSend, onUndoPending, onAcceptOffer, onRetry, onDismiss, onEditPreference, nameFor }: OutcomeSlotProps) {
-  const reduced = useReducedMotion();
-  if (!outcome) return null;
-  let key: string;
-  let row: React.ReactNode;
-  if (outcome.type === 'failure') {
-    const f = outcome.failure;
-    key = f.id;
-    row = (
-      <div className={[s.oc, s.ocErr].join(' ')} data-testid="vf-outcome" data-kind="failure" aria-live="polite">
-        <Icon name="warn" small />
-        <span className={s.ocWhat}>{f.what}</span>
-        <span className={s.ocWho}>{f.who ? `· ${f.who}` : ''}</span>
-        {f.retry && (
-          <button className={s.ocAct} onClick={onRetry} data-testid="vf-retry">
-            Retry
-          </button>
-        )}
-        <button className={s.ocX} onClick={() => onDismiss(f.id)} aria-label="Dismiss">
-          <Icon name="x" small />
-        </button>
-      </div>
-    );
-  } else if (outcome.type === 'pending') {
-    const p = outcome.pending;
-    const offer = outcome.offer;
-    key = `pending-${p.id}`;
-    row = (
-      <div className={[s.oc, offer && p.alsoArchive ? s.ocTight : ''].join(' ')} data-testid="vf-outcome" data-kind="pending" data-id={p.id} aria-live="polite">
-        {/* With the offer on the row the sender's name needs the room the icon took (390 px). */}
-        {!(offer && p.alsoArchive) && <Icon name="clock" small />}
-        <span className={s.ocWhat}>{p.label.replace(/\s+from\s+.+$/i, '')}</span>
-        <span className={s.ocWho}>{/\sfrom\s/i.test(p.label) ? `· ${offer && p.alsoArchive ? '' : 'from '}${p.label.replace(/^.*?\sfrom\s+/i, '')}` : ''}</span>
-        {offer && p.alsoArchive ? (
-          <button className={[s.ocAct, s.ocActQuiet].join(' ')} onClick={() => onAcceptOffer?.(offer)} data-testid="vf-pending-offer">
-            Also archive {p.alsoArchive}
-          </button>
-        ) : null}
-        <button className={[s.ocAct, offer && p.alsoArchive ? s.ocActNarrow : ''].join(' ')} onClick={() => onUndoPending?.(p.id)} data-testid="vf-undo-pending">
-          Undo
-        </button>
-      </div>
-    );
-  } else if (outcome.type === 'sending') {
-    key = `send-${outcome.pending.draftId}${outcome.pending.followUp ? '-fu' : ''}`;
-    const to = outcome.pending.to.map(nameFor).join(', ');
-    // A reminder riding on the send (§13.18): "Sending to Parth · reminder Mon · Undo".
-    const reminder = outcome.pending.followUp ? reminderShort(outcome.pending.followUp.label) : '';
-    row = (
-      <div className={s.oc} data-testid="vf-outcome" data-kind="sending" data-reminder={reminder ? '1' : '0'} aria-live="polite">
-        <Icon name="send" small />
-        <span className={s.ocWhat}>Sending</span>
-        <span className={s.ocWho}>
-          · to {to}
-          {reminder ? ` · ${reminder}` : ''}
-        </span>
-        <button className={s.ocAct} onClick={onUndoSend} data-testid="vf-undo-send">
-          Undo
-        </button>
-      </div>
-    );
-  } else {
-    const r = outcome.receipt;
-    key = r.id;
-    const icon = r.kind === 'preference' ? (r.what === 'Saved' && /\bVIP\b/.test(r.who ?? '') ? 'star' : 'sliders') : r.kind === 'sent' ? 'send' : r.kind === 'undone' ? 'undo' : r.action === 'label' ? 'tag' : r.action === 'follow_up' ? 'clock' : 'check';
-    const action = r.kind === 'preference' ? 'Edit' : r.undo && r.undo.expiresAt > Date.now() ? 'Undo' : null;
-    row = (
-      <div className={[s.oc, outcome.dim ? s.ocDim : ''].join(' ')} data-testid="vf-outcome" data-kind={r.kind} data-dim={outcome.dim ? '1' : '0'} aria-live="polite">
-        <Icon name={icon} small />
-        <span className={s.ocWhat}>{r.what}</span>
-        <span className={s.ocWho}>{r.who ? `· ${r.who}` : ''}</span>
-        {action && (
-          <button className={s.ocAct} onClick={() => (r.kind === 'preference' ? onEditPreference() : onUndo(r.undo?.id))} data-testid="vf-undo">
-            {action}
-          </button>
-        )}
-      </div>
-    );
-  }
-  return (
-    <div className={s.outcome}>
-      <motion.div key={key} initial={reduced ? { opacity: 0 } : { opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: reduced ? 0.15 : 0.18, ease: [0.05, 0.7, 0.1, 1] }}>
-        {row}
-      </motion.div>
-    </div>
-  );
-}
-
-// ── action bar ───────────────────────────────────────────────────────────────
 
 export interface ActionBarProps {
   set: ActionSet;
