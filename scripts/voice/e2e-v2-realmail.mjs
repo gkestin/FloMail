@@ -267,8 +267,9 @@ export function realMailScenarios({ sleep, waitTrace, turnsDone, shot, trace, se
               const hidden = !!el?.closest('.fm-rsr') || !box || box.width < 2;
               return { text: r.toString(), hidden };
             });
-            const fold = (t) => t.toLowerCase().replace(/[|\s]+/g, ' ').replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—−]/g, '-').trim();
-            const ok = !!marked && !marked.hidden && fold(marked.text).includes(fold(q.quote).slice(0, 24));
+            // (whitespace ignored: a range across table cells reads "Subtotal$18.98")
+            const fold = (t) => t.toLowerCase().replace(/[|\s]+/g, '').replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—−]/g, '-').replace(/…|\.{2,}/g, '.');
+            const ok = !!marked && !marked.hidden && fold(marked.text).includes(fold(q.quote).slice(0, 20));
             found.push(ok ? 'ok' : `MISS "${q.quote.slice(0, 40)}"${marked?.hidden ? ' (marked hidden text)' : ''}`);
             if (qi === 0) await shot(page, `real-${tag}-verify`, desktop);
           }

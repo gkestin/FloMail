@@ -83,14 +83,17 @@ export function readStateOf(thread: Pick<EmailThread, 'messages'>, userEmail: st
 export function readerText(m: Pick<EmailMessage, 'body' | 'bodyHtml'> & Partial<Pick<EmailMessage, 'id' | 'subject' | 'from' | 'listUnsubscribe'>>): string {
   try {
     let text = mailReaderText(m).trim();
-    // A first line that repeats the subject is not shown in the email (the identity card says it — speak.ts): a quote
-    // from it could not point anywhere in the body, and the summarizer gets the subject anyway.
-    const first = text.split('\n', 1)[0];
+    // A line near the top that repeats the subject is not shown in the email (the identity card says it — speak.ts drops
+    // the first heading that does): a quote from it could not point anywhere in the body, and the summarizer has the subject.
     const subject = normWords((m.subject || '').replace(/^\s*((re|fwd?|fw|aw|tr|wg)\s*:\s*)+/i, ''));
-    const lineWords = normWords(first).split(' ').filter(Boolean).length;
     const subjectWords = subject.split(' ').filter(Boolean).length;
-    // (a title, not a sentence that happens to share the subject's words: about as long as the subject)
-    if (first && subject && lineWords <= Math.min(16, subjectWords + 3) && sameTitle(normWords(first), subject)) text = text.slice(first.length).trim();
+    const lines = text.split('\n');
+    const at = subject ? lines.slice(0, 4).findIndex((l) => {
+      const w = normWords(l).split(' ').filter(Boolean).length;
+      // (a title, not a sentence that happens to share the subject's words: about as long as the subject, or shorter)
+      return w > 0 && w <= Math.min(16, subjectWords + 3) && sameTitle(normWords(l), subject);
+    }) : -1;
+    if (at >= 0) text = [...lines.slice(0, at), ...lines.slice(at + 1)].join('\n').trim();
     if (text) return text;
     // Images only (a promo that is all pictures): what the pictures say, so the summary is not the subject alone.
     return analyzeMessage(m)
