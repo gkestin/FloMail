@@ -98,12 +98,28 @@ function registry(): { reg: HighlightRegistry; Highlight: new (...r: Range[]) =>
   return css?.highlights && H ? { reg: css.highlights, Highlight: H } : null;
 }
 
+/* The ::highlight() rule is injected at runtime, not written in a stylesheet: the production
+ * CSS parser (Turbopack / lightningcss) rejects `::highlight(name)` and fails the build, while
+ * dev mode lets it through. White 14 %, never cyan (§12.7.1). */
+const HIGHLIGHT_STYLE_ID = 'vf-passage-style';
+const HIGHLIGHT_RULE = `::highlight(${PASSAGE_HIGHLIGHT}) { background-color: rgba(255, 255, 255, 0.14); color: inherit; }`;
+
+function ensureHighlightStyle(root: Element): void {
+  const d = root.ownerDocument;
+  if (!d?.head || d.getElementById(HIGHLIGHT_STYLE_ID)) return;
+  const el = d.createElement('style');
+  el.id = HIGHLIGHT_STYLE_ID;
+  el.textContent = HIGHLIGHT_RULE;
+  d.head.appendChild(el);
+}
+
 /** Marks `range` (replacing any earlier mark). Returns how: the highlight API, the block fallback, or nothing. */
 export function markPassage(root: Element, range: Range | null): 'highlight' | 'block' | 'none' {
   clearPassage(root);
   if (!range) return 'none';
   const r = registry();
   if (r) {
+    ensureHighlightStyle(root);
     r.reg.set(PASSAGE_HIGHLIGHT, new r.Highlight(range));
     return 'highlight';
   }

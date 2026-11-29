@@ -362,11 +362,10 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* a passage the summary rests on (§12.7.1): white 14 %, never cyan */
-.doc ::highlight(vf-passage) {
-  background-color: rgba(255, 255, 255, 0.14);
-  color: inherit;
-}
+/* a passage the summary rests on (§12.7.1): white 14 %, never cyan. The ::highlight(vf-passage)
+   rule lives in src/lib/voice/passage.ts (injected at runtime) because the production CSS
+   parser rejects ::highlight() and fails the build; this is the fallback for browsers
+   without the Custom Highlight API. */
 .doc [data-vmark] {
   background: rgba(255, 255, 255, 0.14);
   border-radius: 4px;

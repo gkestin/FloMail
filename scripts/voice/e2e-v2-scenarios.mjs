@@ -436,6 +436,10 @@ export function v2Scenarios({ sleep, waitTrace, turnsDone, shot, trace, sentence
           return r ? r.toString() : document.querySelector('[data-vmark]')?.textContent ?? null;
         });
         results.push({ name: '§12.7.1 tap a summary sentence → its passage is shown and marked', pass: !!marked && /Science Center 304 starting December 3/.test(marked), detail: marked ?? 'nothing marked' });
+        // The ::highlight() rule is injected at runtime (the production CSS parser rejects it in a
+        // stylesheet), so the mark must come with its paint rule, or it is registered but invisible.
+        const paint = await page.evaluate(() => (window.CSS?.highlights ? document.getElementById('vf-passage-style')?.textContent ?? null : 'no-highlight-api'));
+        results.push({ name: '§12.7.1 the passage highlight has its paint rule (white 14 %)', pass: !!paint && (paint === 'no-highlight-api' || /::highlight\(vf-passage\)[^}]*rgba\(255, 255, 255, 0\.14\)/.test(paint)), detail: paint ?? 'no style element' });
         // … and by voice ("where does it say that?" → the server's passage).
         flux.say('Where does it say that?', 1100);
         await waitTrace(page, turnsDone(3), 15_000);
