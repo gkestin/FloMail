@@ -330,34 +330,6 @@ function parseMailtoUrl(url: string): { to: string; subject?: string } | null {
 // ============================================================================
 
 /**
- * Strip HTML tags and decode entities for plain text.
- */
-export function stripHtml(html: string): string {
-  if (!html) return '';
-  
-  return html
-    // Remove script and style tags with content
-    .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
-    .replace(/<style\b[^<]*(?:(?!<\/style>)<[^<]*)*<\/style>/gi, '')
-    // Convert block elements to newlines
-    .replace(/<\/?(p|div|br|h[1-6]|li|tr)[^>]*>/gi, '\n')
-    // Remove all other tags
-    .replace(/<[^>]+>/g, '')
-    // Decode common HTML entities
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;/gi, "'")
-    .replace(/&#x27;/gi, "'")
-    .replace(/&#x2F;/gi, '/')
-    // Collapse multiple newlines
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
-}
-
-/**
  * Truncate text to a maximum length, respecting word boundaries.
  */
 export function truncateText(text: string, maxLength: number): string {
@@ -373,23 +345,6 @@ export function truncateText(text: string, maxLength: number): string {
   }
   
   return truncated + '...';
-}
-
-/**
- * Extract a clean snippet from email content.
- */
-export function extractSnippet(content: string, maxLength: number = 150): string {
-  const plain = stripHtml(content);
-  
-  // Remove common email cruft
-  const cleaned = plain
-    .replace(/^On.*wrote:$/m, '')
-    .replace(/^>+.*/gm, '')
-    .replace(/^-{3,}.*$/m, '')
-    .replace(/^_{3,}.*$/m, '')
-    .trim();
-  
-  return truncateText(cleaned, maxLength);
 }
 
 // ============================================================================

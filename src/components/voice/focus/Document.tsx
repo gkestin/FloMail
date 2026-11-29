@@ -14,6 +14,7 @@ import type { Reader, ReaderSnapshot } from '@/lib/voice/reader';
 import type { ReadPlan } from '@/lib/agent/read-plan';
 import { Icon } from './icons';
 import { EmailBody } from './EmailBody';
+import { ReaderBlocks } from '@/components/mail/ReaderBlocks';
 import { addedRanges, changedWords } from '@/lib/voice/draft-marks';
 import type { CardModel } from './model';
 import s from './v2.module.css';
@@ -64,20 +65,11 @@ export function PlanBody({ plan, reveals, exact, reader, snapshot, introKey, int
     return reveals.subscribe(apply);
   }, [m, reveals, exact, reader, snapshot, introKey, introPrefix]);
   if (!m) return null;
+  // The same reader rendering as the email body (EmailBody → ReaderBlocks): headings, lists, tables and
+  // pictures stay where they were when the read starts; every sentence is a span (data-block "0.b", data-s "0.b.s").
   return (
-    <div ref={ref} className={s.ebody} data-testid="vf-body" data-plan="1">
-      {m.blocks.map((b, bi) => (
-        <p key={bi} data-block={`0.${bi}`} data-kind={b.kind}>
-          {b.sentences.map((t, si) => (
-            <span key={si}>
-              <span className={s.ls} data-s={`0.${bi}.${si}`}>
-                {t}
-              </span>
-              {si < b.sentences.length - 1 ? ' ' : ''}
-            </span>
-          ))}
-        </p>
-      ))}
+    <div ref={ref} className={[s.ebody, 'fm-reader'].join(' ')} data-testid="vf-body" data-plan="1">
+      <ReaderBlocks blocks={m.blocks} blockKey={(bi) => `0.${bi}`} sentenceKey={(bi, si) => `0.${bi}.${si}`} sentenceClass={s.ls} />
     </div>
   );
 }

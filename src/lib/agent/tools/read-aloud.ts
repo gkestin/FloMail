@@ -63,10 +63,10 @@ function selection(thread: EmailThread, which: string | undefined, messageId: st
 }
 
 /** The plan as it was when the place was recorded: the same selection, else the same message pinned (a newer message arrived). */
-function planFor(thread: EmailThread, cursor: Pick<ReadCursor, 'which' | 'messageId' | 'hash'>): ReadPlan {
-  const plan = buildReadPlan(thread, { which: cursor.which === 'first' ? 'message' : cursor.which, messageId: cursor.messageId });
+function planFor(thread: EmailThread, cursor: Pick<ReadCursor, 'which' | 'messageId' | 'hash'>, tz?: string): ReadPlan {
+  const plan = buildReadPlan(thread, { which: cursor.which === 'first' ? 'message' : cursor.which, messageId: cursor.messageId, tz });
   if (plan.hash === cursor.hash || !cursor.messageId || cursor.which === 'message') return plan;
-  return buildReadPlan(thread, { which: 'message', messageId: cursor.messageId });
+  return buildReadPlan(thread, { which: 'message', messageId: cursor.messageId, tz });
 }
 
 /**
@@ -106,10 +106,10 @@ export interface ReadingState {
 }
 
 /** What the model's state block says about a read of the email on screen ('none' = nothing is being read). */
-export function readingStateOf(ctx: Pick<AgentContext, 'reading' | 'session'>, thread: EmailThread): ReadingState | 'none' {
+export function readingStateOf(ctx: Pick<AgentContext, 'reading' | 'session' | 'tz'>, thread: EmailThread): ReadingState | 'none' {
   const known = knownPlace(ctx, thread.id);
   if (!known) return 'none';
-  const plan = planFor(thread, known);
+  const plan = planFor(thread, known, ctx.tz);
   const m = plan.messages[known.place.message];
   return { state: known.state, paragraph: known.place.block + 1, paragraphs: m?.blocks.length ?? known.place.block + 1, message: known.place.message + 1, messages: plan.messages.length };
 }
@@ -133,7 +133,7 @@ async function readEmailAloud(ctx: AgentContext, args: Record<string, unknown>):
   let plan: ReadPlan | null = null;
   let startAt: ReadPlace | null = null;
   if (known) {
-    const before = planFor(thread, known);
+    const before = planFor(thread, known, ctx.tz);
     startAt = before.hash === known.hash ? resumePlace(before, known, now) : null;
     if (startAt) plan = before;
     else if (resume && before.hash === known.hash) return { content: 'Nothing left to read: that was the end of the message.', endTurn: true, spoken: 'That was the end of it.' };
@@ -144,7 +144,7 @@ async function readEmailAloud(ctx: AgentContext, args: Record<string, unknown>):
   const reason: 'tool' | 'resume' = plan ? 'resume' : 'tool';
   const chosen = selection(thread, stringArg(args, 'which'), stringArg(args, 'message_id'));
   if (!plan) {
-    plan = buildReadPlan(thread, chosen);
+    plan = buildReadPlan(thread, { ...chosen, tz: ctx.tz });
     startAt = firstPlace(plan);
   }
   if (!plan.messages.length) return fail(chosen.messageId ? `No message ${chosen.messageId} in this thread.` : 'This thread has no messages to read.');

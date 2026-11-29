@@ -7,6 +7,7 @@
  * nothing here may import server code.
  */
 import type { EmailMessage, EmailThread } from '@/types';
+import { agentText } from '@/lib/mail/text';
 
 /** Gmail keeps unsent drafts inside the thread; they must never read as sent mail. */
 export function isDraftMessage(msg: Pick<EmailMessage, 'labels'>): boolean {
@@ -18,8 +19,19 @@ export function sentMessages(thread: Pick<EmailThread, 'messages'>): EmailMessag
   return thread.messages.filter((m) => !isDraftMessage(m));
 }
 
-/** Best readable body for a message (HTML-extracted when the plain text is thin). */
-export function messageBodyText(msg: Pick<EmailMessage, 'body' | 'bodyHtml'>): string {
+/**
+ * Best readable body for a message, from the mail pipeline (docs/RENDERING.md §6.3): the sender's text
+ * with structure as light markdown, link destinations kept as hosts, the signature after "-- ", quoted
+ * history as "> " lines, boilerplate (footers, disclaimers, preheaders, "view in browser") dropped.
+ * Falls back to the v1 flattening only if the pipeline throws: an email whose text is all hidden has
+ * nothing to give the agent (the v1 flattening would hand it exactly what the sender hid).
+ */
+export function messageBodyText(msg: Pick<EmailMessage, 'body' | 'bodyHtml'> & Partial<Pick<EmailMessage, 'id' | 'subject' | 'from' | 'listUnsubscribe'>>): string {
+  try {
+    return agentText(msg);
+  } catch {
+    /* fall through to v1 */
+  }
   let body = msg.body || '';
   if (msg.bodyHtml) {
     const fromHtml = extractTextFromHtml(msg.bodyHtml);

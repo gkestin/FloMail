@@ -1,0 +1,20 @@
+MIME-Version: 1.0
+From: Product Updates <updates@toolco.example>
+To: greg@example.com
+Subject: Your November product update
+Date: Wed, 25 Nov 2026 12:00:00 +0000
+Message-ID: <dark7@fixtures.flomail.test>
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+<html><body><div style=3D"font-family:Helvetica,Arial,sans-serif;color:#1a1=
+a1a;font-size:15px;line-height:1.5"><p style=3D"color:#222222">Hi there,</p=
+><p style=3D"color:#333">Three things shipped this month:</p><ul style=3D"c=
+olor:#111"><li><font color=3D"#000000">Shared folders</font> =E2=80=94 invi=
+te up to 10 people.</li><li><span style=3D"color:rgb(40,40,40)">Offline mod=
+e</span> for the iOS app.</li><li style=3D"color:#c0392b">A fix for the syn=
+c bug some of you reported.</li></ul><table width=3D"100%" cellpadding=3D"1=
+6" style=3D"background-color:#111827;border-radius:8px"><tr><td style=3D"co=
+lor:#f9fafb;font-size:14px">Tip: press <b style=3D"color:#93c5fd">=E2=8C=98=
+K</b> to open the command bar anywhere.</td></tr></table><p style=3D"color:=
+#555555;font-size:12px">=E2=80=94 The ToolCo team</p></div></body></html>

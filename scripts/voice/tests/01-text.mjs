@@ -84,10 +84,12 @@ export async function run({ test, load, assert }) {
     assert.equal(speech.includes('http'), false);
     assert.equal(speech.includes('*'), false);
     assert.equal(speech.includes('`'), false);
-    assert.match(speech, /Heads up: see the doc or there's a link\. Use npm run dev\. first item second_item/);
+    // a URL inside a sentence names its site; one standing alone is "there's a link" (docs/RENDERING.md §6.4)
+    assert.match(speech, /Heads up: see the doc or a link to flomail\.app\. Use npm run dev\. first item second_item/);
     assert.equal(t.toSpeech('https://a.example.com https://b.example.com'), "there's a link");
     assert.equal(t.toSpeech('---'), '');
-    assert.equal(t.toSpeech('greg_kestin@example.com is fine'), 'greg_kestin@example.com is fine');
+    // underscores inside an address are not markdown (the address itself is said as words, docs/RENDERING.md §6.4)
+    assert.equal(t.toSpeech('greg_kestin@example.com is fine'), 'greg kestin at example dot com is fine');
   });
 
   await test('splitForLimit respects the cap at word boundaries', () => {

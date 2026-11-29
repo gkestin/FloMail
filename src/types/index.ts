@@ -13,6 +13,8 @@ export interface EmailMessage {
   date: string;
   body: string;
   bodyHtml?: string;
+  /** `body` was derived from the HTML (the message has no text/plain part): it includes whatever the HTML hides. */
+  bodyFromHtml?: boolean;
   isRead: boolean;
   labels: string[];
   hasAttachments?: boolean;
@@ -23,6 +25,15 @@ export interface EmailMessage {
   listUnsubscribe?: string;     // List-Unsubscribe header
   listUnsubscribePost?: string; // List-Unsubscribe-Post header (RFC 8058 one-click)
   tls?: boolean;                // Was sent with TLS encryption
+  /** Images the HTML shows by cid: (docs/RENDERING.md §4.1); `data` only for small parts Gmail inlined. */
+  inlineImages?: InlineImage[];
+  /** ICS text of a text/calendar part (an invitation) and its METHOD. */
+  calendar?: string;
+  calendarMethod?: string;
+  /** Set when the invitation's ICS was not inlined by Gmail; fetchThread fetches it into `calendar`. */
+  calendarAttachmentId?: string;
+  /** A Gmail emoji reaction to an earlier message (the emoji), not a message of its own. */
+  reaction?: string;
   // Performance optimization flag
   _metadataOnly?: boolean;      // True if only headers loaded (body needs fetch)
 }
@@ -49,6 +60,23 @@ export interface Attachment {
   id: string;
   filename: string;
   mimeType: string;
+  size: number;
+  /** Content-ID (no brackets) when the part has one. */
+  contentId?: string;
+  /**
+   * A cid: image the HTML body shows (docs/RENDERING.md §4.1): kept for forwards, but not listed, not
+   * counted by the paperclip and not read. Not the Content-Disposition — a part sent "inline" that the
+   * body never references (Apple Mail's PDFs and photos) is a listed attachment.
+   */
+  inline?: boolean;
+}
+
+export interface InlineImage {
+  contentId: string;
+  mimeType: string;
+  attachmentId?: string;
+  /** base64 (standard alphabet) */
+  data?: string;
   size: number;
 }
 

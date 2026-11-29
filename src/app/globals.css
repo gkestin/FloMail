@@ -185,3 +185,56 @@ input, textarea, select {
 canvas {
   border-radius: inherit;
 }
+
+/* ── Reader rendering of mail (voice card + reading view + lab) — docs/RENDERING.md §7.7 ── */
+.fm-reader p[data-kind='heading'] { font-weight: 600; color: var(--t1, rgba(255,255,255,.95)); font-size: 1.06em; margin-top: 6px; }
+.fm-reader p[data-kind='list_item'] { position: relative; padding-left: 20px; margin-bottom: 6px; }
+.fm-reader p[data-kind='list_item'] .fm-rmark { position: absolute; left: 2px; top: 0; color: var(--t3, rgba(255,255,255,.45)); font-variant-numeric: tabular-nums; }
+.fm-reader p[data-kind='note'] { color: var(--t3, rgba(255,255,255,.55)); font-style: italic; font-size: 0.94em; }
+.fm-reader p[data-kind='attachment'] { color: var(--t3, rgba(255,255,255,.5)); font-size: 14px; }
+.fm-reader p[data-kind='table'] { color: var(--t2, rgba(255,255,255,.75)); font-size: 0.94em; margin-bottom: 6px; }
+.fm-reader p[data-kind='image'] { color: var(--t3, rgba(255,255,255,.55)); font-size: 0.9em; }
+.fm-reader p[data-bare='1'] { margin: 0; height: 0; overflow: hidden; }
+.fm-reader .fm-rtable { position: relative; margin: 0 0 16px; }
+.fm-reader .fm-rtable-x { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.fm-reader .fm-rtable table { border-collapse: collapse; font-size: 13px; line-height: 18px; min-width: 60%; }
+.fm-reader .fm-rtable td { border-bottom: 1px solid rgba(255,255,255,.08); padding: 5px 12px 5px 0; vertical-align: top; color: var(--t2, rgba(255,255,255,.8)); }
+.fm-reader .fm-rtable td:last-child { padding-right: 4px; }
+.fm-reader .fm-rtable td.fm-rnum { text-align: right; font-variant-numeric: tabular-nums; }
+.fm-reader .fm-rtable tr.fm-rth td { color: var(--t3, rgba(255,255,255,.5)); font-weight: 600; }
+.fm-reader .fm-rimg { display: block; max-width: 100%; max-height: 40vh; width: auto; height: auto; border-radius: 8px; margin: 4px 0 6px; object-fit: contain; background: rgba(255,255,255,.04); }
+.fm-reader .fm-rimg.fm-rimg-sm { max-height: 120px; }
+/* the pictures an "N images." line counts: up to 40% of the viewport (reading view), ≈120 px thumbnails (card) */
+.fm-reader .fm-rpics { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 16px; }
+.fm-reader .fm-rpic { display: block; max-width: 100%; max-height: 40vh; width: auto; height: auto; border-radius: 8px; object-fit: contain; background: rgba(255,255,255,.04); }
+.fm-reader .fm-rpics:not(.fm-rpics-sm):has(.fm-rpic:nth-child(3)) .fm-rpic { max-width: calc(50% - 3px); max-height: 22vh; object-fit: cover; }
+.fm-reader .fm-rpics.fm-rpics-sm { flex-wrap: nowrap; overflow: hidden; margin-bottom: 10px; }
+.fm-reader .fm-rpics.fm-rpics-sm .fm-rpic { height: 120px; max-height: 120px; width: auto; max-width: 70%; flex: none; object-fit: cover; }
+/* a URL inside a sentence: its site as a chip (what the voice says: "a link to conf.example") */
+.fm-reader .fm-rlink { color: #7cb4ff; text-decoration: none; white-space: nowrap; font-size: 0.9em; padding: 0 5px; border: 1px solid rgba(124,180,255,.3); border-radius: 6px; }
+.fm-reader .fm-rlink:hover { border-color: rgba(124,180,255,.6); }
+/* an invitation's spoken note, shown as a compact invitation card (its sentences stay, unseen, for the highlight) */
+.fm-reader p[data-cal='1'] { font-style: normal; font-size: inherit; color: inherit; }
+.fm-reader .fm-rcal { display: block; padding: 10px 12px; border-radius: 12px; background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.1); line-height: 1.4; }
+.fm-reader .fm-rcal > span { display: block; }
+.fm-reader .fm-rcal > span > span { display: block; }
+.fm-reader .fm-rcal .fm-rcal-k { font-size: 11px; font-weight: 600; letter-spacing: .4px; text-transform: uppercase; color: var(--t3, rgba(255,255,255,.55)); }
+.fm-reader .fm-rcal .fm-rcal-k[data-canceled='1'] { color: #f87171; }
+.fm-reader .fm-rcal .fm-rcal-t { font-size: 16px; font-weight: 600; color: var(--t1, rgba(255,255,255,.95)); margin: 2px 0 4px; }
+.fm-reader .fm-rcal .fm-rcal-w { font-size: 14px; color: var(--t2, rgba(255,255,255,.85)); }
+.fm-reader .fm-rcal .fm-rcal-w .fm-rcal-dim { display: inline; color: var(--t3, rgba(255,255,255,.5)); }
+.fm-reader .fm-rcal .fm-rcal-m { font-size: 12.5px; color: var(--t3, rgba(255,255,255,.55)); margin-top: 2px; }
+.fm-reader .fm-rcal .fm-rcal-join { display: inline-flex; align-items: center; height: 30px; margin-top: 8px; padding: 0 14px; border-radius: 8px; background: rgba(124,180,255,.18); color: #a9cdff; font-size: 13px; font-weight: 500; }
+.fm-reader .fm-rsr { display: inline-block; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; vertical-align: top; }
+/* a one-time code: large, with Copy */
+.fm-reader p[data-code='1'] [data-s], .fm-reader .fm-rcode-v { font-size: 26px; line-height: 34px; font-weight: 700; letter-spacing: 3px; font-variant-numeric: tabular-nums; color: var(--t1, rgba(255,255,255,.95)); }
+.fm-reader .fm-rcode { display: flex; align-items: center; margin: -4px 0 14px; }
+.fm-reader .fm-rcopy { display: inline-flex; align-items: center; height: 28px; margin-left: 12px; padding: 0 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,.16); background: rgba(255,255,255,.06); color: var(--t2, rgba(255,255,255,.8)); font-size: 13px; font-weight: 500; letter-spacing: 0; line-height: 1; vertical-align: 6px; cursor: pointer; }
+.fm-reader .fm-rcopy:hover { border-color: rgba(255,255,255,.3); }
+/* plain-text mail in the thread view (§7.6): links look like links (Tailwind's preflight makes them plain text) */
+.fm-plain a { color: #7cb4ff; text-decoration: underline; text-underline-offset: 2px; text-decoration-thickness: 1px; }
+/* the thread view's message card (ProfessionalEmailRenderer): 12 px padding on a phone (more room for the text) */
+@media (max-width: 639.98px) { .fm-msg-card { padding: 12px !important; } }
+/* designed mail full-bleed on a phone (EmailFrame bleeds the card it sits in): the card's chrome goes, so its
+   calendar card, the paper and the Copy / Listen bar share one left edge */
+[data-fm-bleed-host][data-bleed] { background: transparent !important; padding: 0 !important; border: 0 !important; border-radius: 0 !important; }

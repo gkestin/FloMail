@@ -8,6 +8,7 @@ import { cleanSubject, displayName, sameEmail, spokenSubject } from '@/lib/intel
 import { spokenDay } from './mail-dates';
 import { numberWord } from './speech-policy';
 import { clipText, messageBodyText, plainLabel, sentMessages, stripQuotedAndSignature } from './text';
+import { readerText as mailReaderText } from '@/lib/mail/text';
 import type { BriefItem, EmailSummary, SummarySentence, ThreadReadState } from './types';
 
 /** Moved to text.ts (shared with the client through read-plan.ts); re-exported for existing importers. */
@@ -71,9 +72,17 @@ export function readStateOf(thread: Pick<EmailThread, 'messages'>, userEmail: st
   return { seen: fresh.length === 0, newCount: fresh.length, ...(lastReadAt ? { lastReadAt } : {}), newIds: fresh.map((m) => m.id) };
 }
 
-/** A message as the summarizer and the quote check see it: the reader text (read-plan.ts messageBlocks). */
-export function readerText(m: Pick<EmailMessage, 'body' | 'bodyHtml'>): string {
-  return stripQuotedAndSignature(messageBodyText(m)).trim();
+/**
+ * A message as the summarizer and the quote check see it: the reader text — the mail pipeline's own
+ * (src/lib/mail/text.ts, the same analysis as read-plan.ts and the reader views): body and forwards, no
+ * quoted history, signature, footers, stylesheet text or tracking URLs, none of the agent text's markup.
+ */
+export function readerText(m: Pick<EmailMessage, 'body' | 'bodyHtml'> & Partial<Pick<EmailMessage, 'id' | 'subject' | 'from' | 'listUnsubscribe'>>): string {
+  try {
+    return mailReaderText(m).trim();
+  } catch {
+    return stripQuotedAndSignature(messageBodyText(m)).trim();
+  }
 }
 
 /** Id of the newest real message: the key an intro is cached under. */

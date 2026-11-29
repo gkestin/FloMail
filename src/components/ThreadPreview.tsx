@@ -5,17 +5,14 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { ChevronDown, ChevronUp, Mail, Maximize2, Minimize2, GripHorizontal, Inbox, Send, Star, FolderOpen, Clock, Shield, ShieldOff, Paperclip, Download, FileText, Image as ImageIcon, Film, Music, FileArchive, FileCode, File, X, Copy, Check } from 'lucide-react';
 import { EmailThread, EmailMessage } from '@/types';
 import { ProfessionalEmailRenderer } from './ProfessionalEmailRenderer';
-import { isHtmlContent, normalizeEmailPlainText, stripBasicHtml } from './EmailHtmlViewer';
-import { getDisplayContent } from '@/lib/email-content-parser';
-import { getMessageBodyClass, getMetadataClass, getQuotedContentClass } from '@/lib/email-styles';
 import { UnsubscribeButton } from './UnsubscribeButton';
-import Linkify from 'linkify-react';
 
 import { Attachment } from '@/types';
 import { useAuth } from '@/contexts/AuthContext';
 import { getAttachment } from '@/lib/gmail';
 import { formatFileSize } from '@/lib/email-parsing';
 import { TTSController } from './TTSController';
+import { previewText } from '@/lib/mail/text';
 
 
 // Get appropriate icon for attachment type
@@ -1356,7 +1353,8 @@ function MessageItem({
 }) {
   const senderName = message.from.name || message.from.email.split('@')[0];
   const senderInitial = senderName.charAt(0).toUpperCase();
-  const hasAttachments = message.hasAttachments || (message.attachments && message.attachments.length > 0);
+  const listedAttachments = (message.attachments || []).filter((a) => !a.inline);
+  const hasAttachments = message.hasAttachments || listedAttachments.length > 0;
   
   // Check if this message is a draft
   const isDraft = message.labels?.includes('DRAFT');
@@ -1402,15 +1400,12 @@ function MessageItem({
               <Paperclip className="w-3 h-3" style={{ color: 'var(--text-muted)' }} />
             )}
           </div>
-          {!isExpanded && (() => {
-            // Use our parser to get clean preview text
-            const { content } = getDisplayContent(message);
-            return (
-              <p className="text-xs truncate mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-                {message.snippet || content.slice(0, 100)}
-              </p>
-            );
-          })()}
+          {!isExpanded && (
+            // Gmail's snippet, else the sender's own words from the mail pipeline (never the raw body)
+            <p className="text-xs truncate mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+              {message.snippet || previewText(message, 100)}
+            </p>
+          )}
         </div>
 
         {/* Expand indicator */}
@@ -1430,11 +1425,12 @@ function MessageItem({
             animate={{ height: 'auto', opacity: 1 }}
             exit={{ height: 0, opacity: 0 }}
             transition={{ duration: 0.15 }}
-            className="overflow-hidden"
+            // clip only vertically (the expand animation): designed mail goes full-bleed on phones (EmailFrame)
+            style={{ overflowX: 'visible', overflowY: 'clip' }}
           >
-            <div className="pl-11 pb-3">
-              {/* Recipients info - inline, minimal */}
-              <div className="text-xs mb-1.5 flex items-center gap-2 flex-wrap" style={{ color: 'var(--text-muted)' }}>
+            <div className="pb-3">
+              {/* Recipients info - inline, minimal (the header: indented under the sender's name) */}
+              <div className="pl-11 text-xs mb-1.5 flex items-center gap-2 flex-wrap" style={{ color: 'var(--text-muted)' }}>
                 <span>
                   To: {message.to.map((t) => t.email).join(', ')}
                   {message.cc && message.cc.length > 0 && (
@@ -1464,6 +1460,8 @@ function MessageItem({
                 )}
               </div>
 
+              {/* On a phone only the header is indented: the body uses the 16 px margin (≈330 px of text, not 280) */}
+              <div className="sm:pl-11">
               {/* Edit Draft button at top for drafts */}
               {isDraft && onEditDraft && (
                 <div className="mb-3">
@@ -1483,20 +1481,22 @@ function MessageItem({
                   message={message}
                   onNextEmail={onNextEmail}
                   onPreviousEmail={onPreviousEmail}
+                  getAccessToken={getAccessToken}
                 />
               </div>
 
               {/* Attachments section */}
-              {message.attachments && message.attachments.length > 0 && (
+              {/* images the body shows inline are not listed (as in Gmail) */}
+              {listedAttachments.length > 0 && (
                 <div className="mt-3 pt-3" style={{ borderTop: '1px solid var(--border-subtle)' }}>
                   <div className="flex items-center gap-1.5 mb-2">
                     <Paperclip className="w-3.5 h-3.5" style={{ color: 'var(--text-muted)' }} />
                     <span className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
-                      {message.attachments.length} attachment{message.attachments.length > 1 ? 's' : ''}
+                      {listedAttachments.length} attachment{listedAttachments.length > 1 ? 's' : ''}
                     </span>
                   </div>
                   <div className="flex flex-wrap gap-2">
-                    {message.attachments.map((att) => (
+                    {listedAttachments.map((att) => (
                       <AttachmentItem 
                         key={att.id} 
                         attachment={att} 
@@ -1520,6 +1520,7 @@ function MessageItem({
                   </button>
                 </div>
               )}
+              </div>
             </div>
           </motion.div>
         )}

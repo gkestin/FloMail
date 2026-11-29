@@ -1,7 +1,9 @@
 import { EmailMessage, EmailThread, EmailDraft, EmailAddress, DraftAttachment } from '@/types';
 import { createMimeMessage } from 'mimetext';
-import { parseFrom, parseAddressList, wasSentWithTLS, getListUnsubscribeAction } from './email-parsing';
+import { parseFrom, parseAddressList, getListUnsubscribeAction } from './email-parsing';
 import type { ListUnsubscribeAction } from './mail-driver/types';
+import { decodeHtmlEntities, parseGmailMessage } from './mail/gmail-message';
+import { base64UrlToBytes, decodeBytes } from './mail/mime';
 
 const GMAIL_API_BASE = 'https://gmail.googleapis.com/gmail/v1/users/me';
 
@@ -9,36 +11,9 @@ const GMAIL_API_BASE = 'https://gmail.googleapis.com/gmail/v1/users/me';
 // HTML ENTITY DECODING
 // ============================================================================
 
-/**
- * Decode HTML entities in text (used for snippets from Gmail API)
- */
-export function decodeHtmlEntities(text: string): string {
-  if (!text) return '';
-  let decoded = text;
-  // Named entities
-  decoded = decoded.replace(/&nbsp;/gi, ' ');
-  decoded = decoded.replace(/&amp;/gi, '&');
-  decoded = decoded.replace(/&lt;/gi, '<');
-  decoded = decoded.replace(/&gt;/gi, '>');
-  decoded = decoded.replace(/&quot;/gi, '"');
-  decoded = decoded.replace(/&#39;/gi, "'");
-  decoded = decoded.replace(/&apos;/gi, "'");
-  decoded = decoded.replace(/&ndash;/gi, '\u2013');
-  decoded = decoded.replace(/&mdash;/gi, '\u2014');
-  decoded = decoded.replace(/&lsquo;/gi, '\u2018');
-  decoded = decoded.replace(/&rsquo;/gi, '\u2019');
-  decoded = decoded.replace(/&ldquo;/gi, '\u201C');
-  decoded = decoded.replace(/&rdquo;/gi, '\u201D');
-  decoded = decoded.replace(/&hellip;/gi, '\u2026');
-  decoded = decoded.replace(/&copy;/gi, '\u00A9');
-  decoded = decoded.replace(/&reg;/gi, '\u00AE');
-  decoded = decoded.replace(/&trade;/gi, '\u2122');
-  // Numeric entities (decimal)
-  decoded = decoded.replace(/&#(\d+);/gi, (_, num) => String.fromCharCode(parseInt(num, 10)));
-  // Numeric entities (hex)
-  decoded = decoded.replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
-  return decoded;
-}
+// decodeHtmlEntities and parseGmailMessage live in ./mail/gmail-message (pure, no mimetext) and are
+// re-exported here for existing imports.
+export { decodeHtmlEntities, parseGmailMessage };
 
 // Re-export list unsubscribe utilities for use in components
 export { getListUnsubscribeAction };
@@ -258,49 +233,6 @@ function decodeBase64Url(str: string): string {
   } catch {
     return atob(base64);
   }
-}
-
-// Helper to convert HTML to plain text while preserving structure
-function convertHtmlToPlainText(html: string): string {
-  if (!html) return '';
-
-  let text = html;
-
-  // Convert <br> tags to newlines
-  text = text.replace(/<br\s*\/?>/gi, '\n');
-
-  // Convert </p>, </div>, </li> to newlines for block elements
-  text = text.replace(/<\/(p|div|li|h[1-6])>/gi, '\n');
-
-  // Convert </td> to tab for table cells
-  text = text.replace(/<\/td>/gi, '\t');
-
-  // Convert </tr> to newline for table rows
-  text = text.replace(/<\/tr>/gi, '\n');
-
-  // Remove remaining HTML tags
-  text = text.replace(/<[^>]*>/g, '');
-
-  // Decode HTML entities
-  text = text.replace(/&nbsp;/gi, ' ');
-  text = text.replace(/&amp;/gi, '&');
-  text = text.replace(/&lt;/gi, '<');
-  text = text.replace(/&gt;/gi, '>');
-  text = text.replace(/&quot;/gi, '"');
-  text = text.replace(/&#39;/gi, "'");
-  text = text.replace(/&apos;/gi, "'");
-
-  // Decode numeric entities
-  text = text.replace(/&#(\d+);/gi, (match, num) => String.fromCharCode(parseInt(num, 10)));
-  text = text.replace(/&#x([0-9a-f]+);/gi, (match, hex) => String.fromCharCode(parseInt(hex, 16)));
-
-  // Clean up excessive whitespace but preserve structure
-  text = text.replace(/\n{3,}/g, '\n\n'); // Limit to max 2 newlines
-  text = text.replace(/[ \t]+/g, ' '); // Collapse spaces and tabs
-  text = text.replace(/\n[ \t]+/g, '\n'); // Remove leading spaces on lines
-  text = text.replace(/[ \t]+\n/g, '\n'); // Remove trailing spaces on lines
-
-  return text.trim();
 }
 
 // Helper to extract body from message parts
@@ -545,6 +477,25 @@ async function fetchThreadMetadata(accessToken: string, threadId: string): Promi
   };
 }
 
+/**
+ * Google Calendar invitations carry their ICS as a part Gmail does not inline (a few KB, fetched by
+ * attachmentId). Without it there is no invitation card and the voice can't say what and when.
+ * Best effort, at most 3 per thread, never fails the thread.
+ */
+async function loadCalendarParts(accessToken: string, messages: EmailMessage[]): Promise<void> {
+  const want = messages.filter((m) => m.calendarAttachmentId && !m.calendar).slice(-3);
+  await Promise.allSettled(
+    want.map(async (m) => {
+      const res = await fetch(`${GMAIL_API_BASE}/messages/${m.id}/attachments/${m.calendarAttachmentId}`, { headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(3000) });
+      if (!res.ok || Number(res.headers.get('content-length') || 0) > 400_000) return;
+      const body = (await res.json()) as { data?: string; size?: number };
+      if (!body.data || (body.size ?? 0) > 256_000) return;
+      const text = decodeBytes(base64UrlToBytes(body.data), 'utf-8');
+      if (/BEGIN:VCALENDAR/i.test(text)) m.calendar = text;
+    }),
+  );
+}
+
 // Fetch single thread with all messages
 export async function fetchThread(accessToken: string, threadId: string): Promise<EmailThread> {
   const response = await fetch(`${GMAIL_API_BASE}/threads/${threadId}?format=full`, {
@@ -560,76 +511,14 @@ export async function fetchThread(accessToken: string, threadId: string): Promis
   const participants = new Map<string, EmailAddress>();
 
   for (const msg of data.messages || []) {
-    const headers = msg.payload?.headers || [];
-    const { text, html } = extractBody(msg.payload);
-    
-    // Use improved email parsing from email-parsing module
-    const fromHeader = getHeader(headers, 'From');
-    const parsedFrom = parseFrom(fromHeader);
-    const from: EmailAddress = { name: parsedFrom.name || undefined, email: parsedFrom.email };
-    
-    const toRaw = getHeader(headers, 'To');
-    const parsedTo = parseAddressList(toRaw);
-    const to: EmailAddress[] = parsedTo.map(p => ({ name: p.name || undefined, email: p.email }));
-    
-    const ccRaw = getHeader(headers, 'Cc');
-    const parsedCc = ccRaw ? parseAddressList(ccRaw) : [];
-    const cc: EmailAddress[] | undefined = parsedCc.length > 0 
-      ? parsedCc.map(p => ({ name: p.name || undefined, email: p.email })) 
-      : undefined;
-    
-    const bccRaw = getHeader(headers, 'Bcc');
-    const parsedBcc = bccRaw ? parseAddressList(bccRaw) : [];
-    const bcc: EmailAddress[] | undefined = parsedBcc.length > 0
-      ? parsedBcc.map(p => ({ name: p.name || undefined, email: p.email }))
-      : undefined;
-
+    const message = parseGmailMessage(msg);
     // Track participants
-    if (from.email) participants.set(from.email, from);
-    to.forEach((t) => participants.set(t.email, t));
-    cc?.forEach((c) => participants.set(c.email, c));
-
-    // Extract attachment details
-    const attachments = extractAttachments(msg.payload);
-    
-    // Extract additional headers for advanced features
-    const replyTo = getHeader(headers, 'Reply-To') || undefined;
-    const inReplyTo = getHeader(headers, 'In-Reply-To') || undefined;
-    const references = getHeader(headers, 'References') || undefined;
-    const listUnsubscribe = getHeader(headers, 'List-Unsubscribe') || undefined;
-    const listUnsubscribePost = getHeader(headers, 'List-Unsubscribe-Post') || undefined;
-    
-    // Check TLS status from Received headers
-    const receivedHeaders = headers
-      .filter((h: { name: string; value: string }) => h.name.toLowerCase() === 'received')
-      .map((h: { name: string; value: string }) => h.value);
-    const tls = wasSentWithTLS(receivedHeaders);
-    
-    messages.push({
-      id: msg.id,
-      threadId: msg.threadId,
-      messageId: getHeader(headers, 'Message-ID') || getHeader(headers, 'Message-Id'),
-      snippet: decodeHtmlEntities(msg.snippet || ''),
-      subject: getHeader(headers, 'Subject'),
-      from,
-      to,
-      cc,
-      bcc,
-      replyTo,
-      date: getHeader(headers, 'Date'),
-      body: text || convertHtmlToPlainText(html),
-      bodyHtml: html || undefined,
-      isRead: !msg.labelIds?.includes('UNREAD'),
-      labels: msg.labelIds || [],
-      hasAttachments: attachments.length > 0,
-      attachments: attachments.length > 0 ? attachments : undefined,
-      inReplyTo,
-      references,
-      listUnsubscribe,
-      listUnsubscribePost,
-      tls,
-    });
+    if (message.from.email) participants.set(message.from.email, message.from);
+    message.to.forEach((t) => participants.set(t.email, t));
+    message.cc?.forEach((c) => participants.set(c.email, c));
+    messages.push(message);
   }
+  await loadCalendarParts(accessToken, messages);
 
   const lastMessage = messages[messages.length - 1];
 
@@ -1408,17 +1297,17 @@ export async function getDraftForThread(accessToken: string, threadId: string): 
               const htmlPart = payload.parts.find((p: any) => p.mimeType === 'text/html');
               
               if (textPart?.body?.data) {
-                const rawText = atob(textPart.body.data.replace(/-/g, '+').replace(/_/g, '/'));
+                const rawText = decodeBase64Url(textPart.body.data);
                 // Even plain text might have HTML entities, decode them
                 body = decodeHtmlEntities(rawText);
               } else if (htmlPart?.body?.data) {
                 // Convert HTML to plain text for editing
-                const html = atob(htmlPart.body.data.replace(/-/g, '+').replace(/_/g, '/'));
+                const html = decodeBase64Url(htmlPart.body.data);
                 body = htmlToPlainText(html);
               }
             } else if (payload.body?.data) {
               // Simple message body - might be HTML or plain text
-              const rawBody = atob(payload.body.data.replace(/-/g, '+').replace(/_/g, '/'));
+              const rawBody = decodeBase64Url(payload.body.data);
               // Check if it looks like HTML
               if (rawBody.includes('<') && rawBody.includes('>')) {
                 body = htmlToPlainText(rawBody);

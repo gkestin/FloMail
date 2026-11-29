@@ -340,6 +340,52 @@
   margin-left: 0;
   margin-right: -10px;
 }
+/* "Original": a quiet button (icon + hairline outline), visibly a control but never the emphasized one */
+.origBtn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  flex: none;
+  padding: 0 11px 0 9px !important;
+  border: 1px solid var(--border-2) !important;
+  border-radius: 8px;
+  font-size: 13px !important;
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--t2) !important;
+  transition: background-color 100ms linear;
+}
+.origBtn:hover:not(:disabled) {
+  background: var(--bg-raised) !important;
+}
+.origBtn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+/* what the plan left out ("Earlier messages ›", "Signature ›"): one muted line after the message */
+.skipRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 2px 0 12px;
+}
+.skipChip {
+  min-height: 28px;
+  padding: 0 10px !important;
+  border-radius: 8px;
+  background: var(--bg-raised) !important;
+  border: 1px solid var(--border) !important;
+  font-size: 12px !important;
+  color: var(--t3) !important;
+}
+.skipChip:hover {
+  color: var(--t2) !important;
+}
+/* images-only mail: the sender's preheader stands in for the text (shown, not read) */
+.preheader {
+  color: var(--t2);
+}
 .earlier {
   margin-top: 6px;
   display: flex;
@@ -937,6 +983,24 @@
 .bodyDim p:not([data-state='marked']) {
   opacity: 0.75;
 }
+/* a table block: its spoken rows are the highlight targets; the block's side bar runs along the table */
+.body p[data-state='active'] + :global(.fm-rtable)::before,
+.body p[data-state='marked'] + :global(.fm-rtable)::before {
+  content: '';
+  position: absolute;
+  left: -12px;
+  top: 4px;
+  bottom: 4px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--accent-70);
+}
+.body p[data-state='marked'] + :global(.fm-rtable)::before {
+  background: var(--mark-bar);
+}
+.bodyDim p:not([data-state='marked']) + :global(.fm-rtable) {
+  opacity: 0.75;
+}
 .aside {
   margin: -4px 0 18px;
   padding: 12px 14px;
@@ -1504,7 +1568,7 @@
   padding-left: 18px;
 }
 .body p[data-kind='list_item']::after {
-  content: '•';
+  content: none;
   position: absolute;
   left: 4px;
   top: 0;

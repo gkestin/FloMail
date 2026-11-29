@@ -1,0 +1,32 @@
+MIME-Version: 1.0
+From: Ravi Patel <ravi.patel@corp.example>
+To: greg@example.com
+Subject: FW: Signed agreement
+Date: Wed, 25 Nov 2026 09:00:00 +0000
+Message-ID: <rfc20@fixtures.flomail.test>
+Content-Type: multipart/mixed; boundary="----=_fm_mixed_10"
+
+------=_fm_mixed_10
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+Greg, see the attached message from Legal.
+
+Ravi
+------=_fm_mixed_10
+Content-Type: message/rfc822; name="Signed agreement.eml"
+Content-Disposition: attachment; filename="Signed agreement.eml"
+
+MIME-Version: 1.0
+From: Legal Team <legal@corp.example>
+To: Ravi Patel <ravi.patel@corp.example>
+Subject: Signed agreement
+Date: Tue, 24 Nov 2026 17:00:00 +0000
+Message-ID: <inner20@fixtures.flomail.test>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+Ravi, the countersigned agreement is attached for your records.
+
+Legal
+------=_fm_mixed_10--

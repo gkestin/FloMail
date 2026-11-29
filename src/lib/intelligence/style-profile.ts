@@ -11,7 +11,8 @@
 import 'server-only';
 import type Anthropic from '@anthropic-ai/sdk';
 import { adminDb } from '@/lib/server/firebase-admin';
-import { extractTextFromHtml, stripQuotedAndSignature } from '@/lib/agent/text';
+import { stripQuotedAndSignature } from '@/lib/agent/text';
+import { parseGmailMessage } from '@/lib/mail/gmail-message';
 import { listMessageIds, pacedMap } from './gmail-lite';
 import { parseFrom, parseAddressList } from '@/lib/email-parsing';
 import { DEFAULT_MODEL, structuredCall } from './llm';
@@ -56,24 +57,13 @@ interface GmailFullMessage {
   payload?: GmailPart;
 }
 
-function decodeBase64Url(str: string): string {
-  const b64 = str.replace(/-/g, '+').replace(/_/g, '/');
-  return Buffer.from(b64, 'base64').toString('utf8');
-}
-
-function extractBodyText(payload: GmailPart | undefined): string {
-  if (!payload) return '';
-  let text = '';
-  let html = '';
-  const walk = (p: GmailPart): void => {
-    if (p.body?.data && !p.filename) {
-      if (p.mimeType === 'text/plain' && !text) text = decodeBase64Url(p.body.data);
-      else if (p.mimeType === 'text/html' && !html) html = decodeBase64Url(p.body.data);
-    }
-    for (const sub of p.parts || []) walk(sub);
-  };
-  walk(payload);
-  return text || extractTextFromHtml(html);
+/**
+ * The text of a sent message through the app's one MIME parser (charsets, multipart, attachments —
+ * docs/RENDERING.md §4.1): its text/plain part, else its HTML as text.
+ */
+function extractBodyText(message: GmailFullMessage): string {
+  if (!message.payload) return '';
+  return parseGmailMessage(message).body || '';
 }
 
 function headerValue(payload: GmailPart | undefined, name: string): string {
@@ -114,7 +104,7 @@ export async function collectSentSamples(options: {
   for (const m of messages) {
     const from = parseFrom(headerValue(m.payload, 'From'));
     if (from.email && from.email.toLowerCase() !== options.userEmail.toLowerCase()) continue;
-    const raw = extractBodyText(m.payload);
+    const raw = extractBodyText(m);
     const fresh = stripQuotedAndSignature(raw).replace(/\r/g, '').replace(/\n{3,}/g, '\n\n').trim();
     if (fresh.length < 20) continue;
     const to = parseAddressList(headerValue(m.payload, 'To')).map((p) => p.name || p.email).filter(Boolean).join(', ');

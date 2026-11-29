@@ -3,6 +3,17 @@ import { EmailThread, AIDraftingPreferences } from '@/types';
 import { requireUser, errorResponse } from '@/lib/server/auth';
 import { webSearch, formatWebSearchForLlm } from '@/lib/server/web-search';
 import { browseUrl, formatBrowseForLlm } from '@/lib/server/browse';
+import { parseGmailMessage } from '@/lib/mail/gmail-message';
+import { messageBodyText } from '@/lib/agent/text';
+
+/** A Gmail format=full message as the model reads it: the app's one MIME parser and mail pipeline (docs/RENDERING.md §6.3). */
+function mailText(message: Parameters<typeof parseGmailMessage>[0]): string {
+  try {
+    return messageBodyText(parseGmailMessage(message));
+  } catch {
+    return message?.snippet || '';
+  }
+}
 
 // Stream event types
 export type StreamEventType = 
@@ -85,67 +96,8 @@ async function executeBrowseUrl(url: string): Promise<string> {
 }
 
 // Helper to decode base64url encoded content
-function decodeBase64Url(str: string): string {
-  const base64 = str.replace(/-/g, '+').replace(/_/g, '/');
-  try {
-    return decodeURIComponent(
-      atob(base64)
-        .split('')
-        .map((c) => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2))
-        .join('')
-    );
-  } catch {
-    try {
-      return atob(base64);
-    } catch {
-      return str;
-    }
-  }
-}
 
 // Helper to extract body from Gmail message payload
-function extractEmailBody(payload: any): string {
-  let text = '';
-  let html = '';
-
-  if (payload.body?.data) {
-    const decoded = decodeBase64Url(payload.body.data);
-    if (payload.mimeType === 'text/html') {
-      html = decoded;
-    } else {
-      text = decoded;
-    }
-  }
-
-  if (payload.parts) {
-    for (const part of payload.parts) {
-      if (part.mimeType === 'text/plain' && part.body?.data) {
-        text = decodeBase64Url(part.body.data);
-      } else if (part.mimeType === 'text/html' && part.body?.data) {
-        html = decodeBase64Url(part.body.data);
-      } else if (part.parts) {
-        const nested = extractEmailBody(part);
-        if (!text && nested) text = nested;
-      }
-    }
-  }
-
-  if (text) return text;
-  if (html) {
-    return html
-      .replace(/<style[^>]*>[\s\S]*?<\/style>/gi, '')
-      .replace(/<script[^>]*>[\s\S]*?<\/script>/gi, '')
-      .replace(/<[^>]+>/g, ' ')
-      .replace(/&nbsp;/g, ' ')
-      .replace(/&amp;/g, '&')
-      .replace(/&lt;/g, '<')
-      .replace(/&gt;/g, '>')
-      .replace(/&quot;/g, '"')
-      .replace(/\s+/g, ' ')
-      .trim();
-  }
-  return '';
-}
 
 // Rough token estimation (4 chars ≈ 1 token)
 function estimateTokens(text: string): number {
@@ -251,7 +203,7 @@ async function executeEmailSearch(query: string, accessToken: string, maxResults
           const snippet = message.snippet || '';
           
           // Extract and truncate body
-          let body = extractEmailBody(message.payload);
+          let body = mailText(message);
           if (body.length > MAX_BODY_PER_MESSAGE) {
             body = body.slice(0, MAX_BODY_PER_MESSAGE) + '... [truncated]';
           }

@@ -1,6 +1,7 @@
 import OpenAI from 'openai';
 import { EmailThread, EmailDraft, AIDraftingPreferences } from '@/types';
 import { getOpenAITools, parseToolCalls, ToolCall } from './agent-tools';
+import { messageBodyText } from './agent/text';
 
 // Initialize OpenAI client (server-side only)
 function getOpenAIClient() {
@@ -121,7 +122,7 @@ To: ${msg.to.map(t => t.email).join(', ')}
 Date: ${new Date(msg.date).toLocaleString()}
 Subject: ${msg.subject}
 
-${msg.body}`;
+${messageBodyText(msg)}`;
   });
 
   const folderName = FOLDER_NAMES[folder] || folder;

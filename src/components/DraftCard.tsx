@@ -8,8 +8,7 @@ import { EmailDraft, DraftAttachment, EmailDraftType, EmailThread, EmailMessage 
 import { buildReplyQuote, computeReplyAllRecipients } from '@/lib/agent-tools';
 import { formatFileSize, getFileIcon as getFileIconType } from '@/lib/email-parsing';
 import { ProfessionalEmailRenderer } from './ProfessionalEmailRenderer';
-import { stripBasicHtml } from './EmailHtmlViewer';
-import Linkify from 'linkify-react';
+import { previewText as mailPreview } from '@/lib/mail/text';
 
 // Format date for message display
 function formatMessageDate(dateString: string): string {
@@ -115,8 +114,7 @@ function ThreadMessagePreview({ message, isLast }: { message: EmailMessage; isLa
   const senderInitial = senderName.charAt(0).toUpperCase();
 
   // Get preview text
-  const previewText = message.snippet ||
-    (message.bodyHtml ? stripBasicHtml(message.bodyHtml).slice(0, 150) : (message.body || '').slice(0, 150));
+  const previewText = message.snippet || mailPreview(message, 150);
   
   return (
     <div 

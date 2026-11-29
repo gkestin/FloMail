@@ -501,6 +501,17 @@
   border-radius: 2px;
   background: var(--accent-70);
 }
+/* after the body (outside the dimmed [data-doc-body]): what the read left out, and the email as designed */
+.ebodyAfter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0 4px;
+}
+.ebodyAfter > div {
+  margin: 0;
+}
 .ebodyPreview {
   max-height: 240px;
   overflow: hidden;

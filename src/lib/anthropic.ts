@@ -1,6 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { EmailThread, AIDraftingPreferences } from '@/types';
 import { getAnthropicTools, parseToolCalls, ToolCall } from './agent-tools';
+import { messageBodyText } from './agent/text';
 
 // Status messages for different tool calls
 const TOOL_STATUS_MESSAGES: Record<string, string> = {
@@ -129,57 +130,6 @@ const FOLDER_NAMES: Record<string, string> = {
   archive: 'Archive',
 };
 
-// Extract readable text from HTML more robustly than convertHtmlToPlainText
-// Handles complex table-based layouts (e.g., Outlook emails with nested tables)
-function extractTextFromHtml(html: string): string {
-  if (!html) return '';
-
-  let text = html;
-
-  // Remove style and script blocks entirely
-  text = text.replace(/<style[^>]*>[\s\S]*?<\/style>/gi, '');
-  text = text.replace(/<script[^>]*>[\s\S]*?<\/script>/gi, '');
-
-  // Convert <br> tags to newlines
-  text = text.replace(/<br\s*\/?>/gi, '\n');
-
-  // Convert block-level closing tags to newlines
-  text = text.replace(/<\/(p|div|li|h[1-6]|blockquote|section|article|header|footer)>/gi, '\n');
-
-  // Convert </td> to tab and </tr> to newline for table cells
-  text = text.replace(/<\/td>/gi, '\t');
-  text = text.replace(/<\/tr>/gi, '\n');
-
-  // Remove all remaining HTML tags
-  text = text.replace(/<[^>]*>/g, '');
-
-  // Decode HTML entities
-  text = text.replace(/&nbsp;/gi, ' ');
-  text = text.replace(/&amp;/gi, '&');
-  text = text.replace(/&lt;/gi, '<');
-  text = text.replace(/&gt;/gi, '>');
-  text = text.replace(/&quot;/gi, '"');
-  text = text.replace(/&#39;/gi, "'");
-  text = text.replace(/&apos;/gi, "'");
-  text = text.replace(/&zwnj;/gi, '');
-  text = text.replace(/&zwj;/gi, '');
-  text = text.replace(/&#\d+;/gi, (match) => {
-    const num = parseInt(match.replace(/&#|;/g, ''), 10);
-    return num > 0 ? String.fromCharCode(num) : '';
-  });
-  text = text.replace(/&#x[0-9a-f]+;/gi, (match) => {
-    const num = parseInt(match.replace(/&#x|;/g, ''), 16);
-    return num > 0 ? String.fromCharCode(num) : '';
-  });
-
-  // Clean up excessive whitespace while preserving paragraph structure
-  text = text.replace(/\t+/g, ' '); // tabs to spaces
-  text = text.replace(/ +/g, ' '); // collapse multiple spaces
-  text = text.replace(/\n\s*\n\s*\n/g, '\n\n'); // max 2 consecutive newlines
-
-  return text.trim();
-}
-
 // Check if an email address belongs to the user (case-insensitive)
 function isUserEmail(email: string, userEmail?: string): boolean {
   if (!userEmail) return false;
@@ -193,17 +143,9 @@ function buildEmailContext(thread: EmailThread, folder: string = 'inbox', userEm
     const isFromUser = isUserEmail(msg.from.email, userEmail);
     const fromLabel = isFromUser ? '[YOU] ' : '';
 
-    // Use body, but if it's very short compared to bodyHtml, extract text from HTML
-    // This handles complex table-based HTML emails (e.g., Outlook) where
-    // convertHtmlToPlainText might lose content
-    let bodyText = msg.body || '';
-    if (msg.bodyHtml) {
-      const htmlText = extractTextFromHtml(msg.bodyHtml);
-      // Use the HTML-extracted text if it's significantly longer (more content recovered)
-      if (htmlText.length > bodyText.length * 1.5 || bodyText.length < 50) {
-        bodyText = htmlText;
-      }
-    }
+    // The same text the v2 brain and voice give the model (docs/RENDERING.md §6.3): what the reader sees,
+    // structure as light markdown, link hosts, hidden text and boilerplate left out.
+    const bodyText = messageBodyText(msg);
 
     // Build recipient info including CC
     const toLine = `To: ${msg.to.map(t => t.email).join(', ')}`;

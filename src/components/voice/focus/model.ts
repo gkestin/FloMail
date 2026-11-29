@@ -7,7 +7,7 @@ import type { EmailDraft, EmailMessage, EmailThread } from '@/types';
 import type { ItemHeader } from '@/lib/agent/types';
 import { buildReadPlan, type ReadPlan } from '@/lib/agent/read-plan';
 import type { VoiceCard } from '@/lib/agent/view-model';
-import { messageBodyText, stripQuotedAndSignature } from '@/lib/agent/text';
+import { readerText } from '@/lib/mail/text';
 
 /** Average speaking rate the "Read · 25 s" estimate uses (words per minute at 1.0×). */
 export const READ_WPM = 165;
@@ -76,6 +76,33 @@ export interface CardModel {
   snippetOnly: boolean;
   /** A web page (the page card / its reading view), not an email. */
   page?: boolean;
+  /** The latest message in full (for "Original": the email as designed). */
+  latest?: EmailMessage;
+}
+
+/**
+ * The listener's zone as the voice client sends it to /api/agent/turn (agent-client.ts userTz), so the
+ * card's local plan says invitation times like the server's plan and both hash the same.
+ */
+export function listenerTz(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  } catch {
+    return 'UTC';
+  }
+}
+
+/**
+ * A message's own words for display — the earlier-message rows, the card's fallback paragraphs: the
+ * reader text (body + forwarded parts; no quoted history, signature or footers, and none of the agent
+ * text's markup such as "### …" or "[button: … → host]"). '' when there is none (or it cannot be had).
+ */
+export function displayText(m: EmailMessage): string {
+  try {
+    return readerText(m).trim();
+  } catch {
+    return '';
+  }
 }
 
 function sentMessagesOf(thread: EmailThread | undefined): EmailMessage[] {
@@ -84,7 +111,7 @@ function sentMessagesOf(thread: EmailThread | undefined): EmailMessage[] {
 }
 
 /** Everything the card shows, from the reducer's card (server `item`) and whatever thread data the app holds. */
-export function cardModel(threadId: string, card: VoiceCard | null, thread: EmailThread | undefined, listThread: EmailThread | undefined, now = Date.now()): CardModel {
+export function cardModel(threadId: string, card: VoiceCard | null, thread: EmailThread | undefined, listThread: EmailThread | undefined, now = Date.now(), tz = listenerTz()): CardModel {
   const header = card?.header ?? null;
   const messages = sentMessagesOf(thread ?? listThread);
   const latest = messages[messages.length - 1];
@@ -93,12 +120,12 @@ export function cardModel(threadId: string, card: VoiceCard | null, thread: Emai
   let plan: ReadPlan | null = null;
   let paragraphs: string[] = [];
   if (full && thread) {
-    plan = buildReadPlan(thread);
+    plan = buildReadPlan(thread, { tz });
     const m = plan.messages[0];
     paragraphs = m ? m.blocks.filter((b) => b.kind === 'paragraph').map((b) => b.sentences.join(' ')) : [];
   }
   if (!paragraphs.length) {
-    const raw = latest ? stripQuotedAndSignature(messageBodyText(latest)).trim() : '';
+    const raw = latest ? displayText(latest) : '';
     const text = raw || header?.snippet || latest?.snippet || thread?.snippet || listThread?.snippet || '';
     paragraphs = text
       .split(/\n\s*\n/)
@@ -128,6 +155,7 @@ export function cardModel(threadId: string, card: VoiceCard | null, thread: Emai
     category: header?.category,
     hasUnsubscribe: header?.hasUnsubscribe ?? !!latest?.listUnsubscribe,
     snippetOnly: !full,
+    ...(full && latest ? { latest } : {}),
   };
 }
 

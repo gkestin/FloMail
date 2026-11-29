@@ -1,0 +1,331 @@
+{
+  "$comment": "Expectations for the synthetic render fixtures (docs/RENDERING.md §10). speak: substrings that must be in the spoken script; mute: substrings that must NOT be spoken; zones: substring → zone of the block containing it; style: plain | conversational | designed; attachments: file names listed; trackers: tracking images removed.",
+  "01-plain-personal": {
+    "style": "plain",
+    "speak": [
+      "Are you free for lunch on Thursday?",
+      "Thanks, Maya",
+      "$4,250.00"
+    ],
+    "mute": [
+      "Program Director",
+      "617",
+      "Sent from my iPhone",
+      "maya.chen@example.org"
+    ],
+    "zones": {
+      "Program Director": "signature",
+      "Sent from my iPhone": "mua"
+    }
+  },
+  "02-gmail-reply-chain": {
+    "style": "conversational",
+    "speak": [
+      "I'll send the slides by Friday."
+    ],
+    "mute": [
+      "Senior Research Fellow",
+      "Can you take the second session",
+      "wrote:",
+      "draft agenda",
+      "Session one"
+    ],
+    "zones": {
+      "Senior Research Fellow": "signature",
+      "Can you take the second session": "quote",
+      "Welcome": "quote"
+    }
+  },
+  "03-outlook-reply": {
+    "style": "conversational",
+    "speak": [
+      "Please countersign by December 4.",
+      "Regards, Ravi"
+    ],
+    "mute": [
+      "VP Procurement",
+      "Sent:",
+      "Legal Team",
+      "attached is the renewal",
+      "CONFIDENTIALITY"
+    ],
+    "zones": {
+      "VP Procurement": "signature",
+      "attached is the renewal": "quote"
+    }
+  },
+  "04-apple-forward-cid": {
+    "style": "conversational",
+    "speak": [
+      "See below",
+      "Forwarded message from Lena Fischer, sent November 3: Venue photos.",
+      "Here is the main hall set up for 120 guests.",
+      "Image: Main hall with round tables.",
+      "Attachment: Venue rates 2027.pdf."
+    ],
+    "mute": [
+      "events@example.org",
+      "Begin forwarded message",
+      "Sent from my iPhone",
+      "To:"
+    ],
+    "attachments": [
+      "Venue rates 2027.pdf"
+    ],
+    "inline": [
+      "hall-photo@venue.example"
+    ]
+  },
+  "05-gmail-forward": {
+    "speak": [
+      "FYI",
+      "Forwarded message from Registrar, sent November 23: Demo day schedule.",
+      "A table, 5 rows by 3 columns: Time, Team, Room.",
+      "10:30 AM, Beta, B102."
+    ],
+    "mute": [
+      "Ana Lima",
+      "jordan@example.edu",
+      "---------- Forwarded"
+    ]
+  },
+  "06-newsletter-layout": {
+    "style": "designed",
+    "trackers": 1,
+    "speak": [
+      "Order before Sunday",
+      "Button: Shop new arrivals.",
+      "Image: Freshly roasted Ethiopian beans in a burlap sack.",
+      "Grind fresh"
+    ],
+    "mute": [
+      "View it in your browser",
+      "Unsubscribe",
+      "Roastery Lane",
+      "All rights reserved",
+      "Instagram",
+      "single-origin beans are in",
+      "The Weekly Bean."
+    ],
+    "zones": {
+      "View it in your browser": "nav",
+      "Roastery Lane": "footer"
+    },
+    "preheader": "New single-origin beans are in"
+  },
+  "07-dark-text-no-bg": {
+    "speak": [
+      "Three things shipped this month:",
+      "Offline mode for the iOS app.",
+      "Tip: press ⌘K"
+    ],
+    "mute": []
+  },
+  "08-receipt-data-table": {
+    "style": "designed",
+    "speak": [
+      "A table, 6 rows by 3 columns: Item, Qty, Price.",
+      "Merino wool socks, 2, $36.00.",
+      "Total, $83.50."
+    ],
+    "mute": [
+      "500 Market St",
+      "help center"
+    ]
+  },
+  "09-calendar-invite": {
+    "speak": [
+      "Invitation: Grant proposal check-in, Tuesday, December 1, 3 PM to 3:30 PM, Room 204, Science Center.",
+      "From Dana Ortiz.",
+      "Quick check-in on the budget section."
+    ],
+    "mute": [
+      "Reply for",
+      "rsvp",
+      "Join by phone",
+      "You are receiving",
+      "invite.ics",
+      "More options"
+    ],
+    "calendar": {
+      "summary": "Grant proposal check-in",
+      "method": "REQUEST",
+      "attendees": 2
+    }
+  },
+  "10-rtl-hebrew": {
+    "speak": [
+      "שלום גרג,",
+      "תודה, נועה"
+    ],
+    "rtl": true
+  },
+  "11-broken-hostile": {
+    "speak": [
+      "Hello there",
+      "The paragraph above never closed.",
+      "End of message."
+    ],
+    "mute": [
+      "alert",
+      "xss",
+      "javascript"
+    ],
+    "hostile": true
+  },
+  "12-cp1252-flowed": {
+    "style": "plain",
+    "speak": [
+      "C’est parfait – le café à 10h me va très bien.",
+      "Le prix est de 12€ par person, avec “croissants” inclus.",
+      "À bientôt, Renée"
+    ],
+    "mute": [
+      "a écrit",
+      "Pierre a dit oui"
+    ],
+    "subject": "Re: Café – prévu à 10h",
+    "from": "Renée Dubois"
+  },
+  "13-link-mismatch": {
+    "speak": [
+      "Please verify your account"
+    ],
+    "mute": [],
+    "suspiciousLinks": 1
+  },
+  "14-outlook-mobile-yahoo": {
+    "speak": [
+      "Count me in!",
+      "I'll bring snacks."
+    ],
+    "mute": [
+      "Get Outlook for iOS",
+      "Blue Hills",
+      "Pat Kim",
+      "Sent:"
+    ],
+    "zones": {
+      "Get Outlook for iOS": "mua",
+      "Blue Hills": "quote"
+    }
+  },
+  "15-gmail-short-html": {
+    "style": "conversational",
+    "speak": [
+      "Here are the slides from today:",
+      "Thanks again"
+    ],
+    "mute": []
+  },
+  "16-images-only-promo": {
+    "style": "designed",
+    "trackers": 1,
+    "speak": [
+      "Image: Black Friday — up to 60% off everything.",
+      "Image: TVs from $199.",
+      "Image: Laptops from $349."
+    ],
+    "mute": [
+      "Commerce Way",
+      "Unsubscribe",
+      "Doors open at midnight"
+    ]
+  },
+  "17-mailing-list-footer": {
+    "style": "plain",
+    "speak": [
+      "Does anyone have a brand of goggles that doesn't fog up?"
+    ],
+    "mute": [
+      "Google Groups",
+      "unsubscribe",
+      "To view this discussion"
+    ]
+  },
+  "18-verification-code": {
+    "speak": [
+      "Your one-time sign-in code is:",
+      "482917",
+      "It expires in 10 minutes."
+    ],
+    "mute": [
+      "Member FDIC",
+      "not monitored"
+    ]
+  },
+  "19-plain-marketing-urls": {
+    "style": "plain",
+    "speak": [
+      "EARLY-BIRD REGISTRATION CLOSES FRIDAY",
+      "Join 2,000 educators",
+      "60+ sessions",
+      "Networking reception on March 13"
+    ],
+    "mute": [
+      "Unsubscribe",
+      "Lake Shore Dr",
+      "attended in 2026"
+    ]
+  },
+  "20-forward-as-attachment": {
+    "style": "plain",
+    "speak": [
+      "see the attached message from Legal",
+      "Attachment: Signed agreement.eml."
+    ],
+    "mute": [
+      "countersigned agreement"
+    ],
+    "attachments": [
+      "Signed agreement.eml"
+    ]
+  },
+  "21-gmail-reaction": {
+    "style": "plain",
+    "speak": [
+      "Reacted with 👍."
+    ],
+    "mute": [
+      "reacted via Gmail",
+      "google.com"
+    ],
+    "attachments": []
+  },
+  "22-partial-dark-styles": {
+    "style": "designed",
+    "speak": [
+      "Use code SNACK50 on your next three orders."
+    ],
+    "mute": [
+      "Unsubscribe",
+      "Market St",
+      "receiving this"
+    ],
+    "attachments": []
+  },
+  "23-link-before-slow-image": {
+    "style": "conversational",
+    "speak": [
+      "Your parcel could not be delivered."
+    ],
+    "mute": [
+      "evil.example/reschedule",
+      "https://"
+    ],
+    "attachments": []
+  },
+  "24-bounce-wide-table": {
+    "style": "designed",
+    "speak": [
+      "couldn't be delivered",
+      "wasn't found at unknown.example"
+    ],
+    "mute": [
+      "cipher=",
+      "Message hops",
+      "550 5.1.10"
+    ],
+    "attachments": []
+  }
+}

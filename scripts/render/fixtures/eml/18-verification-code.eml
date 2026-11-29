@@ -1,0 +1,17 @@
+MIME-Version: 1.0
+From: Example Bank <alerts@bank.example>
+To: greg@example.com
+Subject: Your sign-in code
+Date: Sat, 28 Nov 2026 12:00:00 +0000
+Message-ID: <code18@fixtures.flomail.test>
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+<table role=3D"presentation" width=3D"100%"><tr><td align=3D"center"><table=
+ role=3D"presentation" width=3D"480" style=3D"font-family:Arial"><tr><td><p=
+>Your one-time sign-in code is:</p><p style=3D"font-size:32px;letter-spacin=
+g:6px;font-weight:bold">482917</p><p>It expires in 10 minutes. If you didn'=
+t try to sign in, call us at 1-800-555-0123.</p><p style=3D"font-size:11px;=
+color:#888">Example Bank, N.A. Member FDIC. Equal Housing Lender. Please do=
+ not reply to this email; this mailbox is not monitored.</p></td></tr></tab=
+le></td></tr></table>

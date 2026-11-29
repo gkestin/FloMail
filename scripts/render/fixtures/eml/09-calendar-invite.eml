@@ -1,0 +1,113 @@
+MIME-Version: 1.0
+From: Dana Ortiz <dana@example.net>
+To: greg@example.com
+Subject: Invitation: Grant proposal check-in @ Tue Dec 1, 2026 3pm - 3:30pm (EST) (greg@example.com)
+Date: Fri, 27 Nov 2026 10:00:00 -0500
+Message-ID: <ics9@fixtures.flomail.test>
+Content-Type: multipart/mixed; boundary="----=_fm_mixed_8"
+
+------=_fm_mixed_8
+Content-Type: multipart/alternative; boundary="----=_fm_alternative_7"
+
+------=_fm_alternative_7
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+Grant proposal check-in
+Tuesday Dec 1, 2026 =E2=8B=85 3pm =E2=80=93 3:30pm
+Eastern Time - New York
+
+Location
+Room 204, Science Center
+
+Quick check-in on the budget section.
+
+Join by phone: +1 617-555-0177
+
+Reply for greg@example.com
+Yes: https://calendar.example/rsvp?st=3D1&token=3Dabc
+No: https://calendar.example/rsvp?st=3D2&token=3Dabc
+Maybe: https://calendar.example/rsvp?st=3D3&token=3Dabc
+
+Invitation from Example Calendar
+You are receiving this email because you are an attendee on the event.
+------=_fm_alternative_7
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+<div style=3D"font-family:Roboto,Arial,sans-serif"><table role=3D"presentat=
+ion" width=3D"100%"><tr><td><h2 style=3D"font-size:20px;font-weight:400">Gr=
+ant proposal check-in</h2><table role=3D"presentation"><tr><td style=3D"col=
+or:#70757a;width:80px">When</td><td>Tuesday Dec 1, 2026 =E2=8B=85 3pm =E2=
+=80=93 3:30pm (Eastern Time - New York)</td></tr><tr><td style=3D"color:#70=
+757a">Location</td><td>Room 204, Science Center</td></tr><tr><td style=3D"c=
+olor:#70757a">Guests</td><td><a href=3D"mailto:dana@example.net">Dana Ortiz=
+</a> - organizer<br><a href=3D"mailto:greg@example.com">Greg Kestin</a></td=
+></tr></table><p>Quick check-in on the budget section.</p><p>Join by phone:=
+ +1 617-555-0177</p><div>Reply for greg@example.com <a href=3D"https://cale=
+ndar.example/rsvp?st=3D1&amp;token=3Dabc">Yes</a> <a href=3D"https://calend=
+ar.example/rsvp?st=3D2&amp;token=3Dabc">No</a> <a href=3D"https://calendar.=
+example/rsvp?st=3D3&amp;token=3Dabc">Maybe</a> <a href=3D"https://calendar.=
+example/event?eid=3Dabc">More options</a></div><p style=3D"font-size:11px;c=
+olor:#70757a">Invitation from Example Calendar<br>You are receiving this em=
+ail because you are an attendee on the event. To stop receiving future upda=
+tes for this event, decline this event.</p></td></tr></table></div>
+------=_fm_alternative_7
+Content-Type: text/calendar; charset="utf-8"; method=REQUEST
+Content-Transfer-Encoding: 7bit
+
+BEGIN:VCALENDAR
+PRODID:-//Example Calendar//EN
+VERSION:2.0
+CALSCALE:GREGORIAN
+METHOD:REQUEST
+BEGIN:VTIMEZONE
+TZID:America/New_York
+BEGIN:STANDARD
+TZOFFSETFROM:-0400
+TZOFFSETTO:-0500
+TZNAME:EST
+DTSTART:19701101T020000
+RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU
+END:STANDARD
+END:VTIMEZONE
+BEGIN:VEVENT
+DTSTART;TZID=America/New_York:20261201T150000
+DTEND;TZID=America/New_York:20261201T153000
+DTSTAMP:20261127T150000Z
+ORGANIZER;CN=Dana Ortiz:mailto:dana@example.net
+UID:fixture-9-invite@example.net
+ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE;CN=Greg Kestin:mailto:greg@example.com
+ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED;CN=Dana Ortiz:mailto:dana@example.net
+SUMMARY:Grant proposal check-in
+LOCATION:Room 204\, Science Center
+DESCRIPTION:Quick check-in on the budget section.\n\nJoin by phone: +1 617-555-0177
+SEQUENCE:0
+STATUS:CONFIRMED
+END:VEVENT
+END:VCALENDAR
+
+------=_fm_alternative_7--
+------=_fm_mixed_8
+Content-Type: application/ics; name="invite.ics"
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="invite.ics"
+
+QkVHSU46VkNBTEVOREFSDQpQUk9ESUQ6LS8vRXhhbXBsZSBDYWxlbmRhci8vRU4NClZFUlNJT046
+Mi4wDQpDQUxTQ0FMRTpHUkVHT1JJQU4NCk1FVEhPRDpSRVFVRVNUDQpCRUdJTjpWVElNRVpPTkUN
+ClRaSUQ6QW1lcmljYS9OZXdfWW9yaw0KQkVHSU46U1RBTkRBUkQNClRaT0ZGU0VURlJPTTotMDQw
+MA0KVFpPRkZTRVRUTzotMDUwMA0KVFpOQU1FOkVTVA0KRFRTVEFSVDoxOTcwMTEwMVQwMjAwMDAN
+ClJSVUxFOkZSRVE9WUVBUkxZO0JZTU9OVEg9MTE7QllEQVk9MVNVDQpFTkQ6U1RBTkRBUkQNCkVO
+RDpWVElNRVpPTkUNCkJFR0lOOlZFVkVOVA0KRFRTVEFSVDtUWklEPUFtZXJpY2EvTmV3X1lvcms6
+MjAyNjEyMDFUMTUwMDAwDQpEVEVORDtUWklEPUFtZXJpY2EvTmV3X1lvcms6MjAyNjEyMDFUMTUz
+MDAwDQpEVFNUQU1QOjIwMjYxMTI3VDE1MDAwMFoNCk9SR0FOSVpFUjtDTj1EYW5hIE9ydGl6Om1h
+aWx0bzpkYW5hQGV4YW1wbGUubmV0DQpVSUQ6Zml4dHVyZS05LWludml0ZUBleGFtcGxlLm5ldA0K
+QVRURU5ERUU7Q1VUWVBFPUlORElWSURVQUw7Uk9MRT1SRVEtUEFSVElDSVBBTlQ7UEFSVFNUQVQ9
+TkVFRFMtQUNUSU9OO1JTVlA9VFJVRTtDTj1HcmVnIEtlc3RpbjptYWlsdG86Z3JlZ0BleGFtcGxl
+LmNvbQ0KQVRURU5ERUU7Q1VUWVBFPUlORElWSURVQUw7Uk9MRT1SRVEtUEFSVElDSVBBTlQ7UEFS
+VFNUQVQ9QUNDRVBURUQ7Q049RGFuYSBPcnRpejptYWlsdG86ZGFuYUBleGFtcGxlLm5ldA0KU1VN
+TUFSWTpHcmFudCBwcm9wb3NhbCBjaGVjay1pbg0KTE9DQVRJT046Um9vbSAyMDRcLCBTY2llbmNl
+IENlbnRlcg0KREVTQ1JJUFRJT046UXVpY2sgY2hlY2staW4gb24gdGhlIGJ1ZGdldCBzZWN0aW9u
+LlxuXG5Kb2luIGJ5IHBob25lOiArMSA2MTctNTU1LTAxNzcNClNFUVVFTkNFOjANClNUQVRVUzpD
+T05GSVJNRUQNCkVORDpWRVZFTlQNCkVORDpWQ0FMRU5EQVINCg==
+------=_fm_mixed_8--

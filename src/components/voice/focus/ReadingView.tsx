@@ -12,13 +12,17 @@
  * passes 75 % or hides under the header (rAF, cancellable). Touch / wheel / keys
  * detach it; "Back to reading" appears only while the sentence is off screen.
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useReducedMotion } from 'framer-motion';
-import type { ReadPlace } from '@/lib/agent/read-plan';
+import type { EmailMessage } from '@/types';
+import { messageView, type ReadPlace } from '@/lib/agent/read-plan';
 import type { RevealStore } from '@/lib/voice/store';
 import { placeKey, type Reader, type ReaderSnapshot } from '@/lib/voice/reader';
 import { Icon } from './icons';
 import type { CardModel } from './model';
+import { OriginalButton, OriginalSheet, SkippedChips } from './Original';
+import { ReaderBlocks } from '@/components/mail/ReaderBlocks';
+import { MailErrorBoundary } from '@/components/mail/MailErrorBoundary';
 import s from './focus.module.css';
 
 const FOLLOW_AT = 0.3;
@@ -60,8 +64,12 @@ export function ReadingView({ model, reader, snapshot, reveals, exact, onCollaps
   const scrollAnim = useRef(0);
   const [pill, setPill] = useState<null | 'up' | 'down'>(null);
   const [subjectOpen, setSubjectOpen] = useState(false);
+  /** The message shown as designed ("Original" in the header, a "›" chip). */
+  const [original, setOriginal] = useState<EmailMessage | null>(null);
   const snapRef = useRef(snapshot);
   snapRef.current = snapshot;
+  // The thread's messages the app holds, by id: a plan message's pictures and "›" chips come from it.
+  const messagesById = useMemo(() => new Map([...model.earlier, ...(model.latest ? [model.latest] : [])].map((m) => [m.id, m])), [model.earlier, model.latest]);
 
   /** Smooth scroll by rAF (cancellable); reduced motion jumps. */
   const scrollTo = useCallback(
@@ -250,22 +258,25 @@ export function ReadingView({ model, reader, snapshot, reveals, exact, onCollaps
   const body: ReactNode[] = [];
   plan.messages.forEach((m, mi) => {
     if (multi) body.push(<div key={`sep-${mi}`} className={s.endline} style={{ margin: '8px 0 14px', textAlign: 'left' }}>Message {mi + 1} of {plan.messages.length} — from {m.from}</div>);
-    m.blocks.forEach((b, bi) => {
-      const block = `${mi}.${bi}`;
-      body.push(
-        <p key={block} data-block={block} data-kind={b.kind} style={b.kind === 'attachment' ? { color: 'var(--t3)', fontSize: 14 } : undefined}>
-          <i className={s.paraProg} data-prog="1" aria-hidden="true" />
-          {b.sentences.map((sentence, si) => (
-            <span key={si}>
-              <span className={s.s} data-s={`${mi}.${bi}.${si}`}>
-                {sentence}
-              </span>
-              {si < b.sentences.length - 1 ? ' ' : ''}
-            </span>
-          ))}
-        </p>,
-      );
-    });
+    // The plan's blocks as the reader shows them (docs/RENDERING.md §7.7): headings, lists, tables, pictures,
+    // link chips — every spoken sentence a span the audio clock lights (data-block "m.b", data-s "m.b.s").
+    const message = messagesById.get(m.messageId);
+    const view = message ? messageView(message) : null;
+    body.push(
+      <MailErrorBoundary key={`m-${mi}`} resetKey={plan} fallbackText={() => (multi ? '' : model.latest?.body) || m.blocks.map((b) => b.sentences.join(' ')).join('\n\n')}>
+        <ReaderBlocks
+          blocks={m.blocks}
+          blockKey={(bi) => `${mi}.${bi}`}
+          sentenceKey={(bi, si) => `${mi}.${bi}.${si}`}
+          sentenceClass={s.s}
+          progressClass={s.paraProg}
+          message={message}
+          pictures={view?.pictures}
+        />
+      </MailErrorBoundary>,
+    );
+    // Quoted history / a signature left out of this message (§9.2): "›" chips that open it as designed.
+    if (message) body.push(<SkippedChips key={`skip-${mi}`} skipped={view?.skipped} onOpen={() => setOriginal(message)} />);
   });
 
   return (
@@ -273,6 +284,7 @@ export function ReadingView({ model, reader, snapshot, reveals, exact, onCollaps
       {bare ? (
         <div className={s.rbare} data-testid="vf-reading-header">
           <span className={s.rbareT}>{model.page ? model.sender : 'Reading'}</span>
+          {model.latest && !model.page && <OriginalButton onClick={() => setOriginal(model.latest ?? null)} testId="vf-reading-original" />}
           <button className={s.rbareX} onClick={onCollapse} aria-label="Close the reading view (keeps your place)" data-testid="vf-collapse">
             Close
             <Icon name="chevD" small />
@@ -292,6 +304,7 @@ export function ReadingView({ model, reader, snapshot, reveals, exact, onCollaps
             {model.subject}
           </div>
         </button>
+        {model.latest && !model.page && <OriginalButton onClick={() => setOriginal(model.latest ?? null)} testId="vf-reading-original" />}
         <button className={s.iconBtn} onClick={onCollapse} aria-label="Close the reading view (keeps your place)" data-testid="vf-collapse">
           <Icon name="chevD" />
         </button>
@@ -299,11 +312,13 @@ export function ReadingView({ model, reader, snapshot, reveals, exact, onCollaps
       </div>
       )}
       <div className={s.rscroll} ref={scrollRef} tabIndex={-1} data-testid="vf-reading" data-state={snapshot.state} data-voice-document={v2 ? (model.page ? 'page' : 'email') : undefined} style={v2 ? { paddingBottom: 72 } : undefined}>
-        <div className={[s.body, dim ? s.bodyDim : ''].join(' ')} ref={bodyRef} data-doc-body="1">
+        <div className={[s.body, 'fm-reader', dim ? s.bodyDim : ''].join(' ')} ref={bodyRef} data-doc-body="1">
           {body}
-          <div className={s.endline}>{snapshot.finished ? 'End of message' : `— ${model.sender.split(' ')[0]} · signature hidden`}</div>
+          {/* A left-out signature is said by its "Signature ›" chip (only when the plan skipped one). */}
+          {snapshot.finished && <div className={s.endline}>End of message</div>}
         </div>
       </div>
+      {original && <OriginalSheet message={original} subject={model.subject} onClose={() => setOriginal(null)} />}
       {pill && (
         <button className={[s.pillBack, pill === 'down' ? s.pillBackBottom : ''].join(' ')} onClick={backToReading} data-testid="vf-back-to-reading">
           <Icon name={pill === 'up' ? 'up' : 'down'} small />

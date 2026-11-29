@@ -1,0 +1,45 @@
+MIME-Version: 1.0
+From: Mail Delivery System <postmaster@outlook.example>
+To: greg@example.com
+Subject: Undeliverable: Agenda for Thursday
+Date: Thu, 26 Nov 2026 09:05:00 +0000
+Message-ID: <ndr24@fixtures.flomail.test>
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+<html><head><style>.ndr{font-family:'Segoe UI',Arial,sans-serif;font-size:1=
+6px;color:#333}.hops th{background:#f2f2f2;text-align:left}</style></head><=
+body>
+<div class=3D"ndr" style=3D"width:548px"><p style=3D"font-size:21px;color:#=
+c00" data-test=3D"ndr-title">Your message to dana@unknown.example couldn't =
+be delivered.</p>
+<p>dana wasn't found at unknown.example.</p><p style=3D"font-size:21px">Mor=
+e info for email admins</p><p>Status code: 550 5.1.10. The recipient's addr=
+ess doesn't exist.</p></div>
+<p><b>Message hops</b></p>
+<table class=3D"hops" width=3D"880" border=3D"1" cellspacing=3D"0" cellpadd=
+ing=3D"4" data-test=3D"hops"><tr bgcolor=3D"#f2f2f2"><th>HOP</th><th>TIME (=
+UTC)</th><th>FROM</th><th>TO</th><th>WITH</th><th>RELAY TIME</th></tr>
+<tr><td>1</td><td>11/26/2026 9:01:12 AM</td><td>AB1PR00MB0001.namprd00.prod=
+.outlook.example</td><td>AB1PR00MB0001.namprd00.prod.outlook.example</td><t=
+d>Microsoft SMTP Server (version=3DTLS1_2, cipher=3DTLS_ECDHE_RSA_WITH_AES_=
+256_GCM_SHA384)</td><td>1 sec</td></tr><tr><td>2</td><td>11/26/2026 9:02:12=
+ AM</td><td>AB1PR00MB0001.namprd00.prod.outlook.example</td><td>CD2PR00MB00=
+02.namprd00.prod.outlook.example</td><td>Microsoft SMTP Server (version=3DT=
+LS1_2, cipher=3DTLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384)</td><td>2 sec</td></=
+tr><tr><td>3</td><td>11/26/2026 9:03:12 AM</td><td>CD2PR00MB0002.namprd00.p=
+rod.outlook.example</td><td>EF3PR00MB0003.namprd00.prod.outlook.example</td=
+><td>Microsoft SMTP Server (version=3DTLS1_2, cipher=3DTLS_ECDHE_RSA_WITH_A=
+ES_256_GCM_SHA384)</td><td>3 sec</td></tr></table>
+<p><b>Original message headers:</b></p>
+<pre style=3D"white-space:pre">Received: from AB1PR00MB0001.namprd00.prod.o=
+utlook.example (2001:db8::12) by CD2PR00MB0002.namprd00.prod.outlook.exampl=
+e with HTTPS; Thu, 26 Nov 2026 09:04:58 +0000
+ARC-Seal: i=3D1; a=3Drsa-sha256; s=3Darcselector0000; d=3Dmicrosoft.example=
+; cv=3Dnone; b=3DQ2xh3nVbYkR8fNw0pL6tGm9sZcJ4uEaHd1oKqX7yWiTrBvFgAeMs5Ip2Cn
+Authentication-Results: dkim=3Dnone (message not signed) header.d=3Dnone;dm=
+arc=3Dnone action=3Dnone header.from=3Dexample.com;
+Content-Type: text/plain; charset=3D"us-ascii"
+Message-ID: &lt;agenda-thursday-0426@example.com&gt;
+Subject: Agenda for Thursday</pre>
+</body></html>
