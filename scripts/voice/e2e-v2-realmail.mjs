@@ -222,8 +222,12 @@ export function realMailScenarios({ sleep, waitTrace, turnsDone, shot, trace, se
           // B: the short email is shown and read in place; then it stays as the email (with "Original ›").
           await sleep(1200);
           await shot(page, `real-${tag}-b`, desktop);
-          await page.waitForSelector('[data-testid="vf-body-original"]', { timeout: 20_000 }).catch(() => undefined);
+          const settled = await page.waitForSelector('[data-testid="vf-body-original"]', { timeout: 25_000 }).then(() => true).catch(() => false);
           await sleep(300);
+          // After the read in place the stage holds the email itself (EmailBody, with "Original ›"), not the read's plan.
+          const after = await page.evaluate(() => ({ plan: !!document.querySelector('[data-plan="1"]'), original: !!document.querySelector('[data-testid="vf-body-original"]'), status: document.querySelector('[data-testid="vf-status"]')?.textContent ?? null, reading: !!document.querySelector('[data-testid="vf-reading"]') }));
+          if (!settled) await shot(page, `real-${tag}-b-after`, desktop);
+          results.push({ name: `${tag} B: after the read in place, the email stays with "Original ›"`, pass: settled, detail: JSON.stringify(after) });
         } else {
           const show = await page.$('[data-testid="vf-show-email"]');
           if (show) await show.click();
