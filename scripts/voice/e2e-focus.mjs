@@ -27,6 +27,7 @@ import { completeToolsFixture, loadToolsFixture, toolsMail } from './e2e-tools.m
 import { toolsScenarios } from './e2e-tools-scenarios.mjs';
 import { v2Scenarios } from './e2e-v2-scenarios.mjs';
 import { prepareTour, tourScenarios } from './e2e-v2-tour.mjs';
+import { prepareRealMail, realMailScenarios } from './e2e-v2-realmail.mjs';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
@@ -1169,13 +1170,16 @@ scenarios.push(...v2Scenarios({ sleep, trace, waitTrace, turnsDone, shot, frames
 // v2 × the mail pipeline: the render fixtures, parsed and planned by the real code.
 await prepareTour();
 scenarios.push(...tourScenarios({ sleep, trace, waitTrace, turnsDone, shot }));
+// v2 on real mail from a local, git-ignored corpus (only with VOICE_E2E_CORPUS; no Gmail, no model).
+await prepareRealMail();
+scenarios.push(...realMailScenarios({ sleep, trace, waitTrace, turnsDone, shot, sentenceHeardTimes, highlightNeverAhead }));
 
 // ── main ───────────────────────────────────────────────────────────────────────
 const server = await startNextDev(work);
 const rows = [];
 let failed = 0;
 try {
-  for (const sc of scenarios.filter((s) => !ONLY || ONLY.split(',').includes(s.id))) {
+  for (const sc of scenarios.filter((s) => (!ONLY || ONLY.split(',').includes(s.id)) && !s.skip?.())) {
     for (const viewport of sc.phoneOnly ? [PHONE] : [PHONE, DESKTOP]) {
       const desktop = viewport === DESKTOP;
       process.stdout.write(`\n▶ ${sc.title} (${desktop ? '1280×800' : '390×844'})\n`);
