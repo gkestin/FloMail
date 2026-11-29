@@ -50,7 +50,7 @@ import { actionsFor, batchLabels, cardModel, draftForThread, nameForAddress, pag
 import { needsYouCount, PageCardContent, ResultsCardContent, ToolsContext, useSpeakingRow, type ToolsApi } from './Tools';
 import { firstPlace } from '@/lib/agent/read-plan';
 import { BACK_TO_EMAIL } from '@/lib/voice/reader';
-import { collapsedLine, pinned, type LaneItem, type LaneRef, type MailChip } from '@/lib/agent/lane';
+import { collapsedLine, pinned, SHORT_EMAIL_WORDS, type LaneItem, type LaneRef, type MailChip } from '@/lib/agent/lane';
 import { useReveal } from '@/lib/voice/session';
 import { Lane, OutcomeRows, type LaneApi, type OutcomeHandlers } from './Lane';
 import { ConversationStage, EmailStage, IdentityCard, ReplyingCard, SummaryBlock, type Affordances, type NameTint } from './Stage';
@@ -861,7 +861,12 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
   const readerPlaying = reading.playing || introReading;
   const liveV2 = useLiveDim({ reveals: session.reveals, state: session.state, userWords, laneKeys, docKeys, readerPlaying });
   // A document read aloud (an email, a draft read back) folds the lane to its line (§4.2, §10.9).
-  const [laneOpen, setLaneOpen] = useLaneOpen({ desktop: props.desktop, signal: liveV2.signal, lane, reveals: session.reveals, readerPlaying: reading.playing, displayed: shown ?? null });
+  const [laneOpen, setLaneOpen] = useLaneOpen({ desktop: props.desktop, signal: liveV2.signal, lane, reveals: session.reveals, readerPlaying: reading.playing, displayed: shown ?? null, quietAI: !!draftShown });
+  // A draft ready (or changed, or being sent) is seen whole, with its marks: the overlay folds to its one line (§10, §11.5).
+  const draftBody = draftShown?.body;
+  useEffect(() => {
+    if (draftBody !== undefined) setLaneOpen(false);
+  }, [draftBody, sendingV2, setLaneOpen]);
   const working = session.state === 'thinking' || session.state === 'acting';
   const [sweep, setSweep] = useState(false);
   useEffect(() => {
@@ -875,7 +880,8 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
   // The outcome row (§10.6, §11.1): receipts timed from their onset on screen, like v1's slot.
   const hideReceipt = !!(view.voice.receipt && view.voice.receipt.kind === 'action' && shown && view.voice.receipt.threadIds.includes(shown) && view.voice.cards[shown]?.handled);
   const pinRows = pinned(hideReceipt ? { ...view, voice: { ...view.voice, receipt: null } } : view, Date.now(), {
-        draftOnScreen: !!draftShown,
+        // With the phone keyboard open the draft's footer is hidden: the outcome row carries the send's Undo.
+        draftOnScreen: !!draftShown && !keyboard,
         receiptAt: (r) => {
           if (!onsets.current.has(r.id)) onsets.current.set(r.id, Date.now());
           return onsets.current.get(r.id) as number;
@@ -916,6 +922,7 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
         else bringDocumentForward();
       },
       onMail: (chip: MailChip) => (chip.ref && chip.resultsId ? openRef(chip.ref, chip.resultsId) : openThread(chip.threadId)),
+      onEvidence: (e) => agent.dispatch({ type: 'passage', threadId: e.threadId, ...(e.messageId ? { messageId: e.messageId } : {}), quote: e.quote, from: 'answer' }),
       onLevel: session.onLevel,
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -960,7 +967,9 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
   // A line of this email's intro can land just before the card swap: lines of the last few seconds count as this visit.
   const visitLines = useMemo(() => (visit.returned ? convLines.filter((x) => x.at >= visit.since - 3000) : convLines), [convLines, visit]);
   const earlierLines = useMemo(() => (threadId && visit.returned ? earlierTalk(lane, threadId, visit.since - 3000) : []), [lane, threadId, visit]);
-  const isOwnSummary = useCallback((x: LaneItem) => x.kind === 'assistant' && x.role === 'summary' && x.threadId === threadId, [threadId]);
+  // The summary block shows the ACCEPTED summary line; any other line said (a re-worded intro) stays a line of the conversation.
+  const summaryKey = summaryV?.key;
+  const isOwnSummary = useCallback((x: LaneItem) => x.kind === 'assistant' && !!summaryKey && x.key === summaryKey, [summaryKey]);
   const stageLines = useMemo(() => visitLines.filter((x) => !isOwnSummary(x)), [visitLines, isOwnSummary]);
   const readingHere = !!readerSnap && !!threadId && readRef === threadId;
   // One line / two lines → a tap shows the whole summary again, until the next question.
@@ -968,6 +977,14 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
   const [summaryOpen, setSummaryOpen] = useState<{ threadId: string; users: number } | null>(null);
   const opened = !!threadId && summaryOpen?.threadId === threadId && summaryOpen.users === userCount;
   const draftHere = !!draftShown && (!draftShown.threadId || draftShown.threadId === threadId);
+  // Its length decides the stage: wait for the server's header (≤ 2.5 s, then the client's own count) — no flip later.
+  const headerKnown = !!card?.header || !!summaryV;
+  const [waitedFor, setWaitedFor] = useState<string | null>(null);
+  useEffect(() => {
+    if (!threadId || headerKnown) return;
+    const t = setTimeout(() => setWaitedFor(threadId), 2500);
+    return () => clearTimeout(t);
+  }, [threadId, headerKnown]);
   const stageV = stageView({
     wordCount: model?.wordCount ?? 0,
     summary: !!summaryV,
@@ -976,9 +993,11 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
     introRead: !!threadId && reading.introFor === threadId,
     draft: draftHere,
     asked: !!threadId && !opened && askedAfterSummary(visitLines, threadId),
-    returned: opened ? 'later' : visit.returned,
+    // A revisit whose summary was said again (an older server) shows it whole, tinted as heard.
+    returned: opened || (visit.returned && summaryV?.spokenAt !== undefined && summaryV.spokenAt >= visit.since - 3000) ? 'later' : visit.returned,
     desktop: props.desktop,
     talk: !!threadId && hasTalk(visitLines, threadId),
+    known: headerKnown || waitedFor === threadId,
   });
   // A read keeps the email on the stage afterwards (C); a passage asked for shows it (§12.7.1).
   useEffect(() => {
@@ -986,12 +1005,25 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
   }, [reading.openFor, threadId, choose]);
   const passage = view.voice.passage && view.voice.passage.threadId === threadId ? view.voice.passage : null;
   const passageSeq = passage?.seq ?? 0;
+  const anyPassage = view.voice.passage;
   useEffect(() => {
-    if (passageSeq && passage) choose(passage.threadId, 'email');
+    if (!anyPassage) return;
+    choose(anyPassage.threadId, 'email');
+    // An answer's evidence may be in another email (C0.2): open it; the passage shows once it is on screen.
+    if (anyPassage.threadId !== choreo.displayed) openThread(anyPassage.threadId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [passageSeq]);
-  // The summary sentence last heard or tapped (voice.summarySentence: "where does it say that?").
+  }, [anyPassage?.seq]);
+  // The summary sentence last heard or tapped (voice.summarySentence: "where does it say that?") — only while the
+  // summary is the last line heard: any other AI line heard after it clears it (C0.2: that line's own evidence counts).
   const heardSentence = useRef<{ threadId: string; sentence: number } | null>(null);
+  const otherKeys = useMemo(() => lane.flatMap((x) => (x.kind === 'assistant' && x.role !== 'summary' && x.role !== 'status' ? [x.key] : [])).slice(-6), [lane]);
+  useEffect(
+    () =>
+      session.reveals.subscribe(() => {
+        if (heardSentence.current && otherKeys.some((k) => session.reveals.get(k)?.status === 'speaking')) heardSentence.current = null;
+      }),
+    [session.reveals, otherKeys],
+  );
   useEffect(() => {
     feed.summarySentence = () => heardSentence.current;
     feed.stageCommand = (text) => {
@@ -1045,7 +1077,9 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
   {
     const desktop = props.desktop;
     const draftReading = !!draftShown && liveV2.signal === 'document' && !readerSnap;
-    const category = model?.category ?? summaryV?.category;
+    // The primary follows the category (§12.7.4); with none from the server, a short email that asks a question needs you.
+    const asks = !!model && model.wordCount <= SHORT_EMAIL_WORDS && model.paragraphs.some((p) => p.includes('?'));
+    const category = model?.category ?? summaryV?.category ?? (asks ? 'needs_you' : undefined);
     // A new email's draft stands alone (no email under it): the draft's own actions, no identity card (§10, M7).
     const newDraft = !!draftShown && !draftShown.threadId;
     const actionSetV2 = draftShown && (!threadId || newDraft) && !sendingV2
@@ -1077,8 +1111,9 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
       quiet: model && model.wordCount === 0 && model.images > 0 ? `${model.images} images` : undefined,
       onShowEmail: () => {
         completeTransition();
-        // Looking at the document is acting: the lane folds to its line (§10.2).
+        // Looking at the document is acting: the lane folds to its line and the document comes forward at once (§10.2).
         setLaneOpen(false);
+        liveV2.lift();
         choose(threadId, 'email');
       },
       onRead: () => act('read'),
@@ -1091,7 +1126,8 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
     })();
     const overlayItems = otherDoc ? lane.slice(lastDivider + 1) : stageLines;
     const overlayTalk = otherDoc ? hasTalk(overlayItems, '') : stageV.overlay;
-    const onStage = !otherDoc && stageV.stage === 'conversation';
+    const pendingStage = !otherDoc && stageV.stage === 'pending' && !readerSnap && !draftShown && !resultsShown && !pageShown;
+    const onStage = !otherDoc && (stageV.stage === 'conversation' || pendingStage);
     // Folded, the lane is only worth its line when it has one to show (an AI line, or a note when not reading) — never "Talk anytime" over a read.
     const showOverlay = !desktop && !onStage && ((overlayTalk && (laneOpen || !!collapsedLine(overlayItems, reading.playing))) || (liveV2.signal === 'user' && !!liveText.trim()));
     const showSide = desktop && !onStage && (otherDoc ? hasTalk(lane, '') : stageV.side);
@@ -1148,6 +1184,7 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
         'results',
       );
     else if (pageShown) stageEl = scrollArea(<PageCardContent page={pageShown} speed={props.speed} continueLabel={reading.continueLabel(`${PAGE_REF}${pageShown.ref}`)} onRead={() => act('read')} />, 'page');
+    else if (pendingStage) stageEl = null;
     else if (model && threadId && onStage)
       stageEl = (
         <ConversationStage
@@ -1195,7 +1232,7 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
     const identityEl = replyModel ? (
       <ReplyingCard model={replyModel} forward={draftShown?.type === 'forward'} open={replyEmailOpen} onToggle={() => setReplyEmailOpen((o) => !o)} />
     ) : model && threadId && !batch && !resultsShown && !pageShown && !newDraft ? (
-      <IdentityCard model={model} thread={props.threadFor(threadId) ?? listById.get(threadId)} card={card} reveals={session.reveals} tint={nameTint} compact={!desktop && (docScrolled || readingHere)} onMoveToInbox={() => act('move_to_inbox')} />
+      <IdentityCard model={model} thread={props.threadFor(threadId) ?? listById.get(threadId)} card={card} reveals={session.reveals} tint={nameTint} compact={!desktop && (docScrolled || readingHere)} />
     ) : null;
 
     const sendTo = view.pendingSend ? view.pendingSend.to.map(nameFor).join(', ') : '';
@@ -1315,9 +1352,15 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
               {floor}
             </div>
             <div className={s2.foot}>{footer}</div>
-            {dockEl}
+            {!showSide && dockEl}
           </div>
-          {showSide && <div className={s2.lcol}>{laneEl}</div>}
+          {/* Desktop (§2): the conversation's controls live with the conversation — the dock under the lane. */}
+          {showSide && (
+            <div className={s2.lcol}>
+              {laneEl}
+              {dockEl}
+            </div>
+          )}
         </div>
         {doneOpen && (
           <DoneSheet

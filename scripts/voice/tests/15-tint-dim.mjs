@@ -93,4 +93,22 @@ export async function run({ test, load, assert }) {
     d.update('none', 2000);
     assert.equal(d.deadline(), 2000 + QUIET_BRIGHT_MS);
   });
+
+  await test('dim (review): after an AI line the document is bright 1.5 s later on its own; "Show email" / a tap lifts it at once; a short email read in place is never dimmed', () => {
+    const t = new DimTimeline();
+    t.update('assistant', 0);
+    assert.equal(t.dimmed(10), true);
+    t.update('none', 2000);
+    assert.equal(t.dimmed(2000 + QUIET_BRIGHT_MS - 1), true, 'still the AI\'s moment');
+    assert.equal(t.dimmed(2000 + QUIET_BRIGHT_MS), false, 'bright 1.5 s after the last audible line');
+    assert.equal(t.deadline() === null || t.deadline() <= 2000 + QUIET_BRIGHT_MS, true, 'one timer, due then');
+    const u = new DimTimeline();
+    u.update('assistant', 0);
+    u.update('none', 1000);
+    u.lift(1200);
+    assert.equal(u.dimmed(1201), false, 'the user brought the document forward');
+    const b = new DimTimeline();
+    b.update('document', 0);
+    assert.equal(b.dimmed(5), false, 'a read in place is the document itself');
+  });
 }

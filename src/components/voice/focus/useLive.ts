@@ -64,14 +64,16 @@ export function useLiveDim(src: LiveSources): { dim: boolean; signal: LiveSignal
  * after an intro summary was heard, and when the email in focus changes (an answer to your
  * question stays open until you act). Desktop: always open.
  */
-export function useLaneOpen(opts: { desktop: boolean; signal: LiveSignal; lane: LaneItem[]; reveals: RevealStore; readerPlaying: boolean; displayed: string | null }): [boolean, (open: boolean) => void] {
-  const { desktop, signal, lane, reveals, readerPlaying, displayed } = opts;
+export function useLaneOpen(opts: { desktop: boolean; signal: LiveSignal; lane: LaneItem[]; reveals: RevealStore; readerPlaying: boolean; displayed: string | null; quietAI?: boolean }): [boolean, (open: boolean) => void] {
+  const { desktop, signal, lane, reveals, readerPlaying, displayed, quietAI } = opts;
   const [open, setOpen] = useState(false);
   const signalRef = useRef(signal);
   signalRef.current = signal;
+  // `quietAI`: a document the user must see whole (a draft ready or being sent) — the AI's line plays on the
+  // folded lane's one line (tinted there); only the user's own words open it.
   useEffect(() => {
-    if (signal === 'user' || signal === 'assistant') setOpen(true);
-  }, [signal]);
+    if (signal === 'user' || (signal === 'assistant' && !quietAI)) setOpen(true);
+  }, [signal, quietAI]);
   useEffect(() => {
     if (readerPlaying) setOpen(false);
   }, [readerPlaying]);

@@ -204,7 +204,16 @@ export function v2Turns() {
         { type: 'tool_started', name: 'get_email', label: 'Reading Dana’s email…', threadId: 'fx-dana', readOnly: true },
         { type: 'item', header: { threadId: 'fx-dana', from: { name: 'Dana Ortiz', email: 'dana@example.edu' }, subject: 'Re: writeup deadline', date: Date.UTC(2026, 10, 24, 15), snippet: 'Maya — moving the writeups', messageCount: 1, unread: false, starred: false, hasAttachments: false, latestMessageId: 'fx-dana-m1', inInbox: true, wordCount: 20 } },
         { type: 'tool_finished', name: 'get_email', label: 'Reading Dana’s email…', ok: true, threadId: 'fx-dana' },
-        { type: 'assistant_text', text: 'On Monday the 24th — she wrote that the 12th at 5 pm works for her.', final: true, threadId: 'fx-maya' },
+        { type: 'assistant_text', text: 'On Monday the 24th — she wrote that the 12th at 5 pm works for her.', final: true, threadId: 'fx-maya', evidence: [{ threadId: 'fx-dana', messageId: 'fx-dana-m1', quote: 'moving the writeups to the 12th at 5 pm works for me' }] },
+        { type: 'turn_done' },
+      ],
+    },
+    {
+      request: { text: 'Where does she say that?' },
+      events: [
+        { type: 'tool_started', name: 'show_passage', label: 'Finding it…', threadId: 'fx-maya', readOnly: true },
+        { type: 'passage', threadId: 'fx-dana', messageId: 'fx-dana-m1', quote: 'moving the writeups to the 12th at 5 pm works for me', from: 'answer' },
+        { type: 'tool_finished', name: 'show_passage', label: 'Finding it…', ok: true, threadId: 'fx-maya', note: 'Showed where it says that' },
         { type: 'turn_done' },
       ],
     },
@@ -240,6 +249,7 @@ export function v2Turns() {
         { type: 'navigate', target: { kind: 'thread', threadId: 'fx-maya' } },
         item('fx-maya', { inInbox: false, readState: { seen: true, newCount: 0 } }),
         { type: 'tool_finished', name: 'navigate', label: 'Going back…', ok: true, threadId: 'fx-parth', action: 'previous' },
+        { type: 'speak', kind: 'canned', text: 'Back to Maya Chen’s email — Lab update.', ref: { threadId: 'fx-maya' } },
         { type: 'turn_done' },
       ],
     },
@@ -317,6 +327,7 @@ export function bodyWordsOnScreen(probes) {
 // ── scenarios ─────────────────────────────────────────────────────────────────
 
 export function v2Scenarios({ sleep, waitTrace, turnsDone, shot, trace, sentenceHeardTimes }) {
+  // (helpers are shared with e2e-focus.mjs)
   const stageOf = (page) => page.evaluate(() => document.querySelector('[data-testid="vf-stage"]')?.getAttribute('data-stage') ?? null);
   const docOk = async (page, results, when) => {
     const bad = await page.evaluate(aiInsideDocuments);
@@ -384,7 +395,13 @@ export function v2Scenarios({ sleep, waitTrace, turnsDone, shot, trace, sentence
         await docOk(page, results, 'E');
         // C — Show email: the sender's text on the stage; the summary a chip (phone) / in the side column (desktop).
         await page.click('[data-testid="vf-show-email"]');
-        await sleep(500);
+        await sleep(300);
+        const cOpacity = await page.evaluate(() => {
+          const b = document.querySelector('[data-voice-document="email"] [data-doc-body]');
+          return b ? Number(getComputedStyle(b).opacity) : null;
+        });
+        results.push({ name: 'C: "Show email" brings the document forward at once (not dimmed by the answer just heard)', pass: cOpacity === 1, detail: `${cOpacity}` });
+        await sleep(200);
         await shot(page, 'v2-c-show-email', desktop);
         const c = await page.evaluate(() => ({ stage: document.querySelector('[data-testid="vf-stage"]')?.getAttribute('data-stage'), chip: !!document.querySelector('[data-testid="vf-summary-chip"]'), side: !!document.querySelector('[data-testid="vf-lane"] [data-testid="vf-summary"]'), body: !!document.querySelector('[data-voice-document="email"] [data-testid="vf-body"]') }));
         results.push({ name: desktop ? 'C: the email on the stage; the summary in the side column, no chip (shown once)' : 'C: the email on the stage; the summary a one-line chip', pass: c.stage === 'email' && c.body && (desktop ? c.side && !c.chip : c.chip), detail: JSON.stringify(c) });
@@ -503,6 +520,25 @@ export function v2Scenarios({ sleep, waitTrace, turnsDone, shot, trace, sentence
         results.push({ name: 'F: the draft holds the stage, labelled "Draft reply · by AI from your words"; the email folds to "Replying to Maya Chen · … · 2 msgs · Show email"', pass: ready.stage === 'draft' && /Draft reply/.test(ready.label) && /by AI from your words/.test(ready.label) && /Replying to Maya Chen/.test(ready.replying) && /2 msgs/.test(ready.replying) && /Show email/.test(ready.replying), detail: JSON.stringify(ready) });
         results.push({ name: 'F: Send is the one primary', pass: ready.primary.length === 1 && ready.primary[0] === 'Send', detail: ready.primary.join(',') });
         results.push({ name: '§9.5 the draft\'s text appears once on screen', pass: ready.once === 1, detail: `${ready.once}` });
+        await waitTrace(page, turnsDone(2), 15_000);
+        const bright = await page.evaluate(async () => {
+          const body = () => document.querySelector('[data-testid="vf-draft"] [data-doc-body]');
+          const live = () => document.querySelector('[data-testid="voice-focus"]')?.getAttribute('data-live');
+          const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+          // the prompt "Send it to Maya?" is heard to its end…
+          for (let i = 0; i < 160 && live() === 'assistant'; i++) await wait(25);
+          const t0 = performance.now();
+          // …then the draft is bright again within 1.5 s (+ the 200 ms fade)
+          while (performance.now() - t0 < 4000) {
+            const b = body();
+            if (b && Number(getComputedStyle(b).opacity) === 1) return Math.round(performance.now() - t0);
+            await wait(25);
+          }
+          return null;
+        });
+        const laneState = await page.evaluate(() => document.querySelector('[data-testid="vf-lane"]')?.getAttribute('data-state') ?? null);
+        results.push({ name: 'draft ready: the lane stays folded over the draft (its prompt on the one line), and the draft is bright again ≤ 1.7 s after the prompt', pass: bright !== null && bright <= 1700 && (desktop || laneState !== 'expanded'), detail: `${bright} ms · lane ${laneState}` });
+        await shot(page, 'v2-draft-ready-quiet', desktop);
         results.push({ name: '§11.5 AI-added phrases are dotted-underlined (the server\'s `added`), with the key "dotted = added by AI"', pass: ready.added.includes('to pick up the kit') && /added by AI/.test(ready.key ?? ''), detail: `${ready.added.join(' | ') || 'none'} · ${ready.key}` });
         await docOk(page, results, 'draft');
         flux.say('Change Tuesday to Wednesday.', 1300);
@@ -526,9 +562,29 @@ export function v2Scenarios({ sleep, waitTrace, turnsDone, shot, trace, sentence
         await shot(page, 'v2-sending', desktop);
         const sending = await page.evaluate(() => {
           const d = document.querySelector('[data-testid="vf-draft"]');
-          return { footer: document.querySelector('[data-testid="vf-draft-footer"]')?.textContent ?? null, opacity: d ? Number(getComputedStyle(d).opacity) : null, label: document.querySelector('[data-testid="vf-draft-label"]')?.textContent ?? '', undo: !!document.querySelector('[data-testid="vf-draft-footer"] [data-testid="vf-undo-send"]'), clock: !!document.querySelector('[data-testid="vf-draft-footer"] svg'), outcomeSending: !!document.querySelector('[data-testid="vf-pin"][data-kind="sending"]') };
+          return { footer: document.querySelector('[data-testid="vf-draft-footer"]')?.textContent ?? null, opacity: d ? Number(getComputedStyle(d).opacity) : null, label: document.querySelector('[data-testid="vf-draft-label"]')?.textContent ?? '', undo: !!document.querySelector('[data-testid="vf-draft-footer"] [data-testid="vf-undo-send"]'), clock: !!document.querySelector('[data-testid="vf-draft-footer"] svg'), outcomeSending: !!document.querySelector('[data-testid="vf-pin"][data-kind="sending"]'), added: [...document.querySelectorAll('[data-testid="vf-draft"] [data-added]')].map((e) => e.textContent), lane: document.querySelector('[data-testid="vf-lane"]')?.getAttribute('data-state') ?? null };
         });
-        results.push({ name: 'sending: "Sending to Maya Chen…" · Undo on the draft footer (clock icon), no dim, label "Your reply"; not repeated in the outcome row', pass: /Sending to Maya Chen/.test(sending.footer ?? '') && sending.undo && sending.clock && sending.opacity === 1 && /Your reply/.test(sending.label) && !sending.outcomeSending, detail: JSON.stringify(sending) });
+        results.push({ name: 'sending: "Sending to Maya Chen…" · Undo on the draft footer (clock icon), no dim; not repeated in the outcome row', pass: /Sending to Maya Chen/.test(sending.footer ?? '') && sending.undo && sending.clock && sending.opacity === 1 && !sending.outcomeSending, detail: JSON.stringify(sending) });
+        results.push({ name: '§11.5 until the send commits: the dotted AI phrases and "by AI from your words" stay; the lane is folded (the whole draft visible)', pass: sending.added.includes('to pick up the kit') && /by AI from your words/.test(sending.label) && (desktop || sending.lane !== 'expanded'), detail: JSON.stringify({ added: sending.added, label: sending.label, lane: sending.lane }) });
+        if (!desktop) {
+          // The phone keyboard open during the pending send: the footer steps aside, the outcome row carries its Undo.
+          await page.evaluate(() => {
+            const target = new EventTarget();
+            const fake = { height: window.innerHeight - 320, offsetTop: 0, width: window.innerWidth, addEventListener: target.addEventListener.bind(target), removeEventListener: target.removeEventListener.bind(target), dispatchEvent: target.dispatchEvent.bind(target) };
+            Object.defineProperty(window, 'visualViewport', { configurable: true, get: () => fake });
+            window.__fakeVV = fake;
+          });
+          await page.keyboard.press('/');
+          await page.waitForSelector('[data-testid="voice-focus"][data-keyboard="1"]', { timeout: 3000 }).catch(() => undefined);
+          await sleep(200);
+          const kb = await page.evaluate(() => ({ keyboard: document.querySelector('[data-testid="voice-focus"]')?.getAttribute('data-keyboard'), pin: document.querySelector('[data-testid="vf-pin"][data-kind="sending"]')?.textContent ?? null, footer: !!document.querySelector('[data-testid="vf-draft-footer"]') }));
+          results.push({ name: 'keyboard open during a pending send: the outcome row takes over its Undo (the footer is hidden)', pass: kb.keyboard === '1' && /Undo/.test(kb.pin ?? '') && !kb.footer, detail: JSON.stringify(kb) });
+          await page.keyboard.press('Escape');
+          await page.evaluate(() => {
+            delete window.visualViewport;
+          });
+          await sleep(200);
+        }
         await waitTrace(page, turnsDone(5), 15_000);
         flux.say('Did it go?', 700);
         await page.waitForSelector('[data-testid="vf-draft"]', { state: 'detached', timeout: 10_000 }).catch(() => undefined);
@@ -566,17 +622,37 @@ export function v2Scenarios({ sleep, waitTrace, turnsDone, shot, trace, sentence
         await shot(page, 'v2-b-short', desktop);
         const b = await page.evaluate(() => ({ stage: document.querySelector('[data-testid="vf-stage"]')?.getAttribute('data-stage'), summary: !!document.querySelector('[data-testid="vf-summary"], [data-testid="vf-summary-chip"]'), on: document.querySelector('[data-voice-document] [data-on]')?.textContent ?? null, pin: document.querySelector('[data-testid="vf-pin"]')?.textContent ?? null }));
         results.push({ name: 'B: a short email is its own document, read in place with the tint; no AI summary', pass: b.stage === 'email' && !b.summary && !!b.on, detail: JSON.stringify(b) });
+        const bLayout = await page.evaluate(() => {
+          const card = document.querySelector('[data-testid="vf-stage"]')?.getBoundingClientRect();
+          const first = document.querySelector('[data-voice-document] [data-doc-body] p')?.getBoundingClientRect();
+          return { gap: card && first ? Math.round(first.top - card.top) : null, head: !!document.querySelector('[data-testid="vf-stage"] [data-testid="vf-read"]'), primary: [...document.querySelectorAll('[data-primary="1"]')].map((x) => x.textContent) };
+        });
+        results.push({ name: 'B: no empty band above the body; it asks a question → Reply is the one primary', pass: bLayout.gap !== null && bLayout.gap <= 40 && bLayout.primary.length === 1 && bLayout.primary[0] === 'Reply', detail: JSON.stringify(bLayout) });
+        await waitTrace(page, turnsDone(2), 20_000);
+        {
+          const dom = await page.evaluate(() => window.__dom);
+          const probe = await page.evaluate(() => window.__voiceProbe());
+          const heard = sentenceHeardTimes(await trace(page), probe.audio.schedule);
+          const parth = ['Hi Greg,', 'Thanks for a great class today.', 'Could we talk about my final project during office hours on Thursday?', 'Best, Parth'];
+          results.push({ name: '§9.2 B: every sentence of the short email is tinted in place as it is heard, never ahead', ...summaryTintTiming(dom, heard, parth) });
+          const read = dom.filter((d) => d.displayed === 'fx-parth' && d.t > (dom.find((x) => x.onText === parth[0])?.t ?? Infinity) && d.t < (dom.find((x) => x.onText === parth[3])?.t ?? 0));
+          results.push({ name: 'B: no untinted gap between its sentences while it is read', pass: read.length > 10 && read.every((d) => !!d.onText), detail: `${read.filter((d) => !d.onText).length}/${read.length} frames without a tint` });
+          const name = dom.find((d) => d.displayed === 'fx-parth' && d.onText === 'Parth Nikumbh');
+          results.push({ name: 'B: "Next, from Parth Nikumbh —" tints the sender\'s name first', pass: !!name, detail: name ? 'tinted' : 'never' });
+        }
         results.push({ name: 'receipt + undo: "Archived · Maya Chen · Undo" in the outcome row', pass: /Archived/.test(b.pin ?? '') && /Undo/.test(b.pin ?? ''), detail: b.pin ?? 'none' });
         await waitTrace(page, turnsDone(2), 20_000);
         await sleep(300);
         // G — previous within 30 s: the summary as one line, "Show email"; nothing re-spoken (Brief).
         await page.click('[data-testid="vf-prev"]');
         await waitTrace(page, `(t) => t.filter((e) => e.type === 'displayed' && e.threadId === 'fx-maya').length >= 2`, 15_000);
-        await sleep(900);
+        await waitTrace(page, turnsDone(3), 15_000);
+        await sleep(1800);
         await shot(page, 'v2-g-revisit', desktop);
         const g = await page.evaluate(() => ({ shape: document.querySelector('[data-testid="vf-summary"]')?.getAttribute('data-shape'), show: !!document.querySelector('[data-testid="vf-show-email"]'), inline: document.querySelector('[data-testid="vf-inline"]')?.textContent ?? null }));
         results.push({ name: 'G: revisit within 30 s → the summary as one line + "Show email"', pass: g.shape === 'line' && g.show, detail: JSON.stringify(g) });
-        await waitTrace(page, turnsDone(3), 15_000);
+        const back = await page.evaluate(() => ({ lines: [...document.querySelectorAll('[data-testid="vf-lane-ai"]')].map((e) => e.textContent), summary: [...document.querySelectorAll('[data-testid="vf-summary"]')].map((e) => e.textContent).join(' ') }));
+        results.push({ name: 'C0.2 revisit: "Back to Maya Chen’s email — …" is an AI line said in the conversation; the summary stays the summary', pass: back.lines.some((t) => /Back to Maya Chen/.test(t)) && /demo-day volunteers/.test(back.summary) && !/Back to/.test(back.summary), detail: JSON.stringify(back).slice(0, 200) });
         // H — noise: a one-line summary, the predicted action (Archive) the one primary.
         await page.click('[data-testid="vf-skip"]');
         await page.waitForSelector('[data-testid="vf-summary"][data-speaking]', { timeout: 15_000 }).catch(() => undefined);
@@ -593,6 +669,13 @@ export function v2Scenarios({ sleep, waitTrace, turnsDone, shot, trace, sentence
         await shot(page, 'v2-pending-failure', desktop);
         const rows = await page.evaluate(() => [...document.querySelectorAll('[data-testid="vf-pin"]')].map((p) => p.getAttribute('data-kind')));
         results.push({ name: '§11.1 a failure and a pending unsubscribe show together (two rows)', pass: rows.includes('failure') && rows.includes('pending'), detail: rows.join(',') });
+        const x = await page.evaluate(() => {
+          const row = document.querySelector('[data-testid="vf-pin"][data-kind="failure"]')?.getBoundingClientRect();
+          const btn = document.querySelector('[data-testid="vf-pin"][data-kind="failure"] [aria-label="Dismiss"]')?.getBoundingClientRect();
+          const retry = document.querySelector('[data-testid="vf-pin"][data-kind="failure"] [data-testid="vf-retry"]')?.getBoundingClientRect();
+          return { inside: !!row && !!btn && btn.right <= row.right + 1 && btn.left >= row.left, retry: !!retry && retry.right <= (btn?.left ?? 0) + 1 };
+        });
+        results.push({ name: 'the failure row keeps Retry and its ✕ inside it (long words shrink)', pass: x.inside && x.retry, detail: JSON.stringify(x) });
         if (!desktop) {
           // §9.6: the outcome row does not move between the collapsed and the expanded lane.
           const lane = await page.$('[data-testid="vf-lane-line"]');
@@ -634,10 +717,21 @@ export function v2Scenarios({ sleep, waitTrace, turnsDone, shot, trace, sentence
         await shot(page, 'v2-mail-sources', desktop);
         const chips = await page.evaluate(() => [...document.querySelectorAll('[data-testid="vf-lane-chip"]')].map((c) => `${c.getAttribute('data-thread-id')}:${c.textContent}`));
         results.push({ name: '§11.3 mail source chip for the email the answer read (Dana Ortiz · date), not the focus', pass: chips.length === 1 && /^fx-dana:Dana Ortiz · [A-Z][a-z]{2} \d{1,2}/.test(chips[0]), detail: chips.join(' | ') || 'none' });
-        await page.click('[data-testid="vf-lane-chip"]').catch(() => undefined);
+        results.push({ name: 'C0.2: the answer with evidence offers "Where it says this"', pass: !!(await page.$('[data-testid="vf-evidence"]')) });
+        // "Where does she say that?" right after the answer: the answer's evidence (another email), not the summary sentence heard before.
+        flux.say('Where does she say that?', 1200);
+        await waitTrace(page, turnsDone(4), 20_000);
         await waitTrace(page, `(t) => t.some((e) => e.type === 'displayed' && e.threadId === 'fx-dana')`, 8000);
+        await sleep(600);
+        await shot(page, 'v2-answer-evidence', desktop);
+        const req = (await page.evaluate(() => window.__requests.map((r) => r.request))).find((r) => /where does she say/i.test(r.text ?? ''));
+        const marked = await page.evaluate(() => {
+          const h = window.CSS?.highlights?.get('vf-passage');
+          const r = h ? [...h][0] : null;
+          return r ? r.toString() : null;
+        });
         const shown = await page.evaluate(() => document.querySelector('[data-testid="voice-focus"]')?.getAttribute('data-displayed'));
-        results.push({ name: 'the chip opens that email', pass: shown === 'fx-dana', detail: shown });
+        results.push({ name: 'major 1: after an answer the turn carries no stale summary sentence; the answer\'s evidence opens Dana\'s email at the passage', pass: !req?.voice?.summarySentence && shown === 'fx-dana' && /12th at 5 pm works for me/.test(marked ?? ''), detail: JSON.stringify({ sent: req?.voice?.summarySentence ?? null, shown, marked }) });
         await docOk(page, results, 'sources');
         return results;
       },

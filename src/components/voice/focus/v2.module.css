@@ -1033,9 +1033,13 @@ button.note:hover .noteT {
   font-weight: 500;
   color: var(--t1);
   white-space: nowrap;
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .pinWho {
-  flex: 1;
+  flex: 1 1 0;
   min-width: 0;
   color: var(--t2);
   white-space: nowrap;

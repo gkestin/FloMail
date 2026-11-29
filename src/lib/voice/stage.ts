@@ -21,7 +21,8 @@ import { splitSentences } from './active-range';
 /** A revisit after longer than this shows the full summary again (short-term memory has faded, §12.7.5). */
 export const REVISIT_MEMORY_MS = 30_000;
 
-export type Stage = 'conversation' | 'email' | 'reading' | 'draft';
+/** 'pending': the email's header has not arrived (its length is unknown) — the identity card only, no stage yet (no system-made flip later). */
+export type Stage = 'conversation' | 'email' | 'reading' | 'draft' | 'pending';
 
 /**
  * How the summary shows: `full` (A, the only body text) · `two` (E: two lines that keep the ask)
@@ -52,6 +53,8 @@ export interface StageInput {
   desktop: boolean;
   /** Lines of conversation about the email besides its summary (your words, AI lines). */
   talk: boolean;
+  /** Its header (length) or summary is known; false: wait for it before choosing the stage. Default true. */
+  known?: boolean;
 }
 
 export interface StageView {
@@ -70,12 +73,13 @@ export function stageView(i: StageInput): StageView {
       ? 'reading'
       : i.introRead
         ? 'email'
-        : i.choice ?? (i.summary || i.wordCount > SHORT_EMAIL_WORDS ? 'conversation' : 'email');
+        : i.choice ?? (i.known === false && !i.summary ? 'pending' : i.summary || i.wordCount > SHORT_EMAIL_WORDS ? 'conversation' : 'email');
   let summary: SummaryShape;
   if (!i.summary) summary = 'none';
   else if (stage === 'conversation') summary = i.asked ? 'two' : i.returned === 'recent' ? 'line' : 'full';
   else summary = i.desktop ? 'side' : 'chip';
   const onStage = stage === 'conversation';
+  if (stage === 'pending') return { stage, summary: 'none', side: false, overlay: false };
   return { stage, summary, side: i.desktop && !onStage && (i.summary || i.talk), overlay: !i.desktop && !onStage && i.talk };
 }
 
@@ -102,6 +106,8 @@ export interface SummaryView {
   key?: string;
   /** The spoken words (the caption's text), when spoken. */
   spokenText?: string;
+  /** When its line entered the lane (a revisit that re-spoke the whole summary shows it whole and tinted). */
+  spokenAt?: number;
   /** End of "From Maya —" in the spoken words: while it is heard the sender's name is tinted (§12.7.6). */
   prefixEnd: number;
   ask?: string;
@@ -124,41 +130,56 @@ function textOf(state: Pick<AgentViewState, 'transcript'>, key: string): string 
   return it && (it.kind === 'assistant' || it.kind === 'summary') ? it.text : '';
 }
 
+/** Sentence text compared for pointers: case, whitespace, quotes and the closing stop forgiven. */
+function sameSentence(a: string, b: string): boolean {
+  const n = (t: string) => t.toLowerCase().replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/\s+/g, ' ').replace(/[\s.!?…]+$/, '').trim();
+  return n(a) === n(b);
+}
+
 /**
- * The summary an email shows (§12.3 A, §12.7.1–2): the intro as spoken (with the server's
- * per-sentence ranges and pointers when it sent them), else the cached summary of its card,
- * else the v1 gist; null when none is known.
+ * The summary an email shows (§12.3 A, §12.7.1–2). A spoken intro is the summary when the server
+ * sent its ranges (speak.summary), when its words are the cached summary's, or when it is the
+ * email's first intro (older servers); a later line that is none of these (a revisit's "Back to
+ * …", a re-worded intro) never replaces it. Else the cached summary of its card, else the v1
+ * gist; null when none is known. A pointer is reused only for the sentence it was written for
+ * (same words), never by position.
  */
 export function summaryOf(state: Pick<AgentViewState, 'transcript' | 'voice'>, threadId: string): SummaryView | null {
   const card: VoiceCard | undefined = state.voice.cards[threadId];
   const cached = card?.header?.summary;
   const meta = (s: EmailSummary | undefined) => (s ? { ask: s.ask, category: s.category, scope: s.scope, ...(s.newCount !== undefined ? { newCount: s.newCount } : {}) } : {});
-  const line = summaryLine(state.voice.lane, threadId);
-  if (line) {
+  const quoteFor = (text: string) => {
+    const hit = cached?.sentences.find((c) => c.quote && sameSentence(c.text, text));
+    return hit?.quote ? { quote: hit.quote, ...(hit.messageId ? { messageId: hit.messageId } : {}) } : {};
+  };
+  const lines = state.voice.lane.filter((x): x is Extract<LaneItem, { kind: 'assistant' }> => x.kind === 'assistant' && x.role === 'summary' && x.threadId === threadId);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i];
     const text = textOf(state, line.key);
-    const spoken = card?.spoken && card.introKey === line.key ? card.spoken : undefined;
+    const spoken = card?.spoken && card.spokenKey === line.key ? card.spoken : undefined;
     if (spoken && spoken.spans.length === spoken.sentences.length) {
       return {
-        sentences: spoken.sentences.map((s, i) => ({ text: s.text, ...(s.quote ? { quote: s.quote } : {}), ...(s.messageId ? { messageId: s.messageId } : {}), span: spoken.spans[i] })),
+        sentences: spoken.sentences.map((s, k) => ({ text: s.text, ...(s.quote ? { quote: s.quote } : {}), ...(s.messageId ? { messageId: s.messageId } : {}), span: spoken.spans[k] })),
         key: line.key,
         spokenText: text,
+        spokenAt: line.at,
         prefixEnd: spoken.spans[0]?.[0] ?? 0,
         ...meta(spoken),
       };
     }
-    if (text.trim()) {
-      const from = introPrefixLength(text);
-      const parts = splitSentences(text.slice(from));
-      // The cached summary's pointers still belong to its sentences when they are the ones spoken.
-      const same = cached && cached.sentences.length === parts.length;
-      return {
-        sentences: parts.map((p, i) => ({ text: p.text, span: [p.start + from, p.end + from] as [number, number], ...(same && cached.sentences[i].quote ? { quote: cached.sentences[i].quote, messageId: cached.sentences[i].messageId } : {}) })),
-        key: line.key,
-        spokenText: text,
-        prefixEnd: from,
-        ...meta(cached),
-      };
-    }
+    if (!text.trim()) continue;
+    const from = introPrefixLength(text);
+    const parts = splitSentences(text.slice(from));
+    const isCached = !!cached && cached.sentences.length === parts.length && cached.sentences.every((c, k) => sameSentence(c.text, parts[k].text));
+    if (i > 0 && !isCached) continue;
+    return {
+      sentences: parts.map((p) => ({ text: p.text, span: [p.start + from, p.end + from] as [number, number], ...quoteFor(p.text) })),
+      key: line.key,
+      spokenText: text,
+      spokenAt: line.at,
+      prefixEnd: from,
+      ...meta(cached),
+    };
   }
   if (cached?.sentences.length) return { sentences: cached.sentences.map((s) => ({ text: s.text, ...(s.quote ? { quote: s.quote, messageId: s.messageId } : {}) })), prefixEnd: 0, ...meta(cached) };
   // An older server's cached intro (the header's gist, without "From Maya —").

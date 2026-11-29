@@ -723,8 +723,9 @@ export async function run({ test, load, assert }) {
   });
 
   await test('voice settings: old stored settings gain the v3 fields with defaults; bad values are coerced', () => {
-    const old = settings.coerceVoiceSettings({ voiceId: '21m00Tcm4TlvDq8ikWAM', voiceLabel: 'Rachel', speed: 1.2, useNaturalVoice: false });
-    assert.deepEqual(old, { voiceId: '21m00Tcm4TlvDq8ikWAM', voiceLabel: 'Rachel', speed: 1.2, useNaturalVoice: false, sttProvider: 'auto', ttsProvider: 'auto', deepgramVoice: 'aura-2-thalia-en', voiceInterrupt: true, instantCommands: true, showTimings: false, autoPauseMinutes: 5, tapReads: true, voiceUiV2: true });
+    // Stored settings from the v1 screen (tapReads, voiceUiV2) load harmlessly: the retired keys are dropped.
+    const old = settings.coerceVoiceSettings({ voiceId: '21m00Tcm4TlvDq8ikWAM', voiceLabel: 'Rachel', speed: 1.2, useNaturalVoice: false, tapReads: false, voiceUiV2: false });
+    assert.deepEqual(old, { voiceId: '21m00Tcm4TlvDq8ikWAM', voiceLabel: 'Rachel', speed: 1.2, useNaturalVoice: false, sttProvider: 'auto', ttsProvider: 'auto', deepgramVoice: 'aura-2-thalia-en', voiceInterrupt: true, instantCommands: true, showTimings: false, autoPauseMinutes: 5 });
     const odd = settings.coerceVoiceSettings({ sttProvider: 'whisper', ttsProvider: 'deepgram-aura', deepgramVoice: 'aura-2-nope-en', voiceInterrupt: false, instantCommands: 'yes', showTimings: true });
     assert.equal(odd.sttProvider, 'auto');
     assert.equal(odd.ttsProvider, 'deepgram-aura');

@@ -10,7 +10,7 @@
  * the helpers below. Text lives in the transcript: a lane line names its caption
  * key and the screen reads the words (and their reveal) from there.
  */
-import type { MailResults, UIEvent } from './types';
+import type { Evidence, MailResults, UIEvent } from './types';
 import type { AgentViewState, VoiceActionKind, VoiceFailure, VoiceItems, VoiceOffer, VoicePending, VoiceReceipt } from './view-model';
 import type { PendingSend } from './types';
 import { RECEIPT_MS } from '@/lib/voice/contract';
@@ -51,7 +51,7 @@ export type LaneItem =
   /** The user's words: renders the transcript user item `itemId` (interim → final in place). */
   | (LaneBase & { kind: 'user'; itemId: string })
   /** AI words: the caption `key` (transcript item id) — revealed and tinted as it is heard. */
-  | (LaneBase & { kind: 'assistant'; key: string; role: LaneRole; threadId: string | null; label: string; webId?: string })
+  | (LaneBase & { kind: 'assistant'; key: string; role: LaneRole; threadId: string | null; label: string; webId?: string; /** C0.2: the passages an answer rests on ("where does it say that?"). */ evidence?: Evidence[] })
   /** What was done to a document, never its content ("Drafted a reply", "Read Maya's email"). Unspoken. */
   | (LaneBase & { kind: 'note'; text: string; ref?: LaneRef; tone?: 'error' })
   /** The lane's muted record of an outcome ("✓ Archived · Parth's email"); `ackKey`: its spoken words (tinted while heard). */
@@ -65,6 +65,14 @@ export type LaneItemOf<K extends LaneItem['kind']> = Extract<LaneItem, { kind: K
 export const MAX_LANE = 160;
 /** Model words of a turn that produced a receipt, this short and without a question, are the receipt's words (§11.4). */
 export const ACK_MAX_WORDS = 6;
+
+/**
+ * "Back to Maya Chen’s email — Lab update.": a revisit's one line (C0.2: a `canned` line; older
+ * servers may send it as an `intro`). Never the email's summary (VOICE-UX-V2 §12.3 G).
+ */
+export function isRevisitLine(text: string): boolean {
+  return /^\s*back to\b/i.test(text);
+}
 
 export function subjectKey(s: LaneSubject): string {
   switch (s.kind) {
@@ -215,6 +223,12 @@ function pushAssistant(v: VoiceItems, key: string, text: string, base: LaneRole,
 function placeActedWords(v: VoiceItems, key: string, text: string, threadId: string | null, now: number, ack = false): VoiceItems {
   const holder = v.lane.find((x): x is LaneItemOf<'receipt'> => x.kind === 'receipt' && x.ackKey === key);
   const isLine = v.lane.some((x) => x.kind === 'assistant' && x.key === key);
+  if (isLine && ack) {
+    // The final says it was an acknowledgement after all: one record — the receipt's words, no AI line.
+    const open = holder ?? openReceipt(v);
+    const w = { ...v, lane: v.lane.filter((x) => !(x.kind === 'assistant' && x.key === key)) };
+    return open && !holder ? replaceLane(w, open.id, (x) => (x.kind === 'receipt' ? { ...x, ackKey: key } : x)) : w;
+  }
   if (isLine) return pushAssistant(v, key, text, 'line', null, threadId, now);
   if (ack || isShortAck(text)) {
     if (holder) return v;
@@ -266,6 +280,8 @@ export function applyLane(prev: AgentViewState, next: AgentViewState, event: UIE
       const key = caption?.key;
       if (!key || event.kind === 'email' || event.kind === 'draft') return v;
       const threadId = event.ref?.threadId ?? null;
+      // A revisit's one line ("Back to Maya's email — …") is a line, never the email's summary (C0.2, §12.3 G).
+      if (event.kind === 'intro' && isRevisitLine(event.text)) return pushAssistant(v, key, event.text, 'line', emailSubject(threadId), threadId, now);
       if (event.kind === 'intro') {
         const header = threadId ? v.cards[threadId]?.header : null;
         // A short email: "From Maya —" and the email itself is read, tinted in the document (§4.3, §11.2) —
@@ -285,18 +301,9 @@ export function applyLane(prev: AgentViewState, next: AgentViewState, event: UIE
     case 'assistant_text': {
       const ref = next.lastCaption;
       if (!ref) return v;
-      const text = captionTextOf(next, ref.itemId);
-      const route = v.routes[ref.key];
-      const threadId = event.threadId === undefined ? v.focusThreadId : event.threadId;
-      const web = event.webId ? v.web[event.webId] : undefined;
-      if (web) {
-        const subject: LaneSubject = web.aboutThreadId === null ? { kind: 'web', webId: web.id } : emailSubject(web.aboutThreadId);
-        return pushAssistant(v, ref.key, text, 'answer', subject, web.aboutThreadId, now, web.id);
-      }
-      if (event.purpose === 'intro' || route === 'summary') return pushAssistant(v, ref.key, text, 'summary', emailSubject(threadId), threadId, now);
-      // Words of a turn that acted (§11.4): the server marks a short acknowledgement 'ack' (it tints the receipt); older servers: ≤ 6 words, no "?".
-      if (route === 'acted' || event.purpose === 'ack') return placeActedWords(v, ref.key, text, threadId ?? null, now, event.purpose === 'ack');
-      return pushAssistant(v, ref.key, text, 'answer', event.threadId === null ? null : emailSubject(threadId), event.threadId === null ? null : threadId ?? null, now);
+      const placed = placeAssistantText(prev, next, event, v, now);
+      if (!event.final || !event.evidence?.length) return placed;
+      return replaceLane(placed, placed.lane.find((x) => x.kind === 'assistant' && x.key === ref.key)?.id ?? '', (x) => (x.kind === 'assistant' ? { ...x, evidence: event.evidence } : x));
     }
     case 'summary': {
       const id = next.transcript[next.transcript.length - 1]?.id;
@@ -407,6 +414,25 @@ export function applyLane(prev: AgentViewState, next: AgentViewState, event: UIE
   }
 }
 
+/** Where the words of an assistant_text go in the lane (§4.3): web answer, summary, a turn's acknowledgement, an answer. */
+function placeAssistantText(prev: AgentViewState, next: AgentViewState, event: Extract<UIEvent, { type: 'assistant_text' }>, v: VoiceItems, now: number): VoiceItems {
+  void prev;
+  const ref = next.lastCaption;
+  if (!ref) return v;
+  const text = captionTextOf(next, ref.itemId);
+  const route = v.routes[ref.key];
+  const threadId = event.threadId === undefined ? v.focusThreadId : event.threadId;
+  const web = event.webId ? v.web[event.webId] : undefined;
+  if (web) {
+    const subject: LaneSubject = web.aboutThreadId === null ? { kind: 'web', webId: web.id } : emailSubject(web.aboutThreadId);
+    return pushAssistant(v, ref.key, text, 'answer', subject, web.aboutThreadId, now, web.id);
+  }
+  if (event.purpose === 'intro' || route === 'summary') return pushAssistant(v, ref.key, text, 'summary', emailSubject(threadId), threadId, now);
+  // Words of a turn that acted (§11.4): the server marks a short acknowledgement 'ack' (it tints the receipt); older servers: ≤ 6 words, no "?".
+  if (route === 'acted' || event.purpose === 'ack') return placeActedWords(v, ref.key, text, threadId ?? null, now, event.purpose === 'ack');
+  return pushAssistant(v, ref.key, text, 'answer', event.threadId === null ? null : emailSubject(threadId), event.threadId === null ? null : threadId ?? null, now);
+}
+
 /** "Dana Ortiz · Sep 4" for a mail source chip: its card's header, else a results row, else the email. */
 function sourceLabel(v: VoiceItems, threadId: string): string {
   const h = v.cards[threadId]?.header;
@@ -499,15 +525,17 @@ export function collapsedLine(lane: readonly LaneItem[], aiOnly = false): LaneIt
 
 export type PinnedRow =
   | { type: 'failure'; failure: VoiceFailure }
-  | { type: 'pending'; pending: VoicePending; offer: VoiceOffer | null }
+  /** The newest pending item; `count` > 1: more are pending (its Undo stops the newest, the Done list has the rest). */
+  | { type: 'pending'; pending: VoicePending; offer: VoiceOffer | null; count: number }
   | { type: 'sending'; pending: PendingSend }
   | { type: 'receipt'; receipt: VoiceReceipt; count: number; dim: boolean; expiresAt: number };
 
 /**
- * The outcome row (§10.6, §11.1): fixed at the lane's bottom edge. Priority failure >
- * pending > receipt, two rows at most; a failure and a pending item show together and a
- * receipt never displaces either. A pending send shows here only once its draft is off
- * screen (its Undo is on the draft footer while it is on screen). Fast triage merges
+ * The outcome row (§10.6, §11.1): fixed at the lane's bottom edge. A failure first; then every
+ * kind of pending item keeps a visible Undo — the pending unsubscribes as one row (the newest,
+ * "· 2" when more wait) and a pending send (only once its draft is off screen; its Undo is on the
+ * draft footer while it is on screen), whichever is older, newest nearest the action bar; a
+ * receipt only while fewer than two rows show — it never displaces either. Fast triage merges
  * receipts: "Archived 3 · Undo last" (§10.7).
  */
 export function pinned(state: Pick<AgentViewState, 'voice' | 'pendingSend'>, now: number, opts: { draftOnScreen?: boolean; receiptAt?: (r: VoiceReceipt) => number } = {}): PinnedRow[] {
@@ -515,9 +543,11 @@ export function pinned(state: Pick<AgentViewState, 'voice' | 'pendingSend'>, now
   const rows: PinnedRow[] = [];
   const failure = v.failures[v.failures.length - 1];
   if (failure) rows.push({ type: 'failure', failure });
-  const pending = newestPending(state);
-  if (pending) rows.push({ type: 'pending', pending, offer: v.offer && v.offer.id === pending.offerId ? v.offer : null });
-  else if (state.pendingSend && !opts.draftOnScreen) rows.push({ type: 'sending', pending: state.pendingSend });
+  const waiting: Array<{ at: number; row: PinnedRow }> = [];
+  const pending = newestPending(state.voice.pending);
+  if (pending) waiting.push({ at: pending.createdAt, row: { type: 'pending', pending, offer: v.offer && v.offer.id === pending.offerId ? v.offer : null, count: v.pending.length } });
+  if (state.pendingSend && !opts.draftOnScreen) waiting.push({ at: state.pendingSend.createdAt, row: { type: 'sending', pending: state.pendingSend } });
+  rows.push(...waiting.sort((a, b) => a.at - b.at).map((w) => w.row));
   const r = v.receipt;
   if (r && rows.length < 2) {
     const onset = opts.receiptAt?.(r) ?? r.at;
@@ -529,14 +559,12 @@ export function pinned(state: Pick<AgentViewState, 'voice' | 'pendingSend'>, now
       rows.push({ type: 'receipt', receipt: r, count, dim: age >= 1000, expiresAt: onset + RECEIPT_MS });
     }
   }
-  return rows.slice(0, 2);
+  return rows;
 }
 
-/** The newest pending item if newer than the pending send (VOICE-TOOLS §14.1) — the same rule as view-model newerPending. */
-function newestPending(state: Pick<AgentViewState, 'voice' | 'pendingSend'>): VoicePending | null {
+/** The newest pending item (server clock), whatever else is pending. */
+function newestPending(items: readonly VoicePending[]): VoicePending | null {
   let p: VoicePending | null = null;
-  for (const x of state.voice.pending) if (!p || x.createdAt > p.createdAt || (x.createdAt === p.createdAt && x.at >= p.at)) p = x;
-  if (!p) return null;
-  if (!state.pendingSend) return p;
-  return p.createdAt >= state.pendingSend.createdAt ? p : null;
+  for (const x of items) if (!p || x.createdAt > p.createdAt || (x.createdAt === p.createdAt && x.at >= p.at)) p = x;
+  return p;
 }

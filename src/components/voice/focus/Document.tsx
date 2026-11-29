@@ -51,6 +51,8 @@ export function PlanBody({ plan, reveals, exact, reader, snapshot, introKey, int
           for (let i = 0; i < starts.length; i++) if (chars > starts[i]) id = flat[i].id;
         }
       }
+      // Between two sentences (and during the lead) the one just heard stays lit — never a gap, never ahead.
+      if (!id && reader && reader.snapshot.state === 'reading' && lit) return;
       if (id === lit) return;
       if (lit) el.querySelector(`[data-s="${lit}"]`)?.removeAttribute('data-on');
       if (id && exact) el.querySelector(`[data-s="${id}"]`)?.setAttribute('data-on', '1');
@@ -148,7 +150,8 @@ export const DraftDocument = memo(function DraftDocument({ draft, nameFor, sendi
     while ((m = re.exec(draft.body))) if (m[0].trim()) out.push({ text: m[0], offset: m.index });
     return out;
   }, [draft.body]);
-  const added = useMemo(() => (sending ? [] : addedRanges(draft.body, draft.added)), [draft.body, draft.added, sending]);
+  // The AI's own phrases stay marked until the send commits (it can still be undone, §11.5).
+  const added = useMemo(() => addedRanges(draft.body, draft.added), [draft.body, draft.added]);
   // Read-back: the part being heard is tinted where it is (To line, then the paragraphs).
   useLayoutEffect(() => {
     const el = ref.current;
@@ -200,8 +203,8 @@ export const DraftDocument = memo(function DraftDocument({ draft, nameFor, sendi
       )}
       <article ref={ref} className={[s.draftDoc, sending ? s.draftSending : ''].join(' ')} data-voice-document="draft" data-testid="vf-draft" data-sending={sending ? '1' : '0'}>
         <div className={s.dlab} data-testid="vf-draft-label">
-          {sending ? `Your ${kind}` : `Draft ${kind}`}
-          {!sending && <span className={s.dby}>by AI from your words</span>}
+          {`Draft ${kind}`}
+          <span className={s.dby}>by AI from your words</span>
           {added.length > 0 && (
             <span className={s.dkey} data-testid="vf-added-key">
               <span className={s.added}>dotted</span> = added by AI
@@ -228,7 +231,7 @@ export const DraftDocument = memo(function DraftDocument({ draft, nameFor, sendi
         )}
         <div className={s.dbodyDraft} data-doc-body="1">
           {paragraphs.map((p, i) => (
-            <DraftParagraph key={`${i}-${p.offset}`} text={p.text} offset={p.offset} marks={sending ? [] : marks} added={added} index={i} />
+            <DraftParagraph key={`${i}-${p.offset}`} text={p.text} offset={p.offset} marks={marks} added={added} index={i} />
           ))}
         </div>
       </article>

@@ -65,11 +65,10 @@ export interface IdentityCardProps {
   tint: NameTint;
   /** The document under it was scrolled: one line (sticky, §12.3 D). */
   compact?: boolean;
-  onMoveToInbox: () => void;
 }
 
 /** Who · when · how many · to whom · the subject. No AI text (the category lives in the summary's label, §12.7.4). */
-export const IdentityCard = memo(function IdentityCard({ model, thread, card, reveals, tint, compact, onMoveToInbox }: IdentityCardProps) {
+export const IdentityCard = memo(function IdentityCard({ model, thread, card, reveals, tint, compact }: IdentityCardProps) {
   const nameRef = useRef<HTMLSpanElement>(null);
   useNameTint(nameRef, reveals, tint);
   const [subjectOpen, setSubjectOpen] = useState(false);
@@ -117,12 +116,10 @@ export const IdentityCard = memo(function IdentityCard({ model, thread, card, re
           {flash?.text}
         </div>
       )}
+      {/* Where it is, plainly: "Move to inbox" is the action bar's primary (one emphasized control, §12.7.4). */}
       {!model.inInbox && (
         <div className={s.inline} data-testid="vf-inline">
-          Archived ·{' '}
-          <button onClick={onMoveToInbox} data-testid="vf-move-to-inbox">
-            Move to inbox
-          </button>
+          {card?.handled?.action === 'snooze' ? 'Snoozed' : card?.handled?.action === 'unsubscribe' ? 'Unsubscribed' : 'Archived'} · not in your inbox
         </div>
       )}
     </header>
@@ -438,6 +435,7 @@ export function EmailStage({ model, thread, body, chip, onChip, readLabel, onRea
   return (
     <div className={s.docScroll} ref={scrollRef} data-scroll="1" tabIndex={-1} role="region" aria-label="The email" onScroll={(e) => onScrolled((e.currentTarget as HTMLDivElement).scrollTop > 24)}>
       {chip && <SummaryChip summary={chip} onOpen={onChip} />}
+      {(n > 0 || readLabel) && (
       <div className={s.docHead}>
         {n > 0 ? (
           <button className={s.earlierBtn} onClick={() => setEarlierOpen((o) => !o)} data-testid="vf-earlier" aria-expanded={earlierOpen}>
@@ -453,6 +451,7 @@ export function EmailStage({ model, thread, body, chip, onChip, readLabel, onRea
           </button>
         )}
       </div>
+      )}
       <article className={s.doc} data-voice-document="email" data-testid="vf-document" data-thread-id={model.threadId} ref={docRef}>
         {earlierOpen &&
           [...earlier].reverse().map((m) => (

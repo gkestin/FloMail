@@ -136,6 +136,8 @@ export interface LaneApi {
    * summary block (its label with the category, tappable sentences); null → a plain AI line.
    */
   summaryBlock?: (item: LaneItemOf<'assistant'>) => ReactNode | null;
+  /** An answer's evidence tapped (C0.2): show the email at that passage (it may be another email). */
+  onEvidence?: (evidence: NonNullable<LaneItemOf<'assistant'>['evidence']>[number]) => void;
 }
 
 function Bars({ onLevel }: { onLevel: LaneApi['onLevel'] }) {
@@ -240,6 +242,14 @@ function AiLine({ item, api, old }: { item: LaneItemOf<'assistant'>; api: LaneAp
         <SpokenText text={text} speechKey={item.key} reveals={api.reveals} exact={api.exact} onActive={api.follow} />
       </div>
       {item.webId && <SourcesRow webId={item.webId} />}
+      {item.evidence?.length && api.onEvidence ? (
+        <div className={s.chips}>
+          <button className={s.chip} onClick={() => item.evidence && api.onEvidence?.(item.evidence[0])} data-testid="vf-evidence">
+            Where it says this
+            <Icon name="chevR" small />
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -353,18 +363,19 @@ function PinRow({ row, h, ackKey, reveals }: { row: PinnedRow; h: OutcomeHandler
   if (row.type === 'pending') {
     const p = row.pending;
     const offer = row.offer && p.alsoArchive ? row.offer : null;
+    const more = row.count > 1;
     return (
-      <div className={s.pin} data-testid="vf-pin" data-kind="pending" data-id={p.id}>
+      <div className={s.pin} data-testid="vf-pin" data-kind="pending" data-id={p.id} data-count={row.count}>
         {!offer && <Icon name="clock" small />}
         <span className={s.pinWhat}>{p.label.replace(/\s+from\s+.+$/i, '')}</span>
-        <span className={s.pinWho}>{/\sfrom\s/i.test(p.label) ? `· ${offer ? '' : 'from '}${p.label.replace(/^.*?\sfrom\s+/i, '')}` : ''}</span>
+        <span className={s.pinWho}>{more ? `· ${row.count}` : /\sfrom\s/i.test(p.label) ? `· ${offer ? '' : 'from '}${p.label.replace(/^.*?\sfrom\s+/i, '')}` : ''}</span>
         {offer && (
           <button className={[s.pinAct, s.pinQuiet].join(' ')} onClick={() => h.onAcceptOffer(offer)} data-testid="vf-pending-offer">
             Also archive {p.alsoArchive}
           </button>
         )}
         <button className={s.pinAct} onClick={() => h.onUndoPending(p.id)} data-testid="vf-undo-pending">
-          Undo
+          {more ? 'Undo last' : 'Undo'}
         </button>
       </div>
     );

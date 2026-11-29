@@ -30,7 +30,8 @@ import type {
 import { UNSUBSCRIBE_UNDO_WINDOW_MS } from '@/lib/agent/types';
 import type { ReadPlace, ReadPlan } from '@/lib/agent/read-plan';
 import { RECEIPT_MS, type CardAction, type ServerTurnMetrics } from '@/lib/voice/contract';
-import { applyLane, laneSpokenLine, laneUserDropped, laneUserStarted, type LaneItem } from './lane';
+import { applyLane, isRevisitLine, laneSpokenLine, laneUserDropped, laneUserStarted, type LaneItem } from './lane';
+export { isRevisitLine } from './lane';
 
 export type CommitStatus = 'sent' | 'already_gone' | 'none' | 'not_due' | 'in_progress' | 'retrying' | 'failed';
 
@@ -530,10 +531,11 @@ export interface VoiceCard {
   /** A reply to it was sent in this session (VOICE-UX-V2 §3: the email comes back with a "Replied" mark). */
   replied?: number;
   /**
-   * The AI summary as spoken by the last intro (`speak.summary`, VOICE-UX-V2 §12.7.1): its
-   * sentences, pointers and each sentence's range in the intro's words (caption `introKey`).
+   * The AI summary as spoken by the last intro that carried one (`speak.summary`, VOICE-UX-V2
+   * §12.7.1): its sentences, pointers and each sentence's range in the words of caption `spokenKey`.
    */
   spoken?: SpokenSummary;
+  spokenKey?: string;
 }
 
 export interface VoiceFailure {
@@ -677,9 +679,10 @@ export function whoOf(header: Pick<ItemHeader, 'from'> | null | undefined): stri
  * there is none): the rest is the gist, or for a short email its body verbatim.
  */
 export function introPrefixLength(text: string): number {
-  const m = /^\s*(?:next,?\s+)?from\s+[^—–:]{1,80}?\s*(?:—|–|:)\s*/i.exec(text);
+  const m = /^\s*(?:(?:next,?\s+)?from|your message to|back to)\s+[^—–:]{1,80}?\s*(?:—|–|:)\s*/i.exec(text);
   return m ? m[0].length : 0;
 }
+
 
 /** End (exclusive) of the first sentence of `text` from `from`. */
 export function firstSentenceEnd(text: string, from = 0): number {
@@ -919,15 +922,20 @@ function applyVoiceItems(prev: AgentViewState, next: AgentViewState, event: UIEv
         for (const old of keys.slice(0, Math.max(0, keys.length - MAX_ROW_LINES))) delete lines[old];
         v = { ...v, rowLines: lines };
       }
-      if (event.kind === 'intro' && threadId) {
+      if (event.kind === 'intro' && threadId && !isRevisitLine(event.text)) {
         const prefix = introPrefixLength(event.text);
-        v = updateCard(v, threadId, (c) => ({ ...c, introKey: key, introPrefix: event.summary?.spans[0]?.[0] ?? prefix, spoken: event.summary }));
+        v = updateCard(v, threadId, (c) => ({ ...c, introKey: key, introPrefix: event.summary?.spans[0]?.[0] ?? prefix, ...(event.summary ? { spoken: event.summary, spokenKey: key } : {}) }));
       }
       break;
     }
     case 'assistant_text': {
       const ref = next.lastCaption;
-      if (!ref || v.routes[ref.key]) break;
+      if (!ref) break;
+      // The FINAL event decides (C0.2): marked 'ack', the words are the receipt's, whatever the deltas looked like.
+      if (v.routes[ref.key]) {
+        if (event.final && event.purpose === 'ack' && v.routes[ref.key] !== 'acted') v = route(v, ref.key, 'acted');
+        break;
+      }
       // Decided once, on the first words: a web answer is an answer (lane.ts labels it "AI · web").
       const where: VoiceRoute = event.purpose === 'intro' ? 'summary' : event.webId && v.web[event.webId] ? 'answer' : routeModelText(v, event.threadId);
       v = route(v, ref.key, where);
