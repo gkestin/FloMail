@@ -561,7 +561,7 @@ export function v2Scenarios({ sleep, waitTrace, turnsDone, shot, trace, sentence
         await sleep(600);
         await shot(page, 'v2-sending', desktop);
         const sending = await page.evaluate(() => {
-          const d = document.querySelector('[data-testid="vf-draft"]');
+          const d = document.querySelector('[data-testid="vf-draft"] [data-doc-body]');
           return { footer: document.querySelector('[data-testid="vf-draft-footer"]')?.textContent ?? null, opacity: d ? Number(getComputedStyle(d).opacity) : null, label: document.querySelector('[data-testid="vf-draft-label"]')?.textContent ?? '', undo: !!document.querySelector('[data-testid="vf-draft-footer"] [data-testid="vf-undo-send"]'), clock: !!document.querySelector('[data-testid="vf-draft-footer"] svg'), outcomeSending: !!document.querySelector('[data-testid="vf-pin"][data-kind="sending"]'), added: [...document.querySelectorAll('[data-testid="vf-draft"] [data-added]')].map((e) => e.textContent), lane: document.querySelector('[data-testid="vf-lane"]')?.getAttribute('data-state') ?? null };
         });
         results.push({ name: 'sending: "Sending to Maya Chen…" · Undo on the draft footer (clock icon), no dim; not repeated in the outcome row', pass: /Sending to Maya Chen/.test(sending.footer ?? '') && sending.undo && sending.clock && sending.opacity === 1 && !sending.outcomeSending, detail: JSON.stringify(sending) });

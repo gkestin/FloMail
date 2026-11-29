@@ -867,6 +867,11 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
   useEffect(() => {
     if (draftBody !== undefined) setLaneOpen(false);
   }, [draftBody, sendingV2, setLaneOpen]);
+  // Sending is shown by the draft's footer only — no dim (§10.10): the send brings the draft forward.
+  const liftDim = liveV2.lift;
+  useEffect(() => {
+    if (sendingV2) liftDim();
+  }, [sendingV2, liftDim]);
   const working = session.state === 'thinking' || session.state === 'acting';
   const [sweep, setSweep] = useState(false);
   useEffect(() => {
