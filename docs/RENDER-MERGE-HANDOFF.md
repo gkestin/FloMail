@@ -31,3 +31,11 @@ From the rendering session, 2026-11-29. For the session that owns `v2-overhaul` 
 
 ## Visual check
 In the render lab (`npm run dev` → `/dev/render-lab`, Voice pane), or in voice mode on an Uber receipt or an Amazon order: no CSS or URLs in the text, "Arriving Tuesday" is kept, and the order number is not reversed.
+
+## Resolution (v2-overhaul session, 2026-11-29)
+- **e2e:** on plain `v2-overhaul` the same scenarios pass (103/103). On the merge the desktop "Archive it." earcon check passed too (the earlier failure was load). The §9.2 tint failure was the test: the voice now gets "5 PM" for "5 pm" (`voice/text.ts`), so the check's exact match missed the third sentence; it now matches case-blind. The tint itself was right.
+- **Decision 1 (EmailBody = read plan through ReaderBlocks): kept.** Changes: "Original ›" and the skipped chips are quiet text controls (no eye icon — the Brief toggle's); "Earlier messages ›" hidden when the thread holds the earlier messages.
+- **Decision 2 (PlanBody through ReaderBlocks): kept.**
+- **Decision 3 (readerText = the pipeline's): kept**, plus `INTRO_VERSION` 3 (old summaries rebuild) and an images-only promo's alt text for the summarizer.
+- **Reader display (ReaderBlocks), so the stage shows each thing once:** the table's spoken shape lights the header row instead of being a line of text; a button note is a link chip with its label (`ReadBlock.href`); "Careful: …" is amber. Invitation subjects drop the "@ time (invitee)" tail.
+- Spec: docs/VOICE-UX-V2.md §12.8. Browser check: `scripts/voice/e2e-v2-tour.mjs` (in e2e-focus).

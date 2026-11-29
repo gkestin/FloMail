@@ -84,6 +84,14 @@ Design: `docs/VOICE-UX.md` (the focus screen) and `docs/VOICE-TOOLS.md` (search,
 - **To try:** "find the email from Maya about the lab" → "open the second one" → "back"; "what's new since this morning?"; "will it rain tomorrow?" → "open the first one"; "file this under …"; "remind me if he doesn't reply by Thursday"; "unsubscribe" (10 s to undo); while an email is being read, "who's Dana?" (it answers beside the text and resumes).
 - **To check soon:** Google's reported rule that from 2027-02-01 AI agents must reach Gmail through Workspace MCP servers or the Workspace CLI (Workspace AI Tools Addendum, modified 2026-11-24 — not yet confirmed by us). Mail access for the agent goes through one `MailBackend` seam, so a switch is local.
 
+### 7b. Rendering merged into voice (Nov 29 build)
+
+One mail pipeline (`src/lib/mail/*`, docs/RENDERING.md) for the thread view, the voice stage, the read and the summaries. Nothing to configure. After this deploy:
+
+- **Summaries rebuild once:** `INTRO_VERSION` is 3, so the first brief re-summarizes the queue from the new reader text (a few fast-model calls; older summaries could quote stylesheet text or miss their passage).
+- **To try in voice:** an Uber or Amazon receipt (no CSS or URLs heard or shown; "Arriving Tuesday" kept; the order table shown as a table, its header lit while "A table, …" is heard), a newsletter (buttons as "Label ↗" chips), an invitation (the card; the subject without "@ time"), "Original ›" under any email.
+- **Tests:** `node scripts/test-render.mjs`, `scripts/render/*.mjs`, and the tour in `node scripts/voice/e2e-focus.mjs` (`VOICE_E2E_ONLY=v2-tour`).
+
 ## 8. Inbox intelligence (optional pieces)
 
 - The **Brief** card (needs you / FYI / noise, waiting-on) appears at the top of the inbox automatically; "Start triage" walks the priority queue.
