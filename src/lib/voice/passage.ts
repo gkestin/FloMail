@@ -41,7 +41,8 @@ export function foldText(text: string): { folded: string; map: number[] } {
 
 /** [start, end) of `quote` in `text` (forgiving), or null. */
 export function locateIn(text: string, quote: string): [number, number] | null {
-  const q = foldText(quote).folded.trim();
+  // a list item quoted with its marker ("- A disclaimer …", "• Item"): the shown list draws the marker apart
+  const q = foldText(quote.replace(/^\s*(?:[-–—•*·]|\d{1,2}[.)])\s+/, '')).folded.trim();
   if (q.length < 3) return null;
   const { folded, map } = foldText(text);
   const at = folded.indexOf(q);

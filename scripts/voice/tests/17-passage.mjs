@@ -43,6 +43,13 @@ export async function run({ test, load, assert }) {
     assert.equal(shown.slice(at2[0], at2[1]), 'Wooden Digital Alarm Clock…');
   });
 
+  await test('passage: a list item quoted with its marker ("- A disclaimer …") matches the shown item (its marker drawn apart)', () => {
+    const shown = 'Key points • A disclaimer with respect to harms potentially caused';
+    const at = locateIn(shown, '- A disclaimer with respect to harms');
+    assert.ok(at);
+    assert.equal(shown.slice(at[0], at[1]), 'A disclaimer with respect to harms');
+  });
+
   await test('passage: foldText keeps a map from every folded character back to the original', () => {
     const { folded, map } = foldText('  A  “b”\n—c ');
     assert.equal(folded, 'a "b" -c ');
