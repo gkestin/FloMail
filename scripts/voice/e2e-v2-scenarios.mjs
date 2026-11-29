@@ -497,12 +497,13 @@ export function v2Scenarios({ sleep, waitTrace, turnsDone, shot, trace, sentence
           replying: document.querySelector('[data-testid="vf-replying"]')?.textContent ?? '',
           primary: [...document.querySelectorAll('[data-primary="1"]')].map((b) => b.textContent),
           added: [...document.querySelectorAll('[data-added]')].map((e) => e.textContent),
+          key: document.querySelector('[data-testid="vf-added-key"]')?.textContent ?? null,
           once: (document.body.innerText.match(/Thanks for the update\. I can take one/g) || []).length,
         }));
         results.push({ name: 'F: the draft holds the stage, labelled "Draft reply · by AI from your words"; the email folds to "Replying to Maya Chen · … · 2 msgs · Show email"', pass: ready.stage === 'draft' && /Draft reply/.test(ready.label) && /by AI from your words/.test(ready.label) && /Replying to Maya Chen/.test(ready.replying) && /2 msgs/.test(ready.replying) && /Show email/.test(ready.replying), detail: JSON.stringify(ready) });
         results.push({ name: 'F: Send is the one primary', pass: ready.primary.length === 1 && ready.primary[0] === 'Send', detail: ready.primary.join(',') });
         results.push({ name: '§9.5 the draft\'s text appears once on screen', pass: ready.once === 1, detail: `${ready.once}` });
-        results.push({ name: '§11.5 AI-added phrases are dotted-underlined (the server\'s `added`)', pass: ready.added.includes('to pick up the kit'), detail: ready.added.join(' | ') || 'none' });
+        results.push({ name: '§11.5 AI-added phrases are dotted-underlined (the server\'s `added`), with the key "dotted = added by AI"', pass: ready.added.includes('to pick up the kit') && /added by AI/.test(ready.key ?? ''), detail: `${ready.added.join(' | ') || 'none'} · ${ready.key}` });
         await docOk(page, results, 'draft');
         flux.say('Change Tuesday to Wednesday.', 1300);
         await page.waitForFunction(() => document.querySelector('[data-testid="vf-draft"]')?.textContent?.includes('Wednesday'), null, { timeout: 12_000 }).catch(() => undefined);

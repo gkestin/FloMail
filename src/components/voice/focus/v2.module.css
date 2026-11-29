@@ -616,8 +616,10 @@
 }
 .dlab {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 4px 8px;
+  white-space: nowrap;
   font-size: 12px;
   font-weight: 600;
   color: var(--t2);
@@ -630,6 +632,15 @@
   padding: 0 6px;
   line-height: 17px;
   color: var(--t3);
+}
+.dkey {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--t3);
+  white-space: nowrap;
+}
+.v2desk .dkey {
+  margin-left: auto;
 }
 .dto {
   margin-top: 8px;
