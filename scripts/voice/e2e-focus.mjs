@@ -11,6 +11,7 @@
  *   VOICE_E2E_SHOTS=docs/voice-ux/build-shots        where screenshots go (default: a temp dir)
  *   VOICE_E2E_VIEWPORT=phone|desk                    one viewport only
  *   VOICE_E2E_TOUR_N=3                               the v2 tour on its first N emails only
+ *   VOICE_E2E_DUMP=/tmp/rs                           read-sync: each read's trace, screen samples and audio schedule as JSON
  *
  * Asserts: ≥ 350 ms of silence between the ack and the next intro; the next card's header is on
  * screen before its intro is heard; nothing highlighted ahead of the audio; ≤ 1 emphasized button
@@ -23,7 +24,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { buildTimeline } from './e2e-audio.mjs';
-import { MOCK_URLS, createEcho, installAura, installElevenLabsTts, installFlux, installScribe, voiceTiming } from './e2e-mocks.mjs';
+import { MOCK_URLS, createEcho, installAura, installElevenLabsTts, installFlux, installScribe, installSystemVoice, voiceTiming } from './e2e-mocks.mjs';
 import { prepareReadSync, readSyncScenarios } from './e2e-read-sync.mjs';
 import { startNextDev } from './e2e-server.mjs';
 import { completeToolsFixture, loadToolsFixture, toolsMail } from './e2e-tools.mjs';
@@ -231,6 +232,8 @@ async function openPage(base, sc, viewport) {
   await installScribe(page, { utterances: timeline.utterances, log: vendorLog, echo: scribe ? echo : undefined, control: scribe ? flux : undefined });
   await installElevenLabsTts(page, { log: vendorLog, paymentRequired: () => false, echo });
   await installAura(page, { log: vendorLog, echo });
+  // "System voice": the browser's speechSynthesis, mocked (`sc.synth`: { boundaries }).
+  if (sc.tts === 'webspeech') await installSystemVoice(page, sc.synth ?? {});
   await page.addInitScript(
     ({ urls, tts, stt }) => {
       const far = Date.now() + 15 * 60_000;
@@ -248,7 +251,9 @@ async function openPage(base, sc, viewport) {
           out.tts =
             tts === 'elevenlabs'
               ? { provider: 'elevenlabs', token: 'sutkn_mock', expiresAt: far, url: urls.eleven, model: 'eleven_flash_v2_5', voiceId: '21m00Tcm4TlvDq8ikWAM', sampleRate: 24000, speed: native(speed, 1.2) }
-              : { provider: 'deepgram-aura', token: 'mock-jwt', expiresAt: Date.now() + 60_000, url: urls.aura, model: 'aura-2-thalia-en', sampleRate: 24000, speed: native(speed, 1.5) };
+              : tts === 'webspeech'
+                ? { provider: 'webspeech', lang: 'en-US', rate: typeof speed === 'number' ? speed : 1 }
+                : { provider: 'deepgram-aura', token: 'mock-jwt', expiresAt: Date.now() + 60_000, url: urls.aura, model: 'aura-2-thalia-en', sampleRate: 24000, speed: native(speed, 1.5) };
         return out;
       };
     },

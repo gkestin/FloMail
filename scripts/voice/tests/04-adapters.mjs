@@ -502,6 +502,40 @@ export async function run({ test, load, assert }) {
     assert.deepEqual(events.at(-1), ['utteranceDone', 'u2']);
   });
 
+  await test('Web Speech TTS (Dec 2026): still playing in the gap between two sentences; error+end, or an error before start, count once', async () => {
+    let now = 0;
+    const spoken = [];
+    const synth = { speak: (u) => spoken.push(u), cancel: () => undefined };
+    const tts = new webTts.WebSpeechTts({ synth, createUtterance: (text) => ({ text, lang: '', rate: 1 }), now: () => now });
+    await tts.connect({ provider: 'webspeech', lang: 'en-US', rate: 1 });
+    tts.beginUtterance('u1');
+    tts.speak('One.');
+    tts.speak('Two.');
+    tts.speak('Three.');
+    tts.endUtterance();
+    assert.equal(tts.clock.isPlaying(), false, 'nothing heard before the browser starts');
+    spoken[0].onstart();
+    now = 500;
+    spoken[0].onend();
+    // between "One." ending and "Two." starting the voice has not stopped (the state must not flip to thinking)
+    assert.equal(tts.clock.isPlaying(), true);
+    spoken[1].onstart();
+    spoken[1].onerror({ error: 'synthesis-failed' });
+    spoken[1].onend();
+    assert.equal(tts.clock.isPlaying(), true, 'one sentence left');
+    spoken[2].onerror({ error: 'interrupted' }); // never started
+    assert.equal(tts.clock.isPlaying(), false);
+    // a new read starts clean
+    tts.beginUtterance('u2');
+    tts.speak('Again.');
+    spoken[3].onstart();
+    assert.equal(tts.clock.isPlaying(), true);
+    tts.cancel();
+    assert.equal(tts.clock.isPlaying(), false);
+    spoken[3].onend(); // late event of a cancelled sentence
+    assert.equal(tts.clock.isPlaying(), false);
+  });
+
   await test('pcm: base64 round trip and levels', () => {
     const samples = Int16Array.from([0, 1, -1, 32767, -32768, 1234]);
     assert.deepEqual([...pcm.base64ToInt16(pcm.int16ToBase64(samples))], [...samples]);

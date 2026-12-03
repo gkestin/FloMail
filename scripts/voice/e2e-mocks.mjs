@@ -481,3 +481,94 @@ export function installAura(page, { log, echo }) {
     ws.onClose(() => log.push({ t: Date.now(), vendor: 'aura', event: 'close' }));
   });
 }
+
+/**
+ * The system voice (Settings → Voice → "System voice"): window.speechSynthesis, replaced by a clock that
+ * speaks each utterance for its voiceTiming at the utterance's rate, one after the other like a browser
+ * does. `boundaries: false` is a voice that sends no word events (Chrome's network voices): the adapter
+ * then only hears start and end. Each utterance heard lands in window.__synthLog ({ text, rate, start, end, cut? }).
+ */
+export function installSystemVoice(page, { boundaries = true, startLatencyMs = 60 } = {}) {
+  return page.addInitScript(
+    ({ MS, SP, CP, boundaries, startLatencyMs }) => {
+      const log = (window.__synthLog = []);
+      const queue = [];
+      let current = null;
+      let timers = [];
+      const later = (fn, ms) => timers.push(setTimeout(fn, ms));
+      const timing = (text, rate) => {
+        const k = 1 / (rate > 0 ? rate : 1);
+        const starts = [];
+        let t = 0;
+        for (const ch of text) {
+          starts.push(t);
+          t += k * (MS + ('.!?'.includes(ch) ? SP : ',;:—'.includes(ch) ? CP : 0));
+        }
+        return { starts, total: t };
+      };
+      class Utterance {
+        constructor(text) {
+          this.text = String(text ?? '');
+          this.lang = '';
+          this.rate = 1;
+          this.onstart = this.onend = this.onerror = this.onboundary = null;
+        }
+      }
+      const next = () => {
+        if (current || !queue.length) return;
+        const u = (current = queue.shift());
+        const { starts, total } = timing(u.text, u.rate);
+        later(() => {
+          const entry = { text: u.text, rate: u.rate, start: performance.now(), end: null };
+          log.push(entry);
+          u.onstart?.({});
+          if (boundaries) {
+            // A word event at each word's first character (like Chrome's local voices).
+            for (let i = 0; i < u.text.length; i++) {
+              if (i > 0 && !/\s/.test(u.text[i - 1])) continue;
+              if (/\s/.test(u.text[i])) continue;
+              later(() => u.onboundary?.({ charIndex: i, name: 'word' }), starts[i]);
+            }
+          }
+          later(() => {
+            entry.end = performance.now();
+            current = null;
+            u.onend?.({});
+            next();
+          }, total);
+        }, startLatencyMs);
+      };
+      const synth = {
+        speaking: false,
+        pending: false,
+        paused: false,
+        speak(u) {
+          queue.push(u);
+          next();
+        },
+        cancel() {
+          for (const id of timers) clearTimeout(id);
+          timers = [];
+          const cut = current;
+          const dropped = queue.splice(0);
+          current = null;
+          const open = log[log.length - 1];
+          if (open && open.end === null) {
+            open.end = performance.now();
+            open.cut = true;
+          }
+          cut?.onerror?.({ error: 'interrupted' });
+          for (const u of dropped) u.onerror?.({ error: 'canceled' });
+        },
+        pause() {},
+        resume() {},
+        getVoices: () => [],
+        addEventListener() {},
+        removeEventListener() {},
+      };
+      Object.defineProperty(window, 'speechSynthesis', { value: synth, configurable: true });
+      Object.defineProperty(window, 'SpeechSynthesisUtterance', { value: Utterance, configurable: true, writable: true });
+    },
+    { MS: MS_PER_CHAR, SP: SENTENCE_PAUSE_MS, CP: CLAUSE_PAUSE_MS, boundaries, startLatencyMs },
+  );
+}

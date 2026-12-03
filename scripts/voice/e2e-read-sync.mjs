@@ -10,8 +10,10 @@
  *
  * Variants: ElevenLabs at 0.8 / 1.0 / 1.2 (and 1.5 asked: the vendor's 1.2), Aura at 1.0 / 1.5 (no
  * timestamps), the agent's voice coming back through the mic and transcribed (Flux and Scribe — the
- * worst case: every word of the echo), a speed change mid-read (↻ at the heard sentence, no skip), and
- * HTML mail (a newsletter) read in the reader layout.
+ * worst case: every word of the echo), a speed change mid-read (↻ at the heard sentence, no skip), HTML
+ * mail (a newsletter) read in the reader layout, and the system voice (browser speechSynthesis, mocked) at
+ * 0.8 / 1.0 / 1.5 with and without word events. Every variant also checks the state stays "speaking" from
+ * the read's first sound to its last.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -104,7 +106,10 @@ const readUtterances = (tr) => new Set(tr.filter((e) => e.type === 'boundary' &&
 /** What was given to the voice for the read, in order. */
 const readFeeds = (tr) => {
   const utts = readUtterances(tr);
-  return tr.filter((e) => e.type === 'tts_feed' && utts.has(e.utteranceId));
+  if (utts.size) return tr.filter((e) => e.type === 'tts_feed' && utts.has(e.utteranceId));
+  // A voice that plays itself (the system voice) has no audio tracks, so no boundaries: what was fed after "Read it."
+  const from = tr.findLastIndex((e) => e.type === 'turn_request' && /read it/i.test(e.text ?? ''));
+  return from < 0 ? [] : tr.slice(from).filter((e) => e.type === 'tts_feed');
 };
 
 /**
@@ -138,6 +143,22 @@ function heardSentences(tr, schedule, vendorLog, latencyMs) {
     }
   }
   return out.sort((a, b) => a.at - b.at);
+}
+
+/** The system voice (speechSynthesis mock): each read sentence when the browser started saying it, in feed order. */
+async function synthHeard(page, tr) {
+  const log = await page.evaluate(() => window.__synthLog ?? []);
+  const out = [];
+  let from = 0;
+  for (const e of readFeeds(tr)) {
+    const i = log.findIndex((l, k) => k >= from && l.text.trim() === e.text.trim());
+    if (i < 0) continue;
+    from = i + 1;
+    // Cut before its end (a stop, a restart): heard only if it got a word out.
+    if (log[i].cut && log[i].end - log[i].start < 150) continue;
+    out.push({ text: e.text, utteranceId: e.utteranceId, at: log[i].start });
+  }
+  return out;
 }
 
 /** Every plan sentence, in order, in `seen` (texts; a sentence may be split in pieces, or said again after a restart). */
@@ -176,6 +197,7 @@ async function judge({ page, vendorLog, trace, desktop }, x, label, opts = {}) {
   const dom = await page.evaluate(() => window.__dom);
   const schedule = probe.audio.schedule;
   const plan = sentencesOf(x.plan);
+  if (process.env.VOICE_E2E_DUMP) fs.writeFileSync(path.join(process.env.VOICE_E2E_DUMP, `${label.replace(/\W+/g, '-')}${desktop ? '-desk' : ''}.json`), JSON.stringify({ tr, dom, schedule, synth: await page.evaluate(() => window.__synthLog ?? null) }));
   const ended = opts.ended;
   results.push({ name: `${label}: read to its end ("End of message")`, pass: ended.state === 'ended' && ended.end, detail: JSON.stringify(ended) });
   // 1. Given to the voice: every sentence, in order (a restart may repeat one, never skip one).
@@ -185,6 +207,16 @@ async function judge({ page, vendorLog, trace, desktop }, x, label, opts = {}) {
   // 2. Nothing cut it short: no barge-in, no duck, no lost voice, no stall, no turn from its own echo.
   const bad = tr.filter((e) => ['barge_in', 'tts_lost', 'stall', 'interrupt'].includes(e.type) || (e.type === 'duck' && !opts.duckMaxMs) || (e.type === 'turn_request' && !/read it/i.test(e.text ?? '') && !e.event));
   results.push({ name: `${label}: never interrupted${opts.duckMaxMs ? '' : ', ducked'} or stalled; its own echo never became a turn`, pass: bad.length === 0, detail: bad.length ? bad.slice(0, 4).map((e) => `${e.type}${e.text ? `:${String(e.text).slice(0, 30)}` : ''}${e.why ? `:${e.why}` : ''}`).join(' | ') : `echo ignored ×${tr.filter((e) => e.type === 'ignored' && e.reason === 'echo').length}` });
+  // 2'. One state for the whole read: "speaking" from its first sound to its last (no "thinking"/"hearing"
+  //     flicker between sentences, under its own echo, or while the next sentence is on its way).
+  {
+    const feeds = readFeeds(tr);
+    const firstSpeak = feeds.length ? tr.findIndex((e) => e.type === 'state' && e.state === 'speaking' && e.t >= feeds[0].t) : -1;
+    const lastAudible = tr.findLastIndex((e) => e.type === 'audio_stopped');
+    const window = firstSpeak >= 0 && lastAudible > firstSpeak ? tr.slice(firstSpeak + 1, lastAudible) : [];
+    const flips = window.filter((e) => e.type === 'state' && e.state !== 'speaking');
+    results.push({ name: `${label}: the state stays "speaking" for the whole read (no flicker between sentences)`, pass: firstSpeak >= 0 && flips.length === 0, detail: flips.length ? `${flips.length} flips: ${flips.slice(0, 4).map((e) => `${e.state}@${Math.round(e.t)}`).join(' ')}` : 'steady' });
+  }
   if (opts.duckMaxMs) {
     // Each duck (25 % volume) comes back within duckMaxMs: the echo's own words must not hold it down.
     const spans = [];
@@ -200,8 +232,8 @@ async function judge({ page, vendorLog, trace, desktop }, x, label, opts = {}) {
     const longest = spans.length ? Math.max(...spans) : 0;
     results.push({ name: `${label}: the echo's energy ducks the voice at most ${opts.duckMaxMs} ms at a time (its words do not hold it down)`, pass: spans.length > 0 && longest <= opts.duckMaxMs, detail: `${spans.length} ducks, longest ${Number.isFinite(longest) ? Math.round(longest) : 'never restored'} ms, ducked ${Math.round(spans.filter(Number.isFinite).reduce((a, b) => a + b, 0) / 1000)} s` });
   }
-  // 3. Heard: every sentence once, in order.
-  const heard = heardSentences(tr, schedule, vendorLog, schedule.latencyMs ?? 0);
+  // 3. Heard: every sentence once, in order. The system voice plays itself: its own log says when.
+  const heard = opts.synth ? await synthHeard(page, tr) : heardSentences(tr, schedule, vendorLog, schedule.latencyMs ?? 0);
   const missingHeard = inOrder(plan, heard.map((h) => h.text));
   results.push({ name: `${label}: every sentence was heard, in order`, pass: missingHeard.length === 0, detail: missingHeard.length ? `not heard: ${missingHeard.slice(0, 3).join(' | ')}` : `${heard.length} heard` });
   // 4'. A voice without timestamps (Aura) lights the PARAGRAPH (its side bar + a progress line; no sentence tint):
@@ -228,7 +260,9 @@ async function judge({ page, vendorLog, trace, desktop }, x, label, opts = {}) {
       const on = seen.find((x2) => x2.key === b.key);
       const h = heard.find((hh) => norm(hh.text) === norm(spoken(b.first)) || norm(spoken(b.first)).startsWith(norm(hh.text)));
       if (!on || !h) continue;
-      if (on.t < h.at - 20) early.push(`${b.key} (${Math.round(h.at - on.t)} ms early)`);
+      // A self-clocked voice (the system voice) has a short silence between two sentences (the mock's 60 ms):
+      // the next paragraph lit when the last one's final word ended is not ahead of the voice.
+      if (on.t < h.at - (opts.synth ? 80 : 20)) early.push(`${b.key} (${Math.round(h.at - on.t)} ms early)`);
       else lags.push(on.t - h.at);
     }
     results.push({ name: `${label}: a paragraph is never lit before it is heard, and at most ${opts.lagMs ?? LAG_MS} ms after`, pass: early.length === 0 && lags.length >= 3 && Math.max(...lags) <= (opts.lagMs ?? LAG_MS), detail: `${lags.length} measured, lag ${lags.length ? Math.round(Math.min(...lags)) : '—'}–${lags.length ? Math.round(Math.max(...lags)) : '—'} ms${early.length ? `; EARLY: ${early.join(' | ')}` : ''}` });
@@ -283,6 +317,10 @@ const VARIANTS = [
   // An iPhone: the voice goes out through an <audio> element (its own output latency), the echo through the speaker.
   { id: 'read-sync-ios', title: 'on an iPhone (the <audio> route), Scribe hearing its echo', tts: 'elevenlabs', speed: 1, echo: { errorRate: 0.1 }, stt: 'elevenlabs-scribe', audio: ECHO_ENERGY, duckMaxMs: 2300, userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1' },
   { id: 'read-sync-news', title: 'a designed newsletter (HTML), ElevenLabs 1.0×', tts: 'elevenlabs', speed: 1, which: 1, desk: true },
+  // Settings → "System voice": the browser speaks (no PCM, no timestamps; word events where the voice sends them).
+  { id: 'read-sync-system', title: 'System voice at 1.0× (word events)', tts: 'webspeech', speed: 1, lagMs: 900, paragraphs: true, synth: { boundaries: true }, desk: true },
+  { id: 'read-sync-system-15', title: 'System voice at 1.5×, no word events (like a network voice)', tts: 'webspeech', speed: 1.5, lagMs: 900, paragraphs: true, synth: { boundaries: false } },
+  { id: 'read-sync-system-08', title: 'System voice at 0.8× (word events)', tts: 'webspeech', speed: 0.8, lagMs: 900, paragraphs: true, synth: { boundaries: true } },
 ];
 
 export function readSyncScenarios({ sleep, trace, waitTrace, turnsDone, shot }) {
@@ -298,14 +336,15 @@ export function readSyncScenarios({ sleep, trace, waitTrace, turnsDone, shot }) 
     echo: v.echo,
     audio: v.audio,
     userAgent: v.userAgent,
+    synth: v.synth,
     title: `Read-aloud sync — ${v.title}: every sentence given, heard and lit, in order, the light never ahead`,
     async run(ctx) {
       const x = built[v.which ?? 0];
       const words = x.plan.words;
-      const budget = Math.round(((words / 2.6) * 1000) / Math.min(v.speed, v.tts === 'elevenlabs' ? 1.2 : 1.5)) + 25_000;
+      const budget = Math.round(((words / 2.6) * 1000) / Math.min(v.speed, v.tts === 'elevenlabs' ? 1.2 : v.tts === 'webspeech' ? 2 : 1.5)) + 25_000;
       const { took, ended } = await readToEnd({ ...ctx, sleep, waitTrace, turnsDone }, x, budget);
       await shot(ctx.page, `${v.id}-end`, ctx.desktop);
-      const results = await judge({ ...ctx, trace }, x, v.title, { lagMs: v.lagMs, duckMaxMs: v.duckMaxMs, ended, paragraphs: v.paragraphs });
+      const results = await judge({ ...ctx, trace }, x, v.title, { lagMs: v.lagMs, duckMaxMs: v.duckMaxMs, ended, paragraphs: v.paragraphs, synth: !!v.synth });
       results.push({ name: `${v.title}: took ${Math.round(took / 1000)} s for ${words} words`, pass: true });
       return results;
     },

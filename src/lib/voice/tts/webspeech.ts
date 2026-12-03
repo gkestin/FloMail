@@ -60,6 +60,12 @@ export class WebSpeechTts implements TtsAdapter {
   private current: Run | null = null;
   private runs = new Map<string, Run>();
   private speaking = 0;
+  /** Sentences handed to the browser and not finished (this generation). */
+  private queued = 0;
+  /** The browser started speaking and still has queued sentences: between two of them it is still talking. */
+  private flowing = false;
+  /** Held until they finish: Chrome can garbage-collect a queued utterance and then never fire its `end`. */
+  private held = new Set<SynthUtteranceLike>();
   private generation = 0;
 
   readonly clock: TtsClock = {
@@ -68,7 +74,10 @@ export class WebSpeechTts implements TtsAdapter {
       if (!run || run.startedAt === null) return 0;
       return (run.stoppedAt ?? this.deps.now()) - run.startedAt;
     },
-    isPlaying: () => this.speaking > 0,
+    // Each sentence is its own browser utterance: the few ms between one's end and the next one's start
+    // are not the voice stopping (that flipped the state to "thinking" between every two sentences, and
+    // let the mic and the echo filter treat the gap as silence).
+    isPlaying: () => this.speaking > 0 || (this.flowing && this.queued > 0),
   };
 
   constructor(deps?: SynthDeps) {
@@ -117,8 +126,13 @@ export class WebSpeechTts implements TtsAdapter {
     const base = run.queued;
     run.queued += sentence.length + 1;
     const live = (): boolean => generation === this.generation;
+    this.queued += 1;
+    let started = false;
+    let over = false;
     u.onstart = () => {
-      if (!live()) return;
+      if (!live() || started || over) return;
+      started = true;
+      this.flowing = true;
       this.speaking += 1;
       if (run.startedAt === null) run.startedAt = this.deps.now();
       this.mark(run, base);
@@ -126,9 +140,14 @@ export class WebSpeechTts implements TtsAdapter {
     u.onboundary = (ev) => {
       if (live() && (ev.name === undefined || ev.name === 'word')) this.mark(run, base + ev.charIndex);
     };
+    // A browser may send both `error` and `end` for one sentence, or `error` before it ever started.
     const finished = (): void => {
-      if (!live()) return;
-      this.speaking = Math.max(0, this.speaking - 1);
+      if (!live() || over) return;
+      over = true;
+      this.held.delete(u);
+      this.queued = Math.max(0, this.queued - 1);
+      if (this.queued === 0) this.flowing = false;
+      if (started) this.speaking = Math.max(0, this.speaking - 1);
       run.doneChars = base + sentence.length + 1;
       this.mark(run, run.doneChars);
       this.maybeDone(run);
@@ -140,6 +159,7 @@ export class WebSpeechTts implements TtsAdapter {
       }
       finished();
     };
+    this.held.add(u);
     synth.speak(u);
   }
 
@@ -154,6 +174,9 @@ export class WebSpeechTts implements TtsAdapter {
   cancel(): void {
     this.generation += 1;
     this.speaking = 0;
+    this.queued = 0;
+    this.flowing = false;
+    this.held.clear();
     this.deps.synth?.cancel();
     const now = this.deps.now();
     for (const run of this.runs.values()) {
