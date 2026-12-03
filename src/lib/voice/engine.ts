@@ -13,7 +13,7 @@ import type { TurnRequest } from '@/lib/agent-client';
 import type { AttentionMode, Earcon, SpeakKind, UIEvent } from '@/lib/agent/types';
 import { commitLiveUser, dropLiveUser, newerPending, setLiveUser, settleInterruptedTurn, type AgentViewState, type CaptionRef } from '@/lib/agent/view-model';
 import { profileFor } from './assembler';
-import { getVoiceAudioContext, resumeAudio } from './audio-context';
+import { getVoiceAudioContext, pauseVoiceOutput, releaseVoiceAudio, resumeAudio, unlockVoiceOutput } from './audio-context';
 import { MicCapture, liveMicTracks, stopAllMicTracks } from './capture';
 import type { CardAction, ClientTurnMetrics, ReadingReport, ServerTurnMetrics, SttProviderId, TtsProviderId, VoiceGrants, VoiceTokenRequest, VoiceTurnEvent } from './contract';
 import { DuckController } from './duck';
@@ -149,6 +149,8 @@ const SETTLE_MS = 1200;
 const FOCUS_DEBOUNCE_MS = 250;
 /** The "paused" earcon plays on the shared context: let it be heard before the audio clock stops. */
 const PAUSE_SUSPEND_DELAY_MS = 700;
+/** After the close earcon (≈ 350 ms) and the playback graph (disposed at 400 ms). */
+const END_RELEASE_DELAY_MS = 700;
 /** A turn waits at most this long for an undo-send that is still in flight. */
 const UNDO_WAIT_MS = 2500;
 const TURN_TIMEOUT_LINE = "Sorry — I'm not getting an answer. Try that again in a moment.";
@@ -354,6 +356,8 @@ export class VoiceEngine {
     try {
       const ctx = (this.opts.audio?.context ?? getVoiceAudioContext)();
       this.ctx = ctx;
+      // Still inside the tap that (re)starts the voice: the iOS output element, paused with the voice, plays again.
+      unlockVoiceOutput(ctx);
       const running = await resumeAudio(ctx);
       if (stale()) return;
       if (!running) {
@@ -416,7 +420,9 @@ export class VoiceEngine {
     this.input({ type: 'pause' });
     const ctx = this.ctx;
     setTimeout(() => {
-      if (ctx && this.ctx === ctx && this.turns.state === 'paused') void ctx.suspend().catch(() => undefined);
+      if (!ctx || this.ctx !== ctx || this.turns.state !== 'paused') return;
+      void ctx.suspend().catch(() => undefined);
+      pauseVoiceOutput(ctx);
     }, PAUSE_SUSPEND_DELAY_MS);
   }
 
@@ -435,6 +441,12 @@ export class VoiceEngine {
     this.playback = null;
     this.playbackCleanup.splice(0).forEach((off) => off());
     if (playback) setTimeout(() => playback.dispose(), 400);
+    // Then the audio itself goes (iOS: a context and output element left running tick after the mic closed).
+    // A context the caller passed in (tests, the harness) is the caller's to close.
+    const ctx = this.opts.audio?.context ? null : this.ctx;
+    this.ctx = null;
+    const since = performance.now();
+    if (ctx) setTimeout(() => releaseVoiceAudio(ctx, since), END_RELEASE_DELAY_MS);
   }
 
   /** Boundaries of the speech as they are heard (the choreographer swaps cards on them). */
