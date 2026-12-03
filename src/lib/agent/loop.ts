@@ -1384,6 +1384,7 @@ function reflexFor(state: TurnState, text: string): ReflexAction | null {
     hasThread: !!session.focus.threadId,
     queueAhead: session.focus.queueSource === 'voice' && session.focus.queue.some((id) => !handled.has(id)),
     hasDraft: !!session.draft,
+    draftHere: !!session.draft && (!session.draft.threadId || session.draft.threadId === session.focus.threadId),
     // Pending until a committer claims it — never a clock test (the client may hold the commit while the agent speaks).
     sendPending: sendIsPending(pendingSend),
     // "undo" takes the newest pending item first, and a reminder on the pending send before the send (§14.1).

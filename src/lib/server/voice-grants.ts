@@ -34,7 +34,8 @@ const ELEVENLABS_TOKEN_URL = 'https://api.elevenlabs.io/v1/single-use-token';
 const ELEVENLABS_TOKEN_TTL_MS = 10 * 60_000;
 const MINT_TIMEOUT_MS = 6_000;
 
-export const FLUX = { url: 'wss://api.deepgram.com/v2/listen', model: 'flux-general-en', eotThreshold: 0.6, eotTimeoutMs: 3000 } as const;
+/** eotThreshold 0.7 = Deepgram's default (0.6 ended turns at mid-sentence pauses: half sentences sent). */
+export const FLUX = { url: 'wss://api.deepgram.com/v2/listen', model: 'flux-general-en', eotThreshold: 0.7, eotTimeoutMs: 3000 } as const;
 export const SCRIBE = { url: 'wss://api.elevenlabs.io/v1/speech-to-text/realtime', model: 'scribe_v3_live', vadSilenceSecs: 0.6 } as const;
 export const AURA = { url: 'wss://api.deepgram.com/v1/speak', defaultModel: 'aura-2-thalia-en' } as const;
 const WEBSPEECH_LANG = 'en-US';
@@ -109,16 +110,19 @@ export function planProviders<T extends SttProviderId | TtsProviderId>(order: re
   return [prefer, ...offered.filter((id) => id !== prefer)];
 }
 
+/** Always taught: the app's name and the command words whose mishearing does the most harm. */
+export const BASE_KEYTERMS = ['FloMail', 'archive', 'snooze', 'unsubscribe'] as const;
+
 const NOT_NAMES = new Set(['the', 'and', 'via', 'from', 'team', 'support', 'noreply', 'reply', 'info', 'mail', 'email', 'notifications', 'notification', 'news', 'newsletter', 'hello', 'inc', 'llc', 'ltd']);
 
 /**
  * STT keyterms (names the recogniser should get right): the words of each
  * display name, at most 50 terms of at most 20 characters, no duplicates,
- * "FloMail" always first.
+ * "FloMail" and the command words (BASE_KEYTERMS) always first.
  */
 export function buildKeyterms(names: readonly string[]): string[] {
-  const terms: string[] = ['FloMail'];
-  const seen = new Set(['flomail']);
+  const terms: string[] = [...BASE_KEYTERMS];
+  const seen = new Set(BASE_KEYTERMS.map((t) => t.toLowerCase()));
   for (const name of names) {
     for (const word of name.split(/[^\p{L}\p{N}'-]+/u)) {
       const clean = word.replace(/^['-]+|['-]+$/g, '');

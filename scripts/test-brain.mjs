@@ -406,7 +406,10 @@ test('reflex matcher: exact short commands run tools; near-misses go to the mode
   assert.equal(m('send it', { ...on, hasDraft: true, sendPending: true }), null);
   assert.deepEqual(m('read it back', { ...on, hasDraft: true }), tool('read_draft_aloud', { read: true }));
   assert.deepEqual([m("I'm not looking"), m('im just listening'), m("I'm looking at the screen")], [{ kind: 'attention', mode: 'eyes-free' }, { kind: 'attention', mode: 'eyes-free' }, { kind: 'attention', mode: 'screen' }]);
-  assert.equal(m('read it', { ...on, hasDraft: true }), null, 'email or draft? the model decides');
+  assert.deepEqual(m('read it', { ...on, hasDraft: true }), tool('read_draft_aloud', { read: true }), 'the draft holds the stage: "read it" is the draft, from the top');
+  assert.deepEqual(m('read it to me', { ...on, hasDraft: true }), tool('read_draft_aloud', { read: true }));
+  assert.equal(m('read the email', { ...on, hasDraft: true }), null, 'the email the reply is to: the model decides');
+  assert.equal(m('read it', { ...on, hasDraft: true, draftHere: false }), null, 'a draft to another email than the one on screen: the model decides');
   // yes / no only as an answer to a tracked offer
   assert.equal(m('yes'), null);
   assert.equal(m('no'), null);
@@ -825,14 +828,14 @@ test('recall_session ranking: term coverage over receipts and transcript chunks,
 
 test('speech grants: provider order, preference, exclusion; keyterm limits; validated voices', () => {
   const both = { deepgram: true, elevenlabs: true };
-  assert.deepEqual(grants.planProviders(STT_PROVIDER_ORDER, both, 'auto'), ['deepgram-flux', 'elevenlabs-scribe', 'webspeech']);
+  assert.deepEqual(grants.planProviders(STT_PROVIDER_ORDER, both, 'auto'), ['elevenlabs-scribe', 'deepgram-flux', 'webspeech']);
   assert.deepEqual(grants.planProviders(TTS_PROVIDER_ORDER, both, undefined), ['elevenlabs', 'deepgram-aura', 'webspeech']);
-  assert.deepEqual(grants.planProviders(STT_PROVIDER_ORDER, both, 'elevenlabs-scribe'), ['elevenlabs-scribe', 'deepgram-flux', 'webspeech']);
+  assert.deepEqual(grants.planProviders(STT_PROVIDER_ORDER, both, 'deepgram-flux'), ['deepgram-flux', 'elevenlabs-scribe', 'webspeech']);
   assert.deepEqual(grants.planProviders(TTS_PROVIDER_ORDER, both, 'auto', ['elevenlabs']), ['deepgram-aura', 'webspeech']);
   assert.deepEqual(grants.planProviders(TTS_PROVIDER_ORDER, { deepgram: false, elevenlabs: false }, 'elevenlabs'), ['webspeech']);
   assert.deepEqual(grants.availableProviders(STT_PROVIDER_ORDER, { deepgram: false, elevenlabs: true }), ['elevenlabs-scribe', 'webspeech']);
   const terms = grants.buildKeyterms(['Sarah Chen', 'sarah chen', 'Parth Nikumbh', 'Klarna Support Team', "Mary-Jane O'Neil", 'Al X', 'Bartholomew-Fitzgerald-Montgomery', '12345 Corp']);
-  assert.deepEqual(terms, ['FloMail', 'Sarah', 'Chen', 'Parth', 'Nikumbh', 'Klarna', 'Mary-Jane', "O'Neil", 'Corp']);
+  assert.deepEqual(terms, ['FloMail', 'archive', 'snooze', 'unsubscribe', 'Sarah', 'Chen', 'Parth', 'Nikumbh', 'Klarna', 'Mary-Jane', "O'Neil", 'Corp']);
   const flood = grants.buildKeyterms(Array.from({ length: 200 }, (_, i) => `Person${String.fromCharCode(97 + (i % 26))}${String.fromCharCode(97 + Math.floor(i / 26))} Surname`));
   assert.equal(flood.length, 50);
   assert.ok(flood.every((t) => t.length <= 20));
@@ -1470,19 +1473,19 @@ await testAsync('S2 · Brief: an earcon-only ack, no "Next"; "don\'t say the tit
   store.delete('users/u1/settings/voiceStyle');
 });
 
-await testAsync('S2 · drafts: Brief asks "Send it to …?" without reading; Full reads the body first; after a voice edit only the changed words; Brief send = earcon only', async () => {
+await testAsync('S2 · drafts: a new draft is read from the top in Brief and Full, then "Send it to …?"; after a voice edit "Changed:" and only the changed words; Brief send = earcon only', async () => {
   addThread('q1', 'Parth Nikumbh <parth@example.edu>', 'Office hours', 'Can we meet?');
   const sid = 'voice:s2-draft';
   const draft = { type: 'reply', threadId: 'q1', to: ['parth@example.edu'], subject: 'Re: Office hours', body: 'Sure.\n\nThursday at 3 works for me.' };
   const brief = await turn({ sessionId: sid, userText: 'How does it look?', focusPatch: focusOn('q1'), draftPatch: draft, voice: { attention: 'screen' } }, [{ toolCalls: [{ id: 'toolu_q1', name: 'read_draft_aloud', args: {} }] }]);
-  assert.deepEqual(brief.of('speak').map((e) => [e.kind, e.text]), [['canned', 'Send it to Parth Nikumbh?']]);
+  assert.deepEqual(brief.of('speak').map((e) => [e.kind, e.text]), [['draft', 'Sure.'], ['draft', 'Thursday at 3 works for me.'], ['canned', 'Send it to Parth Nikumbh?']], 'looking at the screen is no reason to skip the read');
   const full = await turn({ sessionId: sid, userText: 'How does it look now?', voice: { attention: 'eyes-free' } }, [{ toolCalls: [{ id: 'toolu_q2', name: 'read_draft_aloud', args: {} }] }]);
   assert.deepEqual(full.of('speak').map((e) => [e.kind, e.text]), [['draft', 'Sure.'], ['draft', 'Thursday at 3 works for me.'], ['canned', 'Send it to Parth Nikumbh?']]);
   const edit = await turn({ sessionId: sid, userText: 'Make it Wednesday 3 to 5 instead', voice: { attention: 'eyes-free' } }, [
     { toolCalls: [{ id: 'toolu_q3', name: 'update_draft', args: { body: 'Sure.\n\nWednesday 3–5 works for me.' } }] },
     { toolCalls: [{ id: 'toolu_q4', name: 'read_draft_aloud', args: {} }] },
   ]);
-  assert.deepEqual(edit.of('speak').map((e) => [e.kind, e.text]), [['draft', 'Wednesday 3–5 works for me.'], ['canned', 'Send it to Parth Nikumbh?']], 'only the changed clause, then the question');
+  assert.deepEqual(edit.of('speak').map((e) => [e.kind, e.text]), [['canned', 'Changed:'], ['draft', 'Wednesday 3–5 works for me.'], ['canned', 'Send it to Parth Nikumbh?']], 'said as the change, only the changed clause, then the question');
   Object.assign(doc(sid).lastOffer, { at: Date.now() - 500, notBefore: Date.now() - 1500 }); // the question has been heard
   const send = await turn({ sessionId: sid, userText: 'Yes.', voice: { attention: 'screen' } });
   assert.equal(send.calls.length, 0);

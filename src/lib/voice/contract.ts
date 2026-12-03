@@ -11,7 +11,12 @@ import type { SnoozeOptionId } from '@/lib/snooze-options';
 export type SttProviderId = 'deepgram-flux' | 'elevenlabs-scribe' | 'webspeech';
 export type TtsProviderId = 'deepgram-aura' | 'elevenlabs' | 'webspeech';
 
-export const STT_PROVIDER_ORDER: readonly SttProviderId[] = ['deepgram-flux', 'elevenlabs-scribe', 'webspeech'];
+/**
+ * Auto order (Dec 2026): ElevenLabs Scribe v3 Live first — about 2.3 % of words wrong against Flux's
+ * 5.7 % on independent streaming benchmarks (Coval, Oct–Nov 2026), at about half the price; Flux,
+ * built for turn-taking more than accuracy, is the fallback.
+ */
+export const STT_PROVIDER_ORDER: readonly SttProviderId[] = ['elevenlabs-scribe', 'deepgram-flux', 'webspeech'];
 /** Auto order: ElevenLabs gives char-level alignment (exact captions); Aura is the fast, cheap fallback. */
 export const TTS_PROVIDER_ORDER: readonly TtsProviderId[] = ['elevenlabs', 'deepgram-aura', 'webspeech'];
 

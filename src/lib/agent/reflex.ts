@@ -24,6 +24,8 @@ export type ReflexAction =
 export interface ReflexState {
   hasThread: boolean;
   hasDraft: boolean;
+  /** The draft is the one on screen (a new email, or a reply to the email in focus). Absent: assumed. */
+  draftHere?: boolean;
   /** A send has not been claimed by a committer yet (types.ts sendIsPending); never a clock test. */
   sendPending: boolean;
   /** When that send was armed. */
@@ -163,8 +165,9 @@ function threadAction(utterance: string, state: ReflexState): ReflexAction | nul
   if (ARCHIVE.test(utterance)) return tool('archive_email');
   if (NEXT.test(utterance)) return tool('go_to_next_email');
   if (PREVIOUS.test(utterance)) return tool('go_to_previous_email');
-  // With a draft on screen "read it" is ambiguous (the email or the draft): the model decides.
-  if (READ.test(utterance)) return state.hasDraft ? null : tool('read_email_aloud', { which: 'latest' });
+  // With a draft on screen, the draft holds the stage: "read it" is the draft, from the top (recipients, then the body);
+  // "read the email" is the email the reply is to — the model decides that one (a new email has none).
+  if (READ.test(utterance)) return state.hasDraft ? (state.draftHere === false || /\bthe (email|message)\b/.test(utterance) ? null : tool('read_draft_aloud', { read: true })) : tool('read_email_aloud', { which: 'latest' });
   // Only with a place to continue from; otherwise the model hears "no read-aloud is in progress" (VOICE-UX edge case 13).
   if (KEEP_READING.test(utterance) && state.canResume) return tool('read_email_aloud', { resume: true });
   const snooze = SNOOZE.exec(utterance);

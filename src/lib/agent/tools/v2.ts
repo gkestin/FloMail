@@ -183,7 +183,7 @@ export const readAloudTool: AgentTool = {
     what: { type: 'string', enum: ['email', 'draft', 'page', 'resume'] },
     which: { type: 'string', enum: ['latest', 'all', 'message'] },
     message_id: { type: 'string' },
-    full: { type: 'boolean', description: 'draft: true when the user asked to HEAR it ("read it back").' },
+    full: { type: 'boolean', description: 'draft: true when the user asked to HEAR it ("read it back", "read it", "the whole thing").' },
   }, ['what']),
   statusLabel: 'Reading it to you…',
   modes: ['voice'],

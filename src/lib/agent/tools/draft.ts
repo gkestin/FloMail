@@ -168,7 +168,12 @@ async function prepareDraft(ctx: AgentContext, args: Record<string, unknown>): P
   }
   setDraft(ctx, draft);
   ctx.log({ kind: 'draft', label: `Drafted a ${draft.type} to ${draft.to.join(', ')}${thread ? ` re ${describeThread(thread)}` : ''}`, threadId: draft.threadId });
-  return { ...ok(`${summarise(draft)}${unsaved}`), note: draftedNote(draft, firstNameOf(thread)) };
+  return { ...ok(`${summarise(draft)}${unsaved}${presentNext(ctx)}`), note: draftedNote(draft, firstNameOf(thread)) };
+}
+
+/** Voice: the draft is presented (read from the top, then "Send it to …?") by the read-aloud tool, never by the model's own words. */
+function presentNext(ctx: AgentContext): string {
+  return ctx.mode === 'voice' ? ' Next: call the read-aloud tool for the draft — it reads the draft aloud and asks the send question; say nothing yourself.' : '';
 }
 
 /** A recipient as a note names them: the first name the thread knows, else the mailbox name. */
@@ -203,7 +208,7 @@ async function updateDraft(ctx: AgentContext, args: Record<string, unknown>): Pr
   const changed = Object.entries(patch).filter(([, v]) => v !== undefined).map(([k]) => k).join(', ');
   ctx.log({ kind: 'draft', label: `Updated the draft (${changed})`, threadId: next.threadId });
   const thread = next.threadId ? await ctx.getThread(next.threadId).catch(() => null) : null;
-  return { ...ok(`Draft updated (${changed}). ${summarise(next)}${unsaved}`), note: updatedNote(current, next, firstNameOf(thread)) };
+  return { ...ok(`Draft updated (${changed}). ${summarise(next)}${unsaved}${presentNext(ctx)}`), note: updatedNote(current, next, firstNameOf(thread)) };
 }
 
 async function discardDraft(ctx: AgentContext): Promise<ToolResult> {

@@ -69,11 +69,11 @@ export async function run({ test, load, assert }) {
     new providers.GrantBroker({ fetchGrants, sessionId: 'voice:1', prefs: () => p, threadId: () => 't1', local: () => local, now: () => Date.now(), sleep: async () => undefined });
 
   // ── provider order / grants ───────────────────────────────────────────────
-  await test('provider order: Flux → Scribe → browser; ElevenLabs → Aura → system; excluded and unavailable ones are skipped', () => {
-    assert.deepEqual([...contract.STT_PROVIDER_ORDER], ['deepgram-flux', 'elevenlabs-scribe', 'webspeech']);
+  await test('provider order: Scribe → Flux → browser; ElevenLabs → Aura → system; excluded and unavailable ones are skipped', () => {
+    assert.deepEqual([...contract.STT_PROVIDER_ORDER], ['elevenlabs-scribe', 'deepgram-flux', 'webspeech']);
     assert.deepEqual([...contract.TTS_PROVIDER_ORDER], ['elevenlabs', 'deepgram-aura', 'webspeech']);
-    assert.equal(providers.nextProvider(contract.STT_PROVIDER_ORDER, new Set()), 'deepgram-flux');
-    assert.equal(providers.nextProvider(contract.STT_PROVIDER_ORDER, new Set(['deepgram-flux'])), 'elevenlabs-scribe');
+    assert.equal(providers.nextProvider(contract.STT_PROVIDER_ORDER, new Set()), 'elevenlabs-scribe');
+    assert.equal(providers.nextProvider(contract.STT_PROVIDER_ORDER, new Set(['elevenlabs-scribe'])), 'deepgram-flux');
     assert.equal(providers.nextProvider(contract.TTS_PROVIDER_ORDER, new Set(['elevenlabs']), ['elevenlabs', 'webspeech']), 'webspeech');
     assert.equal(providers.nextProvider(contract.TTS_PROVIDER_ORDER, new Set(['elevenlabs', 'deepgram-aura', 'webspeech'])), null);
   });
@@ -618,9 +618,9 @@ export async function run({ test, load, assert }) {
     assert.equal(w.due(160_000), 'hidden');
     cfg.hidden = 0; // native shell: the session lives on with the screen off
     assert.equal(w.due(200_000), null);
-    assert.equal(autoPauseNotice('idle', 5 * 60_000), 'Paused after 5 minutes of quiet — tap the mic to resume.');
-    assert.equal(autoPauseNotice('idle', 60_000), 'Paused after 1 minute of quiet — tap the mic to resume.');
-    assert.match(autoPauseNotice('hidden', 0), /in the background — tap the mic to resume/);
+    assert.equal(autoPauseNotice('idle', 5 * 60_000), 'Paused after 5 minutes of quiet — tap to resume.');
+    assert.equal(autoPauseNotice('idle', 60_000), 'Paused after 1 minute of quiet — tap to resume.');
+    assert.match(autoPauseNotice('hidden', 0), /in the background — tap to resume/);
   });
 
   // ── navigation markers (reviewer finding 13) ───────────────────────────────
@@ -725,17 +725,21 @@ export async function run({ test, load, assert }) {
   await test('voice settings: old stored settings gain the v3 fields with defaults; bad values are coerced', () => {
     // Stored settings from the v1 screen (tapReads, voiceUiV2) load harmlessly: the retired keys are dropped.
     const old = settings.coerceVoiceSettings({ voiceId: '21m00Tcm4TlvDq8ikWAM', voiceLabel: 'Rachel', speed: 1.2, useNaturalVoice: false, tapReads: false, voiceUiV2: false });
-    assert.deepEqual(old, { voiceId: '21m00Tcm4TlvDq8ikWAM', voiceLabel: 'Rachel', speed: 1.2, useNaturalVoice: false, sttProvider: 'auto', ttsProvider: 'auto', deepgramVoice: 'aura-2-thalia-en', voiceInterrupt: true, instantCommands: true, showTimings: false, autoPauseMinutes: 5 });
+    assert.deepEqual(old, { voiceId: '21m00Tcm4TlvDq8ikWAM', voiceLabel: 'Rachel', speed: 1.2, useNaturalVoice: false, sttProvider: 'auto', ttsProvider: 'auto', deepgramVoice: 'aura-2-thalia-en', voiceInterrupt: true, instantCommands: true, showTimings: false, autoPauseMinutes: 1, settingsRev: 2 });
     const odd = settings.coerceVoiceSettings({ sttProvider: 'whisper', ttsProvider: 'deepgram-aura', deepgramVoice: 'aura-2-nope-en', voiceInterrupt: false, instantCommands: 'yes', showTimings: true });
     assert.equal(odd.sttProvider, 'auto');
     assert.equal(odd.ttsProvider, 'deepgram-aura');
     assert.equal(odd.deepgramVoice, 'aura-2-thalia-en');
     assert.equal(odd.voiceInterrupt, false);
     assert.equal(odd.instantCommands, true);
-    assert.deepEqual(settings.voicePrefsFrom(odd), { stt: 'auto', tts: 'deepgram-aura', elevenLabsVoice: odd.voiceId, deepgramVoice: 'aura-2-thalia-en', speed: 1, voiceInterrupt: false, reflex: true, idlePauseMs: 300_000 });
+    assert.deepEqual(settings.voicePrefsFrom(odd), { stt: 'auto', tts: 'deepgram-aura', elevenLabsVoice: odd.voiceId, deepgramVoice: 'aura-2-thalia-en', speed: 1, voiceInterrupt: false, reflex: true, idlePauseMs: 60_000 });
     assert.equal(settings.migrateLegacyVoiceSettings({ speed: 1.5 }, null).sttProvider, 'auto');
-    // "Auto-pause when idle": 2 / 5 / 15 minutes or never (0); anything else is the default
-    for (const minutes of [2, 5, 15, 0]) assert.equal(settings.voicePrefsFrom(settings.coerceVoiceSettings({ autoPauseMinutes: minutes })).idlePauseMs, minutes * 60_000);
-    for (const bad of [1, '5', null, 600]) assert.equal(settings.coerceVoiceSettings({ autoPauseMinutes: bad }).autoPauseMinutes, 5);
+    // "Auto-pause when idle": 1 / 2 / 5 / 15 minutes or never (0); anything else is the default (1)
+    for (const minutes of [1, 2, 5, 15, 0]) assert.equal(settings.voicePrefsFrom(settings.coerceVoiceSettings({ autoPauseMinutes: minutes, settingsRev: 2 })).idlePauseMs, minutes * 60_000);
+    for (const bad of [3, '5', null, 600]) assert.equal(settings.coerceVoiceSettings({ autoPauseMinutes: bad }).autoPauseMinutes, 1);
+    // Saved before rev 2: a 5 was the old default (the whole object is saved on any change) → 1; a chosen 2 / 15 / never stays.
+    assert.equal(settings.coerceVoiceSettings({ autoPauseMinutes: 5 }).autoPauseMinutes, 1);
+    for (const kept of [2, 15, 0]) assert.equal(settings.coerceVoiceSettings({ autoPauseMinutes: kept }).autoPauseMinutes, kept);
+    assert.equal(settings.coerceVoiceSettings({ autoPauseMinutes: 5, settingsRev: 2 }).autoPauseMinutes, 5);
   });
 }

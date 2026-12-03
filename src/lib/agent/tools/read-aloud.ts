@@ -212,10 +212,11 @@ function bodySentences(body: string | undefined): string[] {
 }
 
 /**
- * Pure: what presenting a draft says before the send question (docs/VOICE-UX.md §8.1):
- * after a voice revision only the changed sentences; a new draft is read when the
- * user is only listening (Full) and not read when they can see it (Brief); `read`
- * (the user asked to hear it) reads recipients and body in both modes.
+ * Pure: what presenting a draft says before the send question (docs/VOICE-UX.md §8.1, revised
+ * Dec 2026): a new draft is read from its first word in both modes — looking at the screen
+ * (Brief) is no reason to skip it, and a bare "Send it to …?" gave no time to read; after a voice
+ * revision only the changed sentences (said as the change, CHANGE_LEAD); `read` (the user asked to
+ * hear it) reads recipients and body.
  */
 export function presentDraftParts(draft: EmailDraft, thread: EmailThread | null, how: { read: boolean; brief: boolean; before?: EmailDraft }): string[] {
   if (how.read) return draftParts(draft, thread);
@@ -223,8 +224,11 @@ export function presentDraftParts(draft: EmailDraft, thread: EmailThread | null,
     const changed = changedSentences(bodySentences(how.before.body), bodySentences(draft.body));
     return changed.length ? [changed.join(' ')] : [];
   }
-  return how.brief ? [] : draftBodyParts(draft);
+  return draftBodyParts(draft);
 }
+
+/** Said before the changed words of a revised draft, so a read of the end alone is not taken for a read that started late. */
+export const CHANGE_LEAD = 'Changed:';
 
 async function readDraftAloud(ctx: AgentContext, args: Record<string, unknown>): Promise<ToolResult> {
   const current = await currentDraft(ctx);
@@ -233,6 +237,8 @@ async function readDraftAloud(ctx: AgentContext, args: Record<string, unknown>):
   const read = boolArg(args, 'read');
   const all = presentDraftParts(current.draft, thread, { read, brief: isBrief(ctx.attention), before: read ? undefined : ctx.draftRevision?.before });
   const parts = all.slice(0, MAX_PARTS_PER_READ);
+  const change = !read && !!ctx.draftRevision?.before && parts.length > 0;
+  if (change) ctx.emit({ type: 'speak', text: CHANGE_LEAD, kind: 'canned' });
   parts.forEach((text, i) => {
     ctx.emit({
       type: 'speak',
@@ -249,7 +255,7 @@ async function readDraftAloud(ctx: AgentContext, args: Record<string, unknown>):
   const announced = new Set(read ? [] : ctx.draftRevision?.before.added ?? []);
   const clause = isBrief(ctx.attention) ? null : addedClause((current.draft.added ?? []).filter((p) => !announced.has(p)));
   const asked = clause ? `${clause} ${question}` : question;
-  const words = parts.reduce((n, p) => n + wordCount(p), 0) + wordCount(asked);
+  const words = parts.reduce((n, p) => n + wordCount(p), 0) + wordCount(asked) + (change ? 1 : 0);
   // The app's own literal question, about exactly this draft: the only way a bare "yes" may send (types.ts LastOffer).
   const heardInMs = words * MS_PER_WORD;
   const now = Date.now();
@@ -284,7 +290,7 @@ export const readEmailAloudTool: AgentTool = {
 export const readDraftAloudTool: AgentTool = {
   name: 'read_draft_aloud',
   description:
-    'Present the current draft and ask "Send it to …?" (always naming the recipients). Call it after prepare_draft / update_draft: the app decides how much to read (the whole draft when the user is only listening, just the changed words after an edit, nothing more when they can see it). For "read it back" / "read me the draft" pass read=true: recipients first, then the body word for word. The app speaks it; you do not repeat it. Ends your turn. An unsent Gmail draft in the open thread counts as the current draft.',
+    'Present the current draft and ask "Send it to …?" (always naming the recipients). Call it after prepare_draft / update_draft: the app reads a new draft from the top, and just the changed words after an edit. For "read it back" / "read me the draft" / "read the whole thing" pass read=true: recipients first, then the body word for word. The app speaks it; you do not repeat it. Ends your turn. An unsent Gmail draft in the open thread counts as the current draft.',
   input_schema: { type: 'object', properties: { read: { type: 'boolean', description: 'true when the user asked to hear the draft.' } }, required: [] },
   statusLabel: 'Reading your draft…',
   modes: ['voice'],
