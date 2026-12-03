@@ -184,6 +184,8 @@ export class VoiceEngine {
   private lastCaption: CaptionRef | null = null;
   private speechStartAt: number | undefined;
   private lastSpeechAt: number | undefined;
+  /** Bumped each time the turn manager judges recogniser text to be the agent's own voice (echo). */
+  private echoJudged = 0;
   private sendChain: Promise<void> = Promise.resolve();
   private sendSeq = 0;
   private wasAudible = false;
@@ -708,11 +710,19 @@ export class VoiceEngine {
   private onSttInterim(text: string): void {
     const now = performance.now();
     this.trace('stt_interim', { text });
-    // Someone is still talking while the voice is ducked: wait longer before bringing it back.
-    this.duck.interim(now);
     if (this.turns.liveText === '') this.speechStartAt = now;
     this.lastSpeechAt = now;
+    const echoBefore = this.echoJudged;
     this.input({ type: 'sttInterim', text });
+    if (this.echoJudged !== echoBefore) {
+      // What the recogniser hears is the agent's own voice coming back through the mic (the echo the
+      // canceller let through): nobody is talking — the ducked voice comes back NOW. (Extending the duck
+      // on every echo transcript held a read at 25 % for as long as it played: lines "skipped".)
+      if (this.duck.settled() === 'restore') this.restoreFromDuck('echo');
+      return;
+    }
+    // Someone is still talking while the voice is ducked: wait longer before bringing it back.
+    this.duck.interim(now);
   }
 
   private input(input: TurnInput): void {
@@ -771,6 +781,7 @@ export class VoiceEngine {
         case 'ignored':
           // Never silent: every piece of provider text that did not become an utterance is on the trace.
           this.trace('ignored', { reason: effect.reason, text: effect.text, final: effect.final });
+          if (effect.reason === 'echo') this.echoJudged += 1;
           break;
         case 'state': {
           // Effects of this batch may have re-entered the state machine (a turn started, audio stopped):

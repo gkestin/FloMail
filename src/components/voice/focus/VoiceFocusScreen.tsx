@@ -1168,7 +1168,6 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
           exact={exact}
           onCollapse={reading.collapse}
           v2
-          designed
           bare={!!model && readRef === threadId}
           laneCover={showOverlay && laneOpen ? 0.58 : 0}
         />

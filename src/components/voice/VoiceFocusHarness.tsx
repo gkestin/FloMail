@@ -57,6 +57,7 @@ function FocusHarness() {
         sttProvider: (query('stt') as SttChoice | null) ?? 'auto',
         ttsProvider: (query('tts') as TtsChoice | null) ?? 'auto',
         voiceInterrupt: query('interrupt') !== '0',
+        speed: Number(query('speed')) || 1,
       }),
       idlePauseMs: 0,
     }),

@@ -81,6 +81,18 @@ export const ECHO_RECENT_FINAL_MS = 3000;
  * ten seconds ago is the user's, whatever came before it in the turn.
  */
 export const ECHO_RECENT_STICKY_MS = 4000;
+/**
+ * A long run of the agent's own words (ECHO_LONG_RUN words or more, matched in order) is its echo however
+ * late the recogniser delivers it — nobody repeats six of the agent's words back to it — as long as those
+ * words were played within this window (a recogniser can lag the voice by seconds under load).
+ */
+export const ECHO_LONG_RUN = 6;
+export const ECHO_LONG_RUN_MS = 9000;
+/**
+ * The last words of a transcript are a recogniser's least certain (they are revised as audio comes in):
+ * a tail of words the agent itself said within this window is the echo misheard, not someone talking.
+ */
+export const ECHO_TAIL_WINDOW_MS = 8000;
 
 interface RunMatch {
   errors: number;
@@ -187,10 +199,24 @@ export function isEcho(heard: readonly string[], reference: EchoReference, optio
   if (match.unmatched.some((i) => isCommandWord(heard[i]))) return false;
   let trailing = 0;
   while (match.unmatched.includes(n - 1 - trailing)) trailing += 1;
-  // Two or more words at the end that are not the agent's: the user is talking over it.
-  if (trailing >= 2 && !tailIsMisheard(heard.slice(n - trailing), reference.words, match.lastRef + 1)) return false;
+  // Two or more words at the end that are not the agent's: the user is talking over it — unless they are the
+  // agent's own recent words misheard (a partial's tail is revised as audio comes in), while it is audible.
+  if (trailing >= 2) {
+    const tail = heard.slice(n - trailing);
+    if (!tailIsMisheard(tail, reference.words, match.lastRef + 1) && (strict || !tailFromRecent(tail, reference))) return false;
+  }
   const recent = sticky ? ECHO_RECENT_STICKY_MS : final ? ECHO_RECENT_FINAL_MS : ECHO_RECENT_MS;
-  return reference.words[match.lastRef].at >= reference.now - recent;
+  if (reference.words[match.lastRef].at >= reference.now - recent) return true;
+  // A long run of its words is its echo even when the recogniser lags (not after it stopped: strict).
+  return !strict && n - match.unmatched.length >= ECHO_LONG_RUN && reference.words[match.lastRef].at >= reference.now - ECHO_LONG_RUN_MS;
+}
+
+/** Every word of `tail` is one the agent said in the last ECHO_TAIL_WINDOW_MS (short words exactly, longer ones nearly). */
+function tailFromRecent(tail: readonly string[], reference: EchoReference): boolean {
+  const recent = reference.words.filter((w) => w.at >= reference.now - ECHO_TAIL_WINDOW_MS && w.at <= reference.now + 500);
+  return tail.every((t) =>
+    recent.some((r) => r.word === t || (t.length >= 4 && (wordsAlike(t, r.word) || editDistance(t, r.word) <= Math.floor(Math.max(t.length, r.word.length) / 3)))),
+  );
 }
 
 // ---------------------------------------------------------------------------

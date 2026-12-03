@@ -151,6 +151,22 @@ export async function run({ test, load, assert }) {
     assert.equal(barge.isEcho(words('first part of it to you now'), { ...stretch, now: stretch.now + 2500 }, { sticky: true, final: true }), true); // its own late final still is
   });
 
+  await test('echo while reading (Dec 2026): a misheard tail of the agent\'s own recent words, and a long run the recogniser delivers late, are still its echo', () => {
+    const READ = "I'd suggest dropping the March visit; the April one is the better of the two. Let me know if anything here doesn't work";
+    const echo = ref(READ);
+    // the partial's last words, revised as audio comes in: "…is thes the of the" — words it just said
+    assert.deepEqual(barge.admit("I'd suggest dropping the March visit the April one is thes the of the", { ...busy, echo }), { admit: false, reason: 'echo' });
+    // …but the user's own words after the echo still get through
+    assert.equal(barge.admit('the April one is the better of the two wait who booked it', { ...busy, echo }).admit, true);
+    assert.equal(barge.admit('the April one is the better of the two which trip', { ...busy, echo }).admit, true);
+    // a long run of what was played seconds ago (a lagging recogniser: "one" was played 7 s before) is echo while the voice still plays…
+    const later = { ...echo, now: echo.now + 3000 };
+    assert.deepEqual(barge.admit("I'd suggest dropping the March visit the April one", { ...busy, echo: later }), { admit: false, reason: 'echo' });
+    // …a short one is not (it could be the user quoting it), nor anything once the voice has stopped (strict)
+    assert.equal(barge.isEcho(words('the March visit'), later), false);
+    assert.equal(barge.isEcho(words("I'd suggest dropping the March visit the April one"), later, { strict: true }), false);
+  });
+
   await test('echo: when the agent is silent NOTHING is filtered; in the 1.2 s tail short text must match word for word', () => {
     // silent: the reference is not even consulted
     const stale = ref('Archived.', { end: 10_000, now: 12_000, active: false });

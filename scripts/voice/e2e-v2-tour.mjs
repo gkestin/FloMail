@@ -277,10 +277,7 @@ export function tourScenarios({ sleep, waitTrace, turnsDone, shot }) {
               const on = document.querySelector('[data-testid="vf-reading"] [data-on]');
               return { state: document.querySelector('[data-testid="vf-reading"]')?.getAttribute('data-state'), on: on?.textContent?.slice(0, 80) ?? null, inTable: !!on?.closest('table'), leaks: /https?:\/\/|[{}]|utm_/.test(document.querySelector('[data-testid="vf-reading"]')?.innerText ?? '') };
             });
-            // §12.9: over the email as designed the sentence heard is a highlight in its document (frame or not).
-            r.designed = await page.evaluate(() => document.querySelector('[data-testid="vf-reading"]')?.getAttribute('data-designed') ?? null);
-            if (!r.on) r.on = await page.evaluate(litInEmail, ['vf-read', false]);
-            results.push({ name: `${x.t.fx} D: read aloud over the email (designed, or the reader layout when too little of it is found), the sentence heard lit, no leaks`, pass: r.state === 'reading' && !!r.on && (r.designed === 'on' || !r.leaks), detail: JSON.stringify(r) });
+            results.push({ name: `${x.t.fx} D: read aloud in the reader layout, the sentence heard tinted, no leaks`, pass: r.state === 'reading' && !!r.on && !r.leaks, detail: JSON.stringify(r) });
             flux.say('Stop.', 600);
             await sleep(1800);
           }

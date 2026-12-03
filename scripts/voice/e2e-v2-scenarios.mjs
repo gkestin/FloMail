@@ -493,7 +493,8 @@ export function v2Scenarios({ sleep, waitTrace, turnsDone, shot, trace, sentence
         await shot(page, 'v2-d-reading', desktop);
         const d = await page.evaluate(() => ({ stage: document.querySelector('[data-testid="vf-stage"]')?.getAttribute('data-stage'), identity: !!document.querySelector('[data-testid="vf-identity"]'), designed: document.querySelector('[data-testid="vf-reading"]')?.getAttribute('data-designed') ?? null }));
         d.on = await page.evaluate(litInEmail, ['vf-read', false]);
-        results.push({ name: 'D: reading under the identity card, over the email as designed (§12.9), the sentence heard lit in it', pass: d.stage === 'reading' && d.identity && d.designed === 'on' && !!d.on && /Hi all|few updates|Thursday section/.test(d.on), detail: JSON.stringify(d) });
+        // (§12.9: the reading view is the reader layout — exactly the words read, lit as heard)
+        results.push({ name: 'D: reading under the identity card, the sentence heard tinted in the email', pass: d.stage === 'reading' && d.identity && !!d.on && /Hi all|few updates|Thursday section/.test(d.on), detail: JSON.stringify(d) });
         // E′ — a question mid-read: the answer in the lane; the body steps back; the marker stays visible above the lane.
         flux.say('Is the 14th a weekday?', 1100);
         await page.waitForSelector('[data-testid="vf-lane-ai"][data-speaking]', { timeout: 15_000 }).catch(() => undefined);

@@ -211,26 +211,3 @@ export function passageRect(range: Range): DOMRect {
   return new DOMRect(r.left + f.left, r.top + f.top, r.width, r.height);
 }
 
-// ── named highlights in any document (the reading view over the email as designed) ──────────────
-
-/** Sets highlight `name` to `range` in the range's document, clearing it in every other document of `scope`. */
-export function setHighlight(name: string, range: Range | null, scope: readonly Document[], rule: string): boolean {
-  const target = range?.startContainer.ownerDocument ?? null;
-  for (const d of scope) if (d !== target) registry(d.defaultView)?.reg.delete(name);
-  if (!range || !target) return false;
-  const r = registry(target.defaultView);
-  if (!r) return false;
-  const id = `vf-hl-${name}`;
-  const css = `::highlight(${name}) { ${rule} }`;
-  const known = target.getElementById(id);
-  if (known) {
-    if (known.textContent !== css) known.textContent = css;
-  } else if (target.head) {
-    const el = target.createElement('style');
-    el.id = id;
-    el.textContent = css;
-    target.head.appendChild(el);
-  }
-  r.reg.set(name, new r.Highlight(range));
-  return true;
-}

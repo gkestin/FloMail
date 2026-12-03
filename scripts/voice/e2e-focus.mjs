@@ -23,7 +23,8 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { buildTimeline } from './e2e-audio.mjs';
-import { MOCK_URLS, installAura, installElevenLabsTts, installFlux, installScribe, voiceTiming } from './e2e-mocks.mjs';
+import { MOCK_URLS, createEcho, installAura, installElevenLabsTts, installFlux, installScribe, voiceTiming } from './e2e-mocks.mjs';
+import { prepareReadSync, readSyncScenarios } from './e2e-read-sync.mjs';
 import { startNextDev } from './e2e-server.mjs';
 import { completeToolsFixture, loadToolsFixture, toolsMail } from './e2e-tools.mjs';
 import { toolsScenarios } from './e2e-tools-scenarios.mjs';
@@ -216,32 +217,42 @@ async function openPage(base, sc, viewport) {
   const fx = sc.mail ? { setup: { threads: [] }, turns: [] } : sc.tools ? loadToolsFixture(FIXTURES, sc.tools) : fixture(sc.fixture);
   const timeline = buildTimeline(sc.audio ?? [{ silence: 120_000 }], path.join(work, `${sc.id}.wav`));
   const browser = await chromium.launch({ args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${timeline.file}`, '--autoplay-policy=no-user-gesture-required'] });
-  const context = await browser.newContext({ permissions: ['microphone'], viewport, reducedMotion: sc.reduced ? 'reduce' : 'no-preference', deviceScaleFactor: 2 });
+  const context = await browser.newContext({ permissions: ['microphone'], viewport, reducedMotion: sc.reduced ? 'reduce' : 'no-preference', deviceScaleFactor: 2, ...(sc.userAgent ? { userAgent: sc.userAgent } : {}) });
   const page = await context.newPage();
   const vendorLog = [];
   const consoleLog = [];
   page.on('console', (m) => consoleLog.push(`[${m.type()}] ${m.text()}`));
   page.on('pageerror', (e) => consoleLog.push(`[pageerror] ${e.message}`));
   const flux = { say: () => undefined };
-  await installFlux(page, { utterances: timeline.utterances, log: vendorLog, fail: () => false, control: flux });
-  await installScribe(page, { utterances: timeline.utterances, log: vendorLog });
-  await installElevenLabsTts(page, { log: vendorLog, paymentRequired: () => false });
-  await installAura(page, { log: vendorLog });
+  // `sc.echo`: the agent's voice comes back through the mic and the recogniser transcribes it (worst case: every word).
+  const echo = sc.echo ? createEcho(typeof sc.echo === 'object' ? sc.echo : {}) : undefined;
+  const scribe = sc.stt === 'elevenlabs-scribe';
+  await installFlux(page, { utterances: timeline.utterances, log: vendorLog, fail: () => false, control: scribe ? undefined : flux, echo: scribe ? undefined : echo });
+  await installScribe(page, { utterances: timeline.utterances, log: vendorLog, echo: scribe ? echo : undefined, control: scribe ? flux : undefined });
+  await installElevenLabsTts(page, { log: vendorLog, paymentRequired: () => false, echo });
+  await installAura(page, { log: vendorLog, echo });
   await page.addInitScript(
-    ({ urls, tts }) => {
+    ({ urls, tts, stt }) => {
       const far = Date.now() + 15 * 60_000;
+      // Like the token route: the vendor's NATIVE speed (ElevenLabs 0.7–1.2, Aura 0.7–1.5) from the setting asked for.
+      const native = (asked, max) => Math.round(Math.min(max, Math.max(0.7, typeof asked === 'number' ? asked : 1)) * 100) / 100;
       window.__voiceGrants = (request) => {
-        const out = { available: { stt: ['deepgram-flux'], tts: [tts] } };
-        if (request.want.includes('stt')) out.stt = { provider: 'deepgram-flux', token: 'mock-jwt', expiresAt: Date.now() + 60_000, url: urls.flux, model: 'flux-general-en', eotThreshold: 0.6, eotTimeoutMs: 3000, keyterms: [] };
+        const out = { available: { stt: [stt], tts: [tts] } };
+        const speed = request.prefer?.ttsSpeed;
+        if (request.want.includes('stt'))
+          out.stt =
+            stt === 'elevenlabs-scribe'
+              ? { provider: 'elevenlabs-scribe', token: 'sutkn_mock_stt', expiresAt: far, url: urls.scribe, model: 'scribe_v3_live', vadSilenceSecs: 0.6, keyterms: [] }
+              : { provider: 'deepgram-flux', token: 'mock-jwt', expiresAt: Date.now() + 60_000, url: urls.flux, model: 'flux-general-en', eotThreshold: 0.7, eotTimeoutMs: 3000, keyterms: [] };
         if (request.want.includes('tts'))
           out.tts =
             tts === 'elevenlabs'
-              ? { provider: 'elevenlabs', token: 'sutkn_mock', expiresAt: far, url: urls.eleven, model: 'eleven_flash_v2_5', voiceId: '21m00Tcm4TlvDq8ikWAM', sampleRate: 24000, speed: 1 }
-              : { provider: 'deepgram-aura', token: 'mock-jwt', expiresAt: Date.now() + 60_000, url: urls.aura, model: 'aura-2-thalia-en', sampleRate: 24000 };
+              ? { provider: 'elevenlabs', token: 'sutkn_mock', expiresAt: far, url: urls.eleven, model: 'eleven_flash_v2_5', voiceId: '21m00Tcm4TlvDq8ikWAM', sampleRate: 24000, speed: native(speed, 1.2) }
+              : { provider: 'deepgram-aura', token: 'mock-jwt', expiresAt: Date.now() + 60_000, url: urls.aura, model: 'aura-2-thalia-en', sampleRate: 24000, speed: native(speed, 1.5) };
         return out;
       };
     },
-    { urls: MOCK_URLS, tts: sc.tts ?? 'elevenlabs' },
+    { urls: MOCK_URLS, tts: sc.tts ?? 'elevenlabs', stt: sc.stt ?? 'deepgram-flux' },
   );
   await page.addInitScript((mail) => {
     window.__mockMail = mail;
@@ -270,13 +281,13 @@ async function openPage(base, sc, viewport) {
     };
   }, sc.actions ?? {});
   await page.addInitScript(installSampler);
-  const params = new URLSearchParams({ screen: 'focus', autostart: '1', ...(UI ? { ui: UI } : {}), ...(sc.ui ? { ui: sc.ui } : {}), ...(sc.query ?? {}) });
+  const params = new URLSearchParams({ screen: 'focus', autostart: '1', ...(UI ? { ui: UI } : {}), ...(sc.ui ? { ui: sc.ui } : {}), ...(sc.speed ? { speed: String(sc.speed) } : {}), ...(sc.query ?? {}) });
   if (sc.attention === 'full') params.set('attention', 'full');
   await page.goto(`${base}/dev/voice-harness?${params}`, { waitUntil: 'load', timeout: 120_000 });
   await page.waitForSelector('[data-testid="voice-focus"]', { timeout: 60_000 });
   // The Next.js dev indicator is not part of the app.
   await page.addStyleTag({ content: 'nextjs-portal { display: none !important; }' });
-  return { browser, page, flux, vendorLog, consoleLog, fx };
+  return { browser, page, flux, vendorLog, consoleLog, fx, echo };
 }
 
 const trace = (page) => page.evaluate(() => window.__voiceTrace || []);
@@ -1227,7 +1238,10 @@ await prepareTour();
 scenarios.push(...tourScenarios({ sleep, trace, waitTrace, turnsDone, shot }));
 // v2 on real mail from a local, git-ignored corpus (only with VOICE_E2E_CORPUS; no Gmail, no model).
 await prepareRealMail();
+await prepareReadSync();
 scenarios.push(...realMailScenarios({ sleep, trace, waitTrace, turnsDone, shot, sentenceHeardTimes, highlightNeverAhead }));
+// Read-aloud sync: every sentence given, heard and lit, in order — speeds, voices, echo (e2e-read-sync.mjs).
+scenarios.push(...readSyncScenarios({ sleep, trace, waitTrace, turnsDone, shot }));
 
 // ── main ───────────────────────────────────────────────────────────────────────
 const server = await startNextDev(work);
