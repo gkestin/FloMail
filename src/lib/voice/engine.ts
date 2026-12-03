@@ -13,7 +13,7 @@ import type { TurnRequest } from '@/lib/agent-client';
 import type { AttentionMode, Earcon, SpeakKind, UIEvent } from '@/lib/agent/types';
 import { commitLiveUser, dropLiveUser, newerPending, setLiveUser, settleInterruptedTurn, type AgentViewState, type CaptionRef } from '@/lib/agent/view-model';
 import { profileFor } from './assembler';
-import { getVoiceAudioContext, pauseVoiceOutput, releaseVoiceAudio, resumeAudio, unlockVoiceOutput } from './audio-context';
+import { claimVoiceAudio, getVoiceAudioContext, pauseVoiceOutput, releaseVoiceAudio, resumeAudio, unlockVoiceOutput } from './audio-context';
 import { MicCapture, liveMicTracks, stopAllMicTracks } from './capture';
 import type { CardAction, ClientTurnMetrics, ReadingReport, ServerTurnMetrics, SttProviderId, TtsProviderId, VoiceGrants, VoiceTokenRequest, VoiceTurnEvent } from './contract';
 import { DuckController } from './duck';
@@ -354,6 +354,7 @@ export class VoiceEngine {
     this.input({ type: 'connect' });
     let capture: MicCapture | null = null;
     try {
+      claimVoiceAudio();
       const ctx = (this.opts.audio?.context ?? getVoiceAudioContext)();
       this.ctx = ctx;
       // Still inside the tap that (re)starts the voice: the iOS output element, paused with the voice, plays again.

@@ -6,6 +6,13 @@
 let shared: AudioContext | null = null;
 /** When primeVoiceAudio last ran (a voice-open tap): a release scheduled before it must not close what that tap just unlocked. */
 let primedAt = Number.NEGATIVE_INFINITY;
+/** When a voice session last took the context (start / resume): a release decided before that leaves it to the new session. */
+let claimedAt = Number.NEGATIVE_INFINITY;
+
+/** A voice session starts using the context (a pending release from an ended one — a quick reopen, React's dev double mount — is void). */
+export function claimVoiceAudio(): void {
+  claimedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+}
 
 export function isIosUserAgent(): boolean {
   if (typeof navigator === 'undefined') return false;
@@ -59,11 +66,11 @@ export function pauseVoiceOutput(ctx: AudioContext): void {
  * through an <audio> element (getVoiceOutput); left playing after the mic closed, that element and
  * the still-running context are heard as a steady ticking once iOS moves the audio route back from
  * play-and-record. So the element is stopped and emptied, and the context closed (the next voice-open
- * tap makes a new one, primeVoiceAudio). `sinceMs`: when the release was decided — a voice-open tap
- * after that (a quick reopen) keeps the context.
+ * tap makes a new one, primeVoiceAudio). `sinceMs`: when the release was decided — a voice-open tap or
+ * a session start after that (a quick reopen, React's dev double mount) keeps the context.
  */
 export function releaseVoiceAudio(ctx: AudioContext | null, sinceMs: number): void {
-  if (!ctx || primedAt > sinceMs) return;
+  if (!ctx || primedAt > sinceMs || claimedAt > sinceMs) return;
   const output = outputs.get(ctx);
   if (output?.element) {
     try {
