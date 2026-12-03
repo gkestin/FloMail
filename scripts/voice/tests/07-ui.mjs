@@ -22,7 +22,7 @@ export async function run({ test, load, assert }) {
     assert.equal(announce.latestAnnouncement(items, 0, isSpoken).id, 'x1'); // still streaming: wait for the final text
     items[items.length - 1] = { kind: 'assistant', id: 'a2', text: 'Typed while paused: shown as text.', at: 0, streaming: false };
     assert.deepEqual(announce.latestAnnouncement(items, 0, isSpoken), { id: 'a2', text: 'Typed while paused: shown as text.' });
-    items.push({ kind: 'notice', id: 'n1', text: 'Paused after 5 minutes of quiet — tap the mic to resume.', level: 'info', at: 0 });
+    items.push({ kind: 'notice', id: 'n1', text: 'Paused after 5 minutes of quiet — tap to resume.', level: 'info', at: 0 });
     assert.equal(announce.latestAnnouncement(items, 0, isSpoken).id, 'n1');
     assert.equal(announce.latestAnnouncement(items, items.length, isSpoken), null); // history from an earlier visit is not announced
     assert.equal(announce.announcementFor({ kind: 'sent', id: 's', to: ['dana@example.com'], at: 0 }, false), 'Sent to dana@example.com');

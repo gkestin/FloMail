@@ -33,7 +33,7 @@ export interface VoiceSettings {
   /** false → read-aloud uses the browser's system voice (no API call). */
   useNaturalVoice: boolean;
   // ── voice mode (v3: docs/VOICE-V3.md) ──
-  /** Speech recognition for voice mode. Auto = Deepgram Flux → ElevenLabs Scribe → browser. */
+  /** Speech recognition for voice mode. Auto = ElevenLabs Scribe → Deepgram Flux → browser. */
   sttProvider: SttChoice;
   /** Voice for voice mode. Auto = ElevenLabs → Deepgram → system. */
   ttsProvider: TtsChoice;
@@ -47,9 +47,15 @@ export interface VoiceSettings {
   showTimings: boolean;
   /** Voice mode pauses itself (mic + connections closed) after this many minutes without anyone speaking. 0 = never. */
   autoPauseMinutes: AutoPauseMinutes;
+  /**
+   * Which defaults the stored settings were saved under (the whole object is saved on any change,
+   * so a stored value may be an old default nobody chose). 2: auto-pause after 1 minute (was 5).
+   */
+  settingsRev: number;
 }
 
-export const AUTO_PAUSE_CHOICES = [2, 5, 15, 0] as const;
+export const SETTINGS_REV = 2;
+export const AUTO_PAUSE_CHOICES = [1, 2, 5, 15, 0] as const;
 export type AutoPauseMinutes = (typeof AUTO_PAUSE_CHOICES)[number];
 
 export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
@@ -63,7 +69,8 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   voiceInterrupt: true,
   instantCommands: true,
   showTimings: false,
-  autoPauseMinutes: 5,
+  autoPauseMinutes: 1,
+  settingsRev: SETTINGS_REV,
 };
 
 const STT_CHOICES: readonly SttChoice[] = ['auto', 'deepgram-flux', 'elevenlabs-scribe', 'webspeech'];
@@ -113,6 +120,7 @@ export function coerceVoiceSettings(input: unknown): VoiceSettings {
   const o = (input && typeof input === 'object' ? input : {}) as Partial<Record<keyof VoiceSettings, unknown>>;
   const voiceId = normalizeVoiceId(o.voiceId);
   const d = DEFAULT_VOICE_SETTINGS;
+  const rev = typeof o.settingsRev === 'number' ? o.settingsRev : 1;
   return {
     voiceId,
     voiceLabel: typeof o.voiceLabel === 'string' && o.voiceLabel ? o.voiceLabel : voiceLabelFor(voiceId),
@@ -126,7 +134,10 @@ export function coerceVoiceSettings(input: unknown): VoiceSettings {
     instantCommands: bool(o.instantCommands, d.instantCommands),
     showTimings: bool(o.showTimings, d.showTimings),
     // Retired (voice v2 is the only screen): tapReads / voiceUiV2 in stored settings are ignored.
-    autoPauseMinutes: (AUTO_PAUSE_CHOICES as readonly unknown[]).includes(o.autoPauseMinutes) ? (o.autoPauseMinutes as AutoPauseMinutes) : d.autoPauseMinutes,
+    // Saved before rev 2, a 5 is the old default (saved along with any other change): the new default replaces it.
+    autoPauseMinutes:
+      (AUTO_PAUSE_CHOICES as readonly unknown[]).includes(o.autoPauseMinutes) && !(rev < 2 && o.autoPauseMinutes === 5) ? (o.autoPauseMinutes as AutoPauseMinutes) : d.autoPauseMinutes,
+    settingsRev: SETTINGS_REV,
   };
 }
 

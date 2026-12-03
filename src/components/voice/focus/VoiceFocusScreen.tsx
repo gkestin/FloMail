@@ -41,7 +41,7 @@ import type { CardAction, ReadingReport } from '@/lib/voice/contract';
 import type { VoiceSessionApi } from '@/lib/voice/session';
 import type { SnoozeOptionId } from '@/lib/snooze-options';
 import { BatchCardContent, InboxCardContent, type InboxRow } from './Card';
-import { ActionBar, DoneSheet, Rail, reminderShort, TopStrip, type RailItem } from './Chrome';
+import { ActionBar, canPause, DoneSheet, PausedScreen, Rail, reminderShort, TopStrip, type RailItem } from './Chrome';
 import { Dock, Transport, type DockView, type RightButton } from './Dock';
 import { ReadingView } from './ReadingView';
 import { browserHintStorage, HINT_MS, HINT_TEXT, HintBook, type HintId } from './hints';
@@ -768,6 +768,8 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
           if (st === 'speaking' || st === 'thinking' || st === 'acting') session.tap();
         },
         '/': () => setInputOpen(true),
+        // P: pause the voice (mic and connections closed) / resume.
+        p: () => (session.state === 'paused' ? session.tap() : canPause(session.state) ? session.pause() : undefined),
         // VOICE-UX-V2 §8: L the conversation, D the document.
         l: () => document.querySelector<HTMLElement>('[data-testid="vf-lane-log"]')?.focus({ preventScroll: true }),
         d: () => document.querySelector<HTMLElement>('[data-testid="vf-stage"] [data-scroll], [data-testid="vf-reading"]')?.focus({ preventScroll: true }),
@@ -791,6 +793,13 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
     const timer = setTimeout(() => setNow(Date.now()), Math.max(0, alertAt + DOCK_ALERT_MS - Date.now()) + 10);
     return () => clearTimeout(timer);
   }, [alertAt]);
+  // Paused: the line that says why (auto-pause after quiet / in the background), when it came with this pause.
+  const [pausedAt, setPausedAt] = useState(0);
+  useEffect(() => {
+    if (session.state === 'paused') setPausedAt(Date.now());
+  }, [session.state]);
+  const lastNotice = view.voice.notice;
+  const pausedNotice = lastNotice && /^Paused /.test(lastNotice.text) && pausedAt && Math.abs(lastNotice.at - pausedAt) < 3000 ? lastNotice.text.replace(/\s+—\s+tap.*$/i, '') : null;
   const dockView: DockView = {
     state: session.state,
     muted: session.muted,
@@ -1341,6 +1350,7 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
               onToggleAttention={attention.toggle}
               onDone={() => setDoneOpen(true)}
               onEnd={props.onExit}
+              onPause={canPause(session.state) && !session.needsGesture ? session.pause : null}
             />
             <div className={s2.area} data-testid="vf-card" data-thread-id={threadId ?? ''} data-card={shown ?? INBOX_CARD}>
               <div className={s2.swap} ref={scope}>
@@ -1368,6 +1378,7 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
             </div>
           )}
         </div>
+        {session.state === 'paused' && !session.needsGesture && <PausedScreen notice={pausedNotice} onResume={session.tap} onEnd={props.onExit} />}
         {doneOpen && (
           <DoneSheet
             done={view.voice.done}

@@ -149,7 +149,7 @@ export function checkAutoPause(run) {
   out.push(
     check(
       'the chip says "Paused — tap to resume" and a line in the transcript says why',
-      paused.every((s) => s.state === 'paused' && s.label === 'Paused — tap to resume') && notices.includes('Paused after 3 seconds of quiet — tap the mic to resume.'),
+      paused.every((s) => s.state === 'paused' && s.label === 'Paused — tap to resume') && notices.includes('Paused after 3 seconds of quiet — tap to resume.'),
       `labels=${[...new Set(paused.map((s) => s.label))]} notices=${JSON.stringify(notices)}`,
     ),
   );
@@ -169,7 +169,7 @@ export function checkAutoPause(run) {
   out.push(
     check(
       `a hidden tab pauses on its own, shorter limit (1.5 s here, 60 s in the app): paused ${(hiddenFor / 1000).toFixed(1)} s after the tab was hidden`,
-      hidden?.reason === 'hidden' && hiddenFor >= 1400 && hiddenFor <= 2600 && probe.state === 'paused' && probe.audio.micTracks === 0 && notices.some((n) => /in the background — tap the mic to resume/.test(n)),
+      hidden?.reason === 'hidden' && hiddenFor >= 1400 && hiddenFor <= 2600 && probe.state === 'paused' && probe.audio.micTracks === 0 && notices.some((n) => /in the background — tap to resume/.test(n)),
       `reason=${hidden?.reason} after=${Math.round(hiddenFor)} state=${probe.state} micTracks=${probe.audio.micTracks}`,
     ),
   );

@@ -2021,7 +2021,7 @@ export function FloMailApp() {
                               value={voiceSettings.sttProvider}
                               onChange={(v) => updateVoiceSettings({ sttProvider: v as VoiceSettings['sttProvider'] })}
                               options={[
-                                { value: 'auto', label: 'Auto (Deepgram Flux, then ElevenLabs, then browser)' },
+                                { value: 'auto', label: 'Auto (ElevenLabs Scribe, then Deepgram Flux, then browser)' },
                                 { value: 'deepgram-flux', label: 'Deepgram Flux' },
                                 { value: 'elevenlabs-scribe', label: 'ElevenLabs Scribe' },
                                 { value: 'webspeech', label: 'Browser (no voice interruption)' },
@@ -2064,12 +2064,13 @@ export function FloMailApp() {
                               value={String(voiceSettings.autoPauseMinutes)}
                               onChange={(v) => updateVoiceSettings({ autoPauseMinutes: Number(v) as VoiceSettings['autoPauseMinutes'] })}
                               options={[
+                                { value: '1', label: 'After 1 minute' },
                                 { value: '2', label: 'After 2 minutes' },
                                 { value: '5', label: 'After 5 minutes' },
                                 { value: '15', label: 'After 15 minutes' },
                                 { value: '0', label: 'Never' },
                               ]}
-                              hint="Closes the mic and the voice connections when nobody has spoken for a while. One tap resumes."
+                              hint="Closes the mic and the voice connections (nothing billed) when nobody has spoken and nothing is being read for this long. One tap resumes."
                             />
                             <VoiceToggle
                               label="Show timings"

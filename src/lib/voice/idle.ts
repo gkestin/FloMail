@@ -41,8 +41,8 @@ export class IdleWatch {
 }
 
 export function autoPauseNotice(reason: AutoPauseReason, idleMs: number): string {
-  if (reason === 'hidden') return 'Paused while FloMail was in the background — tap the mic to resume.';
+  if (reason === 'hidden') return 'Paused while FloMail was in the background — tap to resume.';
   const minutes = Math.round(idleMs / 60_000);
   const quiet = minutes >= 1 ? `${minutes} ${minutes === 1 ? 'minute' : 'minutes'}` : `${Math.round(idleMs / 1000)} seconds`;
-  return `Paused after ${quiet} of quiet — tap the mic to resume.`;
+  return `Paused after ${quiet} of quiet — tap to resume.`;
 }

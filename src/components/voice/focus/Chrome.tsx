@@ -33,6 +33,8 @@ export interface TopStripProps {
   onToggleAttention: () => void;
   onDone: () => void;
   onEnd: () => void;
+  /** ⏸ Pause the voice (mic and connections closed, nothing billed); null while it cannot be paused (already paused, starting). */
+  onPause?: (() => void) | null;
 }
 
 export function TopStrip(p: TopStripProps) {
@@ -74,10 +76,59 @@ export function TopStrip(p: TopStripProps) {
             {p.doneCount}
           </button>
         )}
+        {p.onPause && (
+          <button className={s.iconBtn} onClick={p.onPause} aria-label="Pause voice — mic off, nothing billed" title="Pause (P)" data-testid="vf-pause">
+            <Icon name="pause" />
+          </button>
+        )}
         <button className={s.iconBtn} onClick={p.onEnd} aria-label="End voice mode" data-testid="vf-end">
           <Icon name="x" />
         </button>
       </div>
+    </div>
+  );
+}
+
+// ── paused (the whole screen says it) ───────────────────────────────────────
+
+/** States in which the voice can be paused (it is live: connecting, listening, talking, working). */
+export function canPause(state: string): boolean {
+  return state !== 'paused' && state !== 'idle' && state !== 'error';
+}
+
+/**
+ * Paused — by the ⏸ button, P, or auto-pause after quiet: the mic and every voice connection are
+ * closed and nothing is billed. The whole screen says so (not only the status line), and a tap
+ * anywhere resumes; End leaves voice mode.
+ */
+export function PausedScreen({ notice, onResume, onEnd }: { notice: string | null; onResume: () => void; onEnd: () => void }) {
+  return (
+    <div className={s.paused} role="dialog" aria-modal="true" aria-label="Voice paused" data-testid="vf-paused" onClick={onResume}>
+      <button
+        className={s.pausedPlay}
+        onClick={(e) => {
+          e.stopPropagation();
+          onResume();
+        }}
+        aria-label="Resume voice"
+        data-testid="vf-resume"
+        autoFocus
+      >
+        <Icon name="play" />
+      </button>
+      <div className={s.pausedTitle}>Paused</div>
+      <div className={s.pausedSub}>{notice ?? 'Mic off · nothing is listening or billed'}</div>
+      <div className={s.pausedHint}>Tap anywhere to resume</div>
+      <button
+        className={s.pausedEnd}
+        onClick={(e) => {
+          e.stopPropagation();
+          onEnd();
+        }}
+        data-testid="vf-paused-end"
+      >
+        End voice mode
+      </button>
     </div>
   );
 }
