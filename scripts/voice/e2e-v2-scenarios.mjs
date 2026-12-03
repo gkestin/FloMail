@@ -311,6 +311,36 @@ export function aiInsideDocuments() {
 }
 
 /** §9.7: words of the email body visible on screen (in the viewport, not hidden). */
+/**
+ * (in the page) The text lit in the email shown: a named highlight (the reading view over the email as
+ * designed: 'vf-read' heard, 'vf-read-mark' the place) in the app's document or an email frame's, else
+ * the reader layout's [data-on] / [data-mk="1"]. With `rect`: its box in the app's viewport.
+ */
+export function litInEmail([name, rect]) {
+  const docs = [document];
+  document.querySelectorAll('[data-voice-document] iframe').forEach((f) => {
+    try {
+      if (f.contentDocument) docs.push(f.contentDocument);
+    } catch {
+      /* cross-origin */
+    }
+  });
+  for (const d of docs) {
+    const h = d.defaultView?.CSS?.highlights?.get(name);
+    const r = h ? [...h][0] : null;
+    if (!r) continue;
+    if (!rect) return r.toString();
+    const b = r.getBoundingClientRect();
+    const fr = d.defaultView?.frameElement?.getBoundingClientRect();
+    return { text: r.toString(), top: b.top + (fr?.top ?? 0), bottom: b.bottom + (fr?.top ?? 0) };
+  }
+  const el = document.querySelector(name === 'vf-read' ? '[data-voice-document] [data-on]' : '[data-voice-document] [data-mk="1"]');
+  if (!el) return null;
+  if (!rect) return el.textContent;
+  const b = el.getBoundingClientRect();
+  return { text: el.textContent, top: b.top, bottom: b.bottom };
+}
+
 export function bodyWordsOnScreen(probes) {
   const hits = [];
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
@@ -347,7 +377,8 @@ export function v2Scenarios({ sleep, waitTrace, turnsDone, shot, trace, sentence
         const results = [];
         // A — the summary is the only body text, tinted as it is heard.
         const speaking = await page.waitForSelector('[data-testid="vf-summary"][data-speaking]', { timeout: 30_000 }).then(() => true).catch(() => false);
-        results.push({ name: 'A: the AI summary is the stage, speaking', pass: speaking && (await stageOf(page)) === 'conversation' });
+        // Desktop (§12.9): the email holds the middle, the summary heads the side column.
+        results.push({ name: desktop ? 'A (desktop): the AI summary speaking in the side column, the email in the middle' : 'A: the AI summary is the stage, speaking', pass: speaking && (await stageOf(page)) === (desktop ? 'email' : 'conversation') && (!desktop || (await page.evaluate(() => !!document.querySelector('[data-testid="vf-lane"] [data-testid="vf-summary"]')))) });
         await sleep(1500);
         const tinted = await page.evaluate(() => [...document.querySelectorAll('[data-testid="vf-summary-sentence"][data-on]')].map((e) => e.textContent));
         const nameTint = await page.evaluate(() => !!document.querySelector('[data-id-name][data-on]'));
@@ -357,7 +388,7 @@ export function v2Scenarios({ sleep, waitTrace, turnsDone, shot, trace, sentence
         results.push({ name: 'A: one summary sentence tinted at a time, following the voice', pass: (tinted.length <= 1 && later.length === 1) || later.length === 1, detail: `${tinted.join('|') || '—'} → ${later.join('|')}` });
         void nameTint;
         const body = await page.evaluate(bodyWordsOnScreen, ['projector is being replaced', 'pizza is on us', 'usual portal']);
-        results.push({ name: '§9.7 A: no email body text on screen while the summary plays', pass: body.length === 0, detail: body.join(' | ') || 'none' });
+        if (!desktop) results.push({ name: '§9.7 A: no email body text on screen while the summary plays', pass: body.length === 0, detail: body.join(' | ') || 'none' });
         const identity = await page.evaluate(() => ({ sender: document.querySelector('[data-testid="vf-sender"]')?.textContent, subject: document.querySelector('[data-testid="vf-subject"]')?.textContent, meta: document.querySelector('[data-testid="vf-meta"]')?.textContent }));
         results.push({ name: 'A: the identity card keeps who + subject + "2 msgs"', pass: /Maya Chen/.test(identity.sender ?? '') && /December lab/.test(identity.subject ?? '') && /2 msgs/.test(identity.meta ?? ''), detail: JSON.stringify(identity) });
         const label = await page.evaluate(() => document.querySelector('[data-testid="vf-summary"]')?.textContent ?? '');
@@ -391,18 +422,20 @@ export function v2Scenarios({ sleep, waitTrace, turnsDone, shot, trace, sentence
         await sleep(900);
         await shot(page, 'v2-e-ask', desktop);
         const e = await page.evaluate(() => ({ shape: document.querySelector('[data-testid="vf-summary"]')?.getAttribute('data-shape'), answerOn: document.querySelector('[data-testid="vf-lane-ai"] [data-on]')?.textContent ?? null, stage: document.querySelector('[data-testid="vf-stage"]')?.getAttribute('data-stage') }));
-        results.push({ name: 'E: the answer is under the summary on the stage (tinted while spoken); the summary is two lines', pass: e.stage === 'conversation' && e.shape === 'two' && !!e.answerOn, detail: JSON.stringify(e) });
+        results.push({ name: desktop ? 'E (desktop): the answer in the side column under the summary (tinted while spoken); the email stays in the middle' : 'E: the answer is under the summary on the stage (tinted while spoken); the summary is two lines', pass: (desktop ? e.stage === 'email' : e.stage === 'conversation' && e.shape === 'two') && !!e.answerOn, detail: JSON.stringify(e) });
         await waitTrace(page, turnsDone(2), 20_000);
         await sleep(400);
         await docOk(page, results, 'E');
         // C — Show email: the sender's text on the stage; the summary a chip (phone) / in the side column (desktop).
-        await page.click('[data-testid="vf-show-email"]');
-        await sleep(300);
-        const cOpacity = await page.evaluate(() => {
-          const b = document.querySelector('[data-voice-document="email"] [data-doc-body]');
-          return b ? Number(getComputedStyle(b).opacity) : null;
-        });
-        results.push({ name: 'C: "Show email" brings the document forward at once (not dimmed by the answer just heard)', pass: cOpacity === 1, detail: `${cOpacity}` });
+        if (!desktop) {
+          await page.click('[data-testid="vf-show-email"]');
+          await sleep(300);
+          const cOpacity = await page.evaluate(() => {
+            const b = document.querySelector('[data-voice-document="email"] [data-doc-body]');
+            return b ? Number(getComputedStyle(b).opacity) : null;
+          });
+          results.push({ name: 'C: "Show email" brings the document forward at once (not dimmed by the answer just heard)', pass: cOpacity === 1, detail: `${cOpacity}` });
+        }
         await sleep(200);
         await shot(page, 'v2-c-show-email', desktop);
         const c = await page.evaluate(() => ({ stage: document.querySelector('[data-testid="vf-stage"]')?.getAttribute('data-stage'), chip: !!document.querySelector('[data-testid="vf-summary-chip"]'), side: !!document.querySelector('[data-testid="vf-lane"] [data-testid="vf-summary"]'), body: !!document.querySelector('[data-voice-document="email"] [data-testid="vf-body"]') }));
@@ -458,8 +491,9 @@ export function v2Scenarios({ sleep, waitTrace, turnsDone, shot, trace, sentence
         await page.waitForSelector('[data-testid="vf-reading"][data-state="reading"]', { timeout: 10_000 }).catch(() => undefined);
         await sleep(2600);
         await shot(page, 'v2-d-reading', desktop);
-        const d = await page.evaluate(() => ({ stage: document.querySelector('[data-testid="vf-stage"]')?.getAttribute('data-stage'), identity: !!document.querySelector('[data-testid="vf-identity"]'), on: document.querySelector('[data-voice-document] [data-on]')?.textContent ?? null }));
-        results.push({ name: 'D: reading under the identity card, the sentence heard tinted in the email', pass: d.stage === 'reading' && d.identity && !!d.on, detail: JSON.stringify(d) });
+        const d = await page.evaluate(() => ({ stage: document.querySelector('[data-testid="vf-stage"]')?.getAttribute('data-stage'), identity: !!document.querySelector('[data-testid="vf-identity"]'), designed: document.querySelector('[data-testid="vf-reading"]')?.getAttribute('data-designed') ?? null }));
+        d.on = await page.evaluate(litInEmail, ['vf-read', false]);
+        results.push({ name: 'D: reading under the identity card, over the email as designed (§12.9), the sentence heard lit in it', pass: d.stage === 'reading' && d.identity && d.designed === 'on' && !!d.on && /Hi all|few updates|Thursday section/.test(d.on), detail: JSON.stringify(d) });
         // E′ — a question mid-read: the answer in the lane; the body steps back; the marker stays visible above the lane.
         flux.say('Is the 14th a weekday?', 1100);
         await page.waitForSelector('[data-testid="vf-lane-ai"][data-speaking]', { timeout: 15_000 }).catch(() => undefined);
@@ -475,11 +509,18 @@ export function v2Scenarios({ sleep, waitTrace, turnsDone, shot, trace, sentence
             dimmed: unmarked ? Number(getComputedStyle(unmarked).opacity) * Number(getComputedStyle(body).opacity) : null,
             identity: id ? Number(getComputedStyle(id).opacity) : null,
             marker: mk ? mk.getBoundingClientRect().bottom : null,
+            mkText: null,
             laneTop: lane ? lane.getBoundingClientRect().top : null,
             docOn: document.querySelector('[data-voice-document] [data-on]')?.textContent ?? null,
             answer: [...document.querySelectorAll('[data-testid="vf-lane"] [data-testid="vf-lane-ai"], [data-testid="vf-lane-line"]')].map((e) => e.textContent).join(' | ') || null,
           };
         });
+        // The email as designed: the place is a grey highlight (no element) — its box from the range.
+        if (ep.marker === null) {
+          const mk = await page.evaluate(litInEmail, ['vf-read-mark', true]);
+          if (mk) Object.assign(ep, { marker: mk.bottom, mkText: mk.text });
+        }
+        if (!ep.docOn) ep.docOn = await page.evaluate(litInEmail, ['vf-read', false]);
         results.push({ name: `§9.3 E′: while the answer is live the body steps back (≤ ${desktop ? 0.85 : 0.6}), the identity stays at 1`, pass: ep.dimmed !== null && ep.dimmed <= (desktop ? 0.86 : 0.61) && ep.identity === 1, detail: JSON.stringify(ep) });
         results.push({ name: 'E′: the answer is in the lane (no aside in the email); the place marker visible above the lane', pass: /Monday/.test(ep.answer ?? '') && ep.marker !== null && (desktop || ep.laneTop === null || ep.marker <= ep.laneTop + 2), detail: JSON.stringify(ep) });
         results.push({ name: 'E′: nothing in the email is tinted while the answer is heard (the read stopped; its marker is grey)', pass: !ep.docOn, detail: ep.docOn ?? 'none' });
@@ -555,7 +596,8 @@ export function v2Scenarios({ sleep, waitTrace, turnsDone, shot, trace, sentence
         results.push({ name: 'draft edit: the changed words are marked (white, not cyan)', pass: marks.some((m) => /Wednesday/.test(m)), detail: marks.join(' | ') });
         await waitTrace(page, turnsDone(3), 15_000);
         flux.say('Read it to me.', 900);
-        await page.waitForSelector('[data-testid="vf-draft"] [data-on]', { timeout: 12_000 }).catch(() => undefined);
+        // (a tint left from the turn before can satisfy a bare selector before the read is heard: wait for the read itself)
+        await page.waitForFunction(() => !!document.querySelector('[data-testid="vf-draft"] [data-doc-body] [data-on]') && document.querySelectorAll('[data-primary="1"]').length === 0, null, { timeout: 12_000 }).catch(() => undefined);
         await sleep(300);
         const read = await page.evaluate(() => ({ on: document.querySelector('[data-testid="vf-draft"] [data-on]')?.textContent ?? null, primary: [...document.querySelectorAll('[data-primary="1"]')].map((b) => b.textContent) }));
         await shot(page, 'v2-draft-read', desktop);
@@ -656,7 +698,8 @@ export function v2Scenarios({ sleep, waitTrace, turnsDone, shot, trace, sentence
         await sleep(1800);
         await shot(page, 'v2-g-revisit', desktop);
         const g = await page.evaluate(() => ({ shape: document.querySelector('[data-testid="vf-summary"]')?.getAttribute('data-shape'), show: !!document.querySelector('[data-testid="vf-show-email"]'), inline: document.querySelector('[data-testid="vf-inline"]')?.textContent ?? null }));
-        results.push({ name: 'G: revisit within 30 s → the summary as one line + "Show email"', pass: g.shape === 'line' && g.show, detail: JSON.stringify(g) });
+        // Desktop (§12.9): the email is shown again in the middle; its summary is in the side column (no "Show email").
+        results.push({ name: desktop ? 'G (desktop): revisit → the email in the middle, its summary in the side column' : 'G: revisit within 30 s → the summary as one line + "Show email"', pass: desktop ? g.shape === 'column' && !g.show && (await page.evaluate(() => document.querySelector('[data-testid="vf-stage"]')?.getAttribute('data-stage'))) === 'email' : g.shape === 'line' && g.show, detail: JSON.stringify(g) });
         const back = await page.evaluate(() => ({ lines: [...document.querySelectorAll('[data-testid="vf-lane-ai"]')].map((e) => e.textContent), summary: [...document.querySelectorAll('[data-testid="vf-summary"]')].map((e) => e.textContent).join(' ') }));
         results.push({ name: 'C0.2 revisit: "Back to Maya Chen’s email — …" is an AI line said in the conversation; the summary stays the summary', pass: back.lines.some((t) => /Back to Maya Chen/.test(t)) && /demo-day volunteers/.test(back.summary) && !/Back to/.test(back.summary), detail: JSON.stringify(back).slice(0, 200) });
         // H — noise: a one-line summary, the predicted action (Archive) the one primary.

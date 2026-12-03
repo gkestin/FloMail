@@ -11,9 +11,11 @@ export async function run({ test, load, assert }) {
   const base = { wordCount: 180, summary: true, choice: null, reading: false, introRead: false, draft: false, asked: false, returned: null, desktop: false, talk: false };
   const view = (o) => st.stageView({ ...base, ...o });
 
-  await test('stage A: a long email with a summary → the conversation is the stage, the summary full, no overlay, no side column', () => {
+  await test('stage A: a long email with a summary → the conversation is the stage on a phone (summary full, no overlay); on desktop the email, the summary in the side column', () => {
     assert.deepEqual(view({}), { stage: 'conversation', summary: 'full', side: false, overlay: false });
-    assert.deepEqual(view({ desktop: true }), { stage: 'conversation', summary: 'full', side: false, overlay: false });
+    // Desktop (Dec 2026): the email always holds the middle, the conversation (summary on top) always the side column.
+    assert.deepEqual(view({ desktop: true }), { stage: 'email', summary: 'side', side: true, overlay: false });
+    assert.deepEqual(view({ desktop: true, asked: true, talk: true }), { stage: 'email', summary: 'side', side: true, overlay: false });
     // Before its summary arrives a long email is already on the conversation stage (no system-made jump later).
     assert.equal(view({ summary: false }).stage, 'conversation');
   });
@@ -21,8 +23,8 @@ export async function run({ test, load, assert }) {
   await test('stage B: a short email (≤ 60 words) without a summary is its own document; its intro read in place keeps it there', () => {
     assert.deepEqual(view({ wordCount: 22, summary: false }), { stage: 'email', summary: 'none', side: false, overlay: false });
     assert.equal(view({ wordCount: 22, summary: false, introRead: true }).stage, 'email');
-    // Desktop: no conversation yet → no side column (§12.4).
-    assert.equal(view({ wordCount: 22, summary: false, desktop: true }).side, false);
+    // Desktop: the side column is always there, talk or not (one place for the conversation, Dec 2026).
+    assert.equal(view({ wordCount: 22, summary: false, desktop: true }).side, true);
   });
 
   await test('stage C: "Show email" → the document; the summary is the chip on a phone, in the side column on desktop (shown once)', () => {

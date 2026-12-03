@@ -12,17 +12,17 @@
  *    a phone, the Read control in its header, earlier messages one tap away, passages marked.
  */
 import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import type { EmailThread } from '@/types';
+import type { EmailMessage, EmailThread } from '@/types';
 import type { VoiceCard } from '@/lib/agent/view-model';
 import { FLASH_MS } from '@/lib/agent/view-model';
 import type { LaneItem } from '@/lib/agent/lane';
 import type { RevealStore } from '@/lib/voice/store';
 import { activeRange, type Sentence } from '@/lib/voice/active-range';
 import { categoryLabel, chipLine, type SummaryShape, type SummaryView } from '@/lib/voice/stage';
-import { clearPassage, findPassage, markPassage } from '@/lib/voice/passage';
+import { clearPassage, findPassage, markPassage, passageRect } from '@/lib/voice/passage';
 import { Icon } from './icons';
 import { EmailBody, latestMessage } from './EmailBody';
-import { timeLabel, type CardModel } from './model';
+import { avatarColor, timeLabel, type CardModel } from './model';
 import { LaneLines, type LaneApi } from './Lane';
 import s from './v2.module.css';
 
@@ -396,31 +396,53 @@ export interface EmailStageProps {
   coverPx: number;
 }
 
-/** The email document (§12.3 B/C): chip · header (earlier messages, Read) · the sender's words. */
+/** The email document (§12.3 B/C): chip · header (Read) · the thread as Gmail shows it — earlier messages as rows, the latest open. */
 export function EmailStage({ model, thread, body, chip, onChip, readLabel, onRead, passage, hover, onScrolled, coverPx }: EmailStageProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const docRef = useRef<HTMLElement>(null);
-  const [earlierOpen, setEarlierOpen] = useState(false);
   const earlier = model.earlier;
+  const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
+  const [allRows, setAllRows] = useState(false);
   const passageSeq = passage?.seq ?? 0;
   const inEarlier = !!passage?.messageId && earlier.some((m) => m.id === passage.messageId);
   useEffect(() => {
-    if (inEarlier) setEarlierOpen(true);
+    if (!inEarlier || !passage?.messageId) return;
+    const id = passage.messageId;
+    setAllRows(true);
+    setOpen((o) => (o.has(id) ? o : new Set([...o, id])));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [inEarlier, passageSeq]);
-  // Show the passage: scroll it to ~30 % of the view (above the lane) and mark it (white 14 %).
+  // Show the passage: scroll it to ~30 % of the view (above the lane) and mark it. The email as designed is
+  // a frame that loads (and sizes itself) after this renders: look again until it is found, ~2.5 s at most.
   useLayoutEffect(() => {
     const root = docRef.current;
     const c = scrollRef.current;
     if (!root || !c || !passage) return;
-    const range = findPassage(root, passage.quote);
-    markPassage(root, range);
-    if (!range) return;
-    const r = range.getBoundingClientRect();
-    const cr = c.getBoundingClientRect();
-    const room = cr.height - coverPx;
-    c.scrollTop += r.top - cr.top - Math.max(24, room * 0.3);
+    let cancelled = false;
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    const show = (last: boolean): boolean => {
+      if (cancelled) return true;
+      const range = findPassage(root, passage.quote);
+      if (!range) {
+        if (last) markPassage(root, null);
+        return false;
+      }
+      markPassage(root, range);
+      const r = passageRect(range);
+      const cr = c.getBoundingClientRect();
+      const room = cr.height - coverPx;
+      c.scrollTop += r.top - cr.top - Math.max(24, room * 0.3);
+      return true;
+    };
+    if (!show(false)) [150, 400, 800, 1400, 2500].forEach((ms, i, all) => timers.push(setTimeout(() => {
+      if (!cancelled && show(i === all.length - 1)) cancelled = true;
+    }, ms)));
+    return () => {
+      cancelled = true;
+      timers.forEach(clearTimeout);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [passageSeq, earlierOpen]);
+  }, [passageSeq, open]);
   // Desktop hover marks a sentence's passage (no scroll); leaving it brings back the passage asked for, if any.
   useEffect(() => {
     const root = docRef.current;
@@ -432,40 +454,75 @@ export function EmailStage({ model, thread, body, chip, onChip, readLabel, onRea
   }, [hover, passageSeq]);
   useEffect(() => () => clearPassage(docRef.current), []);
   const n = earlier.length;
+  const toggle = (id: string): void =>
+    setOpen((o) => {
+      const next = new Set(o);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  // Gmail's order: oldest first, the latest last and open. Many earlier messages fold to first · "N more" · last.
+  const folded = n > 3 && !allRows;
+  const rows: Array<EmailMessage | 'more'> = folded ? [earlier[0], 'more', earlier[n - 1]] : earlier;
   return (
     <div className={s.docScroll} ref={scrollRef} data-scroll="1" tabIndex={-1} role="region" aria-label="The email" onScroll={(e) => onScrolled((e.currentTarget as HTMLDivElement).scrollTop > 24)}>
       {chip && <SummaryChip summary={chip} onOpen={onChip} />}
-      {(n > 0 || readLabel) && (
-      <div className={s.docHead}>
-        {n > 0 ? (
-          <button className={s.earlierBtn} onClick={() => setEarlierOpen((o) => !o)} data-testid="vf-earlier" aria-expanded={earlierOpen}>
-            {earlierOpen ? 'Hide earlier' : `${n} earlier`} <Icon name={earlierOpen ? 'chevU' : 'chevR'} small />
-          </button>
-        ) : (
+      {readLabel && (
+        <div className={s.docHead}>
           <span />
-        )}
-        {readLabel && (
           <button className={s.readBtn} onClick={onRead} data-testid="vf-read">
             <Icon name="play" small />
             {readLabel}
           </button>
-        )}
-      </div>
+        </div>
       )}
       <article className={s.doc} data-voice-document="email" data-testid="vf-document" data-thread-id={model.threadId} ref={docRef}>
-        {earlierOpen &&
-          [...earlier].reverse().map((m) => (
-            <div key={m.id} className={s.earlierMsg} data-message-id={m.id}>
-              <div className={s.earlierHead}>
-                {m.from?.name || m.from?.email} · {timeLabel(Date.parse(m.date))}
+        {n > 0 && (
+          <div className={s.thread} data-testid="vf-thread">
+            {rows.map((m) =>
+              m === 'more' ? (
+                <button key="more" className={s.moreRow} onClick={() => setAllRows(true)} data-testid="vf-earlier" aria-expanded={false}>
+                  <span className={s.moreCount}>{n - 2}</span> more {n - 2 === 1 ? 'message' : 'messages'}
+                </button>
+              ) : (
+                <MessageRow key={m.id} message={m} thread={thread} open={open.has(m.id)} onToggle={() => toggle(m.id)} />
+              ),
+            )}
+            <div className={s.msgHead} data-testid="vf-latest-head">
+              <div className={s.msgAv} style={{ background: model.color }} aria-hidden="true">
+                {model.initial}
               </div>
-              <EmailBody thread={thread} message={m} mode="full" />
+              <span className={s.msgName}>{latestMessage(thread)?.from?.name || latestMessage(thread)?.from?.email || model.sender}</span>
+              <span className={s.msgDate}>{timeLabel(Date.parse(latestMessage(thread)?.date ?? ''))}</span>
             </div>
-          ))}
+          </div>
+        )}
         <div className={s.dbody} data-doc-body="1">
           {body}
         </div>
       </article>
+    </div>
+  );
+}
+
+/** One earlier message as Gmail shows it: a row (who · when · its first words); tapped, the message as designed. */
+function MessageRow({ message: m, thread, open, onToggle }: { message: EmailMessage; thread: EmailThread | undefined; open: boolean; onToggle: () => void }) {
+  const name = m.from?.name || m.from?.email || 'Unknown';
+  return (
+    <div className={[s.msgRow, open ? s.msgRowOpen : ''].join(' ')} data-message-id={m.id} data-testid="vf-earlier-row" data-open={open ? '1' : '0'}>
+      <button className={s.msgRowBtn} onClick={onToggle} aria-expanded={open} data-testid="vf-earlier-toggle">
+        <div className={s.msgAv} style={{ background: avatarColor(m.from?.email || name) }} aria-hidden="true">
+          {name.trim().charAt(0).toUpperCase()}
+        </div>
+        <span className={s.msgName}>{name}</span>
+        <span className={s.msgDate}>{timeLabel(Date.parse(m.date))}</span>
+        {!open && <span className={s.msgSnip}>{m.snippet}</span>}
+      </button>
+      {open && (
+        <div className={s.msgBody}>
+          <EmailBody thread={thread} message={m} mode="full" />
+        </div>
+      )}
     </div>
   );
 }

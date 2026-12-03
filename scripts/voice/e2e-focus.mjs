@@ -9,6 +9,8 @@
  *   VOICE_E2E_ONLY=archive                           one scenario
  *   VOICE_E2E_URL=http://localhost:3000              reuse a running dev server
  *   VOICE_E2E_SHOTS=docs/voice-ux/build-shots        where screenshots go (default: a temp dir)
+ *   VOICE_E2E_VIEWPORT=phone|desk                    one viewport only
+ *   VOICE_E2E_TOUR_N=3                               the v2 tour on its first N emails only
  *
  * Asserts: ≥ 350 ms of silence between the ack and the next intro; the next card's header is on
  * screen before its intro is heard; nothing highlighted ahead of the audio; ≤ 1 emphasized button
@@ -134,15 +136,40 @@ function installBrain({ turns, delays, planOverride }) {
 /** In-page sampler: what is on screen every 20 ms. */
 function installSampler() {
   window.__dom = [];
+  // The reading view over the email as designed (VOICE-UX-V2 §12.9) lights sentences with named highlights
+  // (in the app's document or an email frame's), not [data-on] / [data-mk] elements.
+  const lit = (root, name) => {
+    const docs = [document];
+    root.querySelectorAll('[data-voice-document] iframe').forEach((f) => {
+      try {
+        if (f.contentDocument) docs.push(f.contentDocument);
+      } catch {
+        /* cross-origin */
+      }
+    });
+    for (const d of docs) {
+      const h = d.defaultView?.CSS?.highlights?.get(name);
+      const r = h ? [...h][0] : null;
+      if (r) {
+        const b = r.getBoundingClientRect();
+        const fr = d.defaultView?.frameElement?.getBoundingClientRect();
+        return { text: r.toString(), top: b.top + (fr?.top ?? 0) };
+      }
+    }
+    return null;
+  };
   const sample = () => {
     const root = document.querySelector('[data-testid="voice-focus"]');
     if (!root) return;
+    const readLit = lit(root, 'vf-read');
+    const markLit = lit(root, 'vf-read-mark');
     const stage = root.querySelector('[data-testid="vf-card"] > div');
     const cs = stage ? getComputedStyle(stage) : null;
     // The outcome row (VOICE-UX-V2 §10.6, §11.1): the first row (failure > pending > receipt).
     const outcome = root.querySelector('[data-testid="vf-pin"]');
     // "One highlight" (P4): the places with something tinted as heard — the summary, a lane line, a document, the identity name, the outcome row.
     const places = new Set([...root.querySelectorAll('[data-on]')].map((el) => el.closest('[data-testid="vf-summary"], [data-lane-item], [data-voice-document], [data-testid="vf-identity"], [data-testid="vf-pin"], [data-testid="vf-draft"]')).filter(Boolean));
+    if (readLit) places.add('designed-read');
     window.__dom.push({
       t: performance.now(),
       displayed: root.getAttribute('data-displayed'),
@@ -153,24 +180,24 @@ function installSampler() {
       t1: places.size,
       // The AI summary being heard (it replaces v1's gist line, §12.3 A).
       gistT1: !!root.querySelector('[data-testid="vf-summary"] [data-on]'),
-      bodyT1: !!root.querySelector('[data-voice-document] [data-on]'),
+      bodyT1: !!root.querySelector('[data-voice-document] [data-on]') || !!readLit,
       pinOn: root.querySelector('[data-testid="vf-pin"] [data-on]')?.textContent ?? null,
       laneOn: root.querySelector('[data-lane-item] [data-on]')?.textContent ?? null,
       stage: root.querySelector('[data-testid="vf-stage"]')?.getAttribute('data-stage') ?? null,
-      sentenceOn: root.querySelectorAll('[data-on="1"]').length,
-      onText: root.querySelector('[data-on="1"]')?.textContent ?? null,
-      paraActive: root.querySelector('p[data-state="active"]')?.getAttribute('data-block') ?? null,
-      marked: root.querySelector('[data-mk="1"]')?.textContent ?? null,
+      sentenceOn: root.querySelectorAll('[data-on="1"]').length + (readLit ? 1 : 0),
+      onText: root.querySelector('[data-on="1"]')?.textContent ?? readLit?.text ?? null,
+      paraActive: root.querySelector('p[data-state="active"]')?.getAttribute('data-block') ?? (readLit ? 'designed' : null),
+      marked: root.querySelector('[data-mk="1"]')?.textContent ?? markLit?.text ?? null,
       reading: root.querySelector('[data-testid="vf-reading"]')?.getAttribute('data-state') ?? null,
       aside: root.querySelector('[data-testid="vf-aside"]') ? 'open' : root.querySelector('[data-testid="vf-aside-chip"]') ? 'chip' : null,
       pill: !!root.querySelector('[data-testid="vf-back-to-reading"]'),
       onPos: (() => {
         const on = root.querySelector('[data-on="1"]');
         const box = root.querySelector('[data-testid="vf-reading"]');
-        if (!on || !box) return null;
-        const a = on.getBoundingClientRect();
+        if ((!on && !readLit) || !box) return null;
+        const top = on ? on.getBoundingClientRect().top : readLit.top;
         const b = box.getBoundingClientRect();
-        return { y: (a.top - b.top) / b.height, scrollable: box.scrollHeight > box.clientHeight + 4 };
+        return { y: (top - b.top) / b.height, scrollable: box.scrollHeight > box.clientHeight + 4 };
       })(),
       outcome: outcome?.getAttribute('data-kind') ?? null,
       dim: outcome?.getAttribute('data-dim') ?? null,
@@ -555,6 +582,33 @@ const scenarios = [
     },
   },
   {
+    id: 'pause',
+    fixture: 'archive-intro-cached',
+    title: 'Pause (VOICE-UX-V2 §12.9): ⏸ closes the mic and the voice connections; the whole screen says Paused; a tap anywhere resumes',
+    async run({ page, desktop }) {
+      const results = [];
+      await waitTrace(page, turnsDone(1), 30_000);
+      await sleep(300);
+      await page.click('[data-testid="vf-pause"]');
+      await page.waitForSelector('[data-testid="vf-paused"]', { timeout: 5000 }).catch(() => undefined);
+      await sleep(900);
+      await shot(page, 'paused', desktop);
+      const probe = await page.evaluate(() => window.__voiceProbe());
+      const screen = await page.evaluate(() => {
+        const el = document.querySelector('[data-testid="vf-paused"]');
+        const r = el?.getBoundingClientRect();
+        return { text: el?.textContent ?? null, w: r ? Math.round(r.width) : 0, h: r ? Math.round(r.height) : 0, vw: innerWidth, vh: innerHeight, pauseBtn: !!document.querySelector('[data-testid="vf-pause"]') };
+      });
+      results.push({ name: '⏸: paused — no mic track, no voice connection', pass: probe.state === 'paused' && probe.audio?.micTracks === 0 && probe.audio?.connections?.stt === false && probe.audio?.connections?.tts === false, detail: JSON.stringify({ state: probe.state, mic: probe.audio?.micTracks, conn: probe.audio?.connections }) });
+      results.push({ name: 'the whole screen says Paused (tap anywhere to resume); ⏸ is gone while paused', pass: /Paused/.test(screen.text ?? '') && /Tap anywhere to resume/.test(screen.text ?? '') && screen.w >= screen.vw - 2 && screen.h >= screen.vh - 2 && !screen.pauseBtn, detail: JSON.stringify(screen) });
+      await page.mouse.click(Math.round(screen.vw / 2), Math.round(screen.vh * 0.3));
+      await page.waitForFunction(() => window.__voiceProbe().state === 'listening', null, { timeout: 10_000 }).catch(() => undefined);
+      const after = await page.evaluate(() => ({ state: window.__voiceProbe().state, overlay: !!document.querySelector('[data-testid="vf-paused"]'), mic: window.__voiceProbe().audio?.micTracks }));
+      results.push({ name: 'a tap anywhere resumes: listening again, the mic back, the Paused screen gone', pass: after.state === 'listening' && !after.overlay && after.mic === 1, detail: JSON.stringify(after) });
+      return results;
+    },
+  },
+  {
     id: 'reading',
     fixture: 'read-start-resume',
     delays: { 2: 1400 },
@@ -577,8 +631,8 @@ const scenarios = [
       results.push({ name: 'while the email is read the right button is the mic (not ■)', pass: right === 'mic', detail: right });
       // A question mid-read.
       flux.say('Who is Maya?', 900);
-      await page.waitForSelector('[data-mk="1"]', { timeout: 8000 }).catch(() => undefined);
-      const marked = await page.evaluate(() => document.querySelector('[data-mk="1"]')?.textContent ?? null);
+      await page.waitForFunction(() => window.__dom.at(-1)?.marked, null, { timeout: 8000 }).catch(() => undefined);
+      const marked = await page.evaluate(() => window.__dom.at(-1)?.marked ?? null);
       await page.waitForSelector('[data-testid="vf-lane-ai"][data-speaking]', { timeout: 8000 }).catch(() => undefined);
       await sleep(400);
       await shot(page, 'interrupt', desktop);
@@ -635,7 +689,8 @@ const scenarios = [
       const dom = await page.evaluate(() => window.__dom);
       results.push({ name: 'paragraph highlight while reading', pass: dom.some((d) => d.paraActive) });
       // In the read email (the AI summary before it may carry Aura's turn-level tint, §10.18).
-      results.push({ name: 'no sentence tint in the email read without timestamps', pass: !dom.some((d) => d.reading && d.bodyT1) });
+      // (over the email as designed, §12.9: the paragraph is lit, quieter — the sampler reports it as 'designed')
+      results.push({ name: 'no sentence tint in the email read without timestamps', pass: !dom.some((d) => d.reading && d.bodyT1 && d.paraActive !== 'designed') });
       return results;
     },
   },
@@ -1180,7 +1235,9 @@ const rows = [];
 let failed = 0;
 try {
   for (const sc of scenarios.filter((s) => (!ONLY || ONLY.split(',').includes(s.id)) && !s.skip?.())) {
-    for (const viewport of sc.phoneOnly ? [PHONE] : [PHONE, DESKTOP]) {
+    // VOICE_E2E_VIEWPORT=phone|desk: one viewport only (debugging).
+    const only = process.env.VOICE_E2E_VIEWPORT;
+    for (const viewport of (sc.phoneOnly ? [PHONE] : [PHONE, DESKTOP]).filter((v) => !only || (only === 'desk') === (v === DESKTOP))) {
       const desktop = viewport === DESKTOP;
       process.stdout.write(`\n▶ ${sc.title} (${desktop ? '1280×800' : '390×844'})\n`);
       let results;

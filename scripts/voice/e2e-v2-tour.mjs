@@ -19,7 +19,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createJiti } from 'jiti';
-import { aiInsideDocuments } from './e2e-v2-scenarios.mjs';
+import { aiInsideDocuments, litInEmail } from './e2e-v2-scenarios.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const jiti = createJiti(import.meta.url, {
@@ -168,23 +168,32 @@ export async function tourTurns() {
   return turns;
 }
 
-/** In the page: what C shows — overflow, leaked markup/URLs, controls, the passage marks. */
+/**
+ * In the page: what C shows — overflow, leaked markup/URLs, controls, the passage marks. The email is shown
+ * as designed (§12.9): its text is the frame's (an iframe per HTML message) or the plain-text view's; a
+ * plain-text email's own URLs are its text (Gmail and the thread view show them too), not a leak.
+ */
 function inspectDocument() {
   const doc = document.querySelector('[data-voice-document="email"]');
   const body = doc?.querySelector('[data-doc-body]');
-  const text = body ? body.innerText : '';
+  const frames = body ? [...body.querySelectorAll('iframe')].map((f) => f.contentDocument).filter((d) => d?.body) : [];
+  const designed = !!body?.querySelector('[data-designed="1"]');
+  const text = body ? [body.innerText, ...frames.map((d) => d.body.innerText)].join('\n') : '';
   const leaks = [];
-  if (/https?:\/\/|www\./i.test(text)) leaks.push('raw URL');
-  if (/utm_|[?&][a-z_]+=/.test(text)) leaks.push('tracking query');
+  if (!designed && /https?:\/\/|www\./i.test(text)) leaks.push('raw URL');
+  if (!designed && /utm_|[?&][a-z_]+=/.test(text)) leaks.push('tracking query');
   if (/[{}]|@media|mso-|font-family\s*:|<\/?[a-z]+[\s>]/i.test(text)) leaks.push('markup/CSS');
-  if (/^(From|To|Cc|Date|Subject):/m.test(text)) leaks.push('raw header lines');
+  if (!designed && /^(From|To|Cc|Date|Subject):/m.test(text)) leaks.push('raw header lines');
   // speech-only forms (they are heard; the screen shows the thing itself)
   if (/\bA table, \d+ rows? by\b/.test(text)) leaks.push('spoken table shape');
   if (/\bButton: /.test(text)) leaks.push('spoken button label');
   const de = document.scrollingElement;
-  const overflow = { page: de.scrollWidth - innerWidth, doc: doc ? doc.scrollWidth - doc.clientWidth : null, wide: [] };
+  // Designed mail on a phone bleeds past the document's padding to the card's edges (EmailFrame's bleed), never
+  // past the scroller: what must not happen is a sideways scroll.
+  const scroller = doc?.closest('[data-scroll="1"]');
+  const overflow = { page: de.scrollWidth - innerWidth, doc: scroller ? scroller.scrollWidth - scroller.clientWidth : doc ? doc.scrollWidth - doc.clientWidth : null, wide: [] };
   if (doc) {
-    const r = doc.getBoundingClientRect();
+    const r = (scroller ?? doc).getBoundingClientRect();
     for (const el of doc.querySelectorAll('*')) {
       const b = el.getBoundingClientRect();
       // (visually hidden text — the invitation card's spoken sentences — and sideways-scrolling tables are not overflow)
@@ -196,7 +205,7 @@ function inspectDocument() {
   const imgs = body ? [...body.querySelectorAll('img')].map((i) => ({ ok: i.complete && i.naturalWidth > 0, w: Math.round(i.getBoundingClientRect().width), h: Math.round(i.getBoundingClientRect().height) })) : [];
   const after = [...(doc?.querySelectorAll('[data-testid="vf-body-after"] button, [data-testid="vf-body-after"] a') ?? [])].map((b) => b.textContent.trim());
   const subject = document.querySelector('[data-testid="vf-subject"]')?.textContent ?? '';
-  const buttons = body ? [...body.querySelectorAll('p[data-button="1"] .fm-rlink')].map((a) => a.textContent.trim()) : [];
+  const buttons = body ? [...body.querySelectorAll('p[data-button="1"] .fm-rlink'), ...frames.flatMap((d) => [...d.querySelectorAll('a')])].map((a) => a.textContent.trim()).filter(Boolean) : [];
   const warn = body ? [...body.querySelectorAll('p[data-warn="1"]')].map((p) => getComputedStyle(p).color) : [];
   return { text: text.replace(/\s+/g, ' ').slice(0, 400), leaks, overflow, primary, imgs, after, subject, buttons, warn };
 }
@@ -211,7 +220,7 @@ export function tourScenarios({ sleep, waitTrace, turnsDone, shot }) {
       title: 'v2 × mail pipeline tour: receipts, newsletter, invite, images only, a code, a link mismatch, a forward, a promo with tracking URLs, a bounce — A, C (Show email), D (read)',
       async run({ page, flux, desktop }) {
         const results = [];
-        const items = await build();
+        const items = (await build()).slice(0, Number(process.env.VOICE_E2E_TOUR_N) || undefined);
         let done = 1;
         for (let i = 0; i < items.length; i++) {
           const x = items[i];
@@ -248,11 +257,12 @@ export function tourScenarios({ sleep, waitTrace, turnsDone, shot }) {
             }
             await page.locator('[data-testid="vf-summary-sentence"]').nth(qi).click({ timeout: 3000 }).catch(() => undefined);
             await sleep(500);
-            const marked = await page.evaluate(() => {
-              const h = window.CSS?.highlights?.get('vf-passage');
-              const r = h ? [...h][0] : null;
-              return r ? r.toString() : document.querySelector('[data-vmark]')?.textContent ?? null;
-            });
+            // The email as designed loads in a frame after the stage swaps back to it: the mark comes within ~1–2 s.
+            let marked = null;
+            for (let k = 0; k < 15 && !marked; k++) {
+              marked = (await page.evaluate(litInEmail, ['vf-passage', false])) ?? (await page.evaluate(() => document.querySelector('[data-vmark]')?.textContent ?? null));
+              if (!marked) await sleep(200);
+            }
             const q = x.header.summary.sentences[qi].quote;
             results.push({ name: `${x.t.fx} §12.7.1 the summary's quote marks its passage in the rendered email`, pass: !!marked && marked.toLowerCase().includes(q.toLowerCase().slice(0, 20)), detail: `"${q}" → ${marked ? `"${marked.slice(0, 80)}"` : 'nothing marked'}` });
             if (i === 0 || x.t.fx.startsWith('05')) await shot(page, `tour-${tag}-verify`, desktop);
@@ -267,7 +277,10 @@ export function tourScenarios({ sleep, waitTrace, turnsDone, shot }) {
               const on = document.querySelector('[data-testid="vf-reading"] [data-on]');
               return { state: document.querySelector('[data-testid="vf-reading"]')?.getAttribute('data-state'), on: on?.textContent?.slice(0, 80) ?? null, inTable: !!on?.closest('table'), leaks: /https?:\/\/|[{}]|utm_/.test(document.querySelector('[data-testid="vf-reading"]')?.innerText ?? '') };
             });
-            results.push({ name: `${x.t.fx} D: read aloud in the reader layout, the sentence heard tinted, no leaks`, pass: r.state === 'reading' && !!r.on && !r.leaks, detail: JSON.stringify(r) });
+            // §12.9: over the email as designed the sentence heard is a highlight in its document (frame or not).
+            r.designed = await page.evaluate(() => document.querySelector('[data-testid="vf-reading"]')?.getAttribute('data-designed') ?? null);
+            if (!r.on) r.on = await page.evaluate(litInEmail, ['vf-read', false]);
+            results.push({ name: `${x.t.fx} D: read aloud over the email (designed, or the reader layout when too little of it is found), the sentence heard lit, no leaks`, pass: r.state === 'reading' && !!r.on && (r.designed === 'on' || !r.leaks), detail: JSON.stringify(r) });
             flux.say('Stop.', 600);
             await sleep(1800);
           }

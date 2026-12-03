@@ -1145,7 +1145,8 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
     const onStage = !otherDoc && (stageV.stage === 'conversation' || pendingStage);
     // Folded, the lane is only worth its line when it has one to show (an AI line, or a note when not reading) — never "Talk anytime" over a read.
     const showOverlay = !desktop && !onStage && ((overlayTalk && (laneOpen || !!collapsedLine(overlayItems, reading.playing))) || (liveV2.signal === 'user' && !!liveText.trim()));
-    const showSide = desktop && !onStage && (otherDoc ? hasTalk(lane, '') : stageV.side);
+    // Desktop: the conversation always has its column (the email in the middle never shares its place with it).
+    const showSide = desktop;
     const dimDoc = liveV2.dim && !onStage;
     const docKind = batch ? 'batch' : readerSnap ? 'reading' : draftShown ? 'draft' : resultsShown ? 'results' : pageShown ? 'page' : threadId ? stageV.stage : 'inbox';
 
@@ -1167,6 +1168,7 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
           exact={exact}
           onCollapse={reading.collapse}
           v2
+          designed
           bare={!!model && readRef === threadId}
           laneCover={showOverlay && laneOpen ? 0.58 : 0}
         />
@@ -1267,8 +1269,10 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
       />
     );
     // Desktop side column: the whole lane; the displayed email's summary is the summary block (tap / hover → its passage).
+    const pinAck = pinRows.some((r) => r.type === 'receipt') ? [...lane].reverse().find((x): x is Extract<LaneItem, { kind: 'receipt' }> => x.kind === 'receipt')?.ackKey : undefined;
     const sideApi: LaneApi = {
       ...laneApi,
+      pinAckKey: pinAck,
       summaryBlock: (item) =>
         threadId && summaryV && item.threadId === threadId && item.key === summaryV.key ? (
           <SummaryBlock
@@ -1285,8 +1289,28 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
           />
         ) : null,
     };
+    // Desktop: the email on screen's summary heads its talk in the column even when no line of the lane holds it.
+    const summaryInLane = !!summaryV?.key && lane.some((x) => x.kind === 'assistant' && x.key === summaryV.key);
+    const laneTail =
+      desktop && threadId && summaryV && !summaryInLane && !batch ? (
+        <div className={s2.laneSummary} data-testid="vf-lane-summary">
+          <SummaryBlock
+            summary={summaryV}
+            shape="column"
+            reveals={session.reveals}
+            exact={exact}
+            onSentence={onSentence}
+            onHover={(i) => {
+              const sn = i === null ? null : summaryV.sentences[i];
+              setHover(sn?.quote ? { quote: sn.quote, ...(sn.messageId ? { messageId: sn.messageId } : {}) } : null);
+            }}
+            onHeard={onHeard}
+          />
+        </div>
+      ) : null;
     const laneEl = (
       <Lane
+        tail={laneTail}
         lane={desktop ? lane : overlayItems}
         api={desktop ? sideApi : laneApi}
         liveUserId={view.liveUserId}
@@ -1360,6 +1384,7 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
                   data-testid="vf-stage"
                   data-stage={docKind}
                   data-dim={dimDoc ? '1' : '0'}
+                  data-lane-over={!desktop && showOverlay && laneOpen ? '1' : '0'}
                   onPointerDown={!onStage && laneOpen && !desktop ? bringDocumentForward : undefined}
                 >
                   {stageEl}
@@ -1377,8 +1402,9 @@ export function VoiceFocusScreen(props: VoiceFocusScreenProps) {
               {dockEl}
             </div>
           )}
+          {/* Inside the screen's root: its tokens (colours, type) apply; it covers the whole screen. */}
+          {session.state === 'paused' && !session.needsGesture && <PausedScreen notice={pausedNotice} onResume={session.tap} onEnd={props.onExit} />}
         </div>
-        {session.state === 'paused' && !session.needsGesture && <PausedScreen notice={pausedNotice} onResume={session.tap} onEnd={props.onExit} />}
         {doneOpen && (
           <DoneSheet
             done={view.voice.done}

@@ -1113,3 +1113,149 @@ button.note:hover .noteT {
   z-index: 4;
   pointer-events: none;
 }
+
+/* ── the thread as Gmail shows it (Dec 2026): earlier messages as rows, oldest first; the latest open ── */
+.thread {
+  display: flex;
+  flex-direction: column;
+  margin: 0 0 4px;
+  border-top: 1px solid var(--border);
+}
+.msgRow {
+  border-bottom: 1px solid var(--border);
+}
+.msgRowBtn,
+.msgHead {
+  width: 100%;
+  min-height: 52px;
+  display: grid;
+  grid-template-columns: 28px minmax(0, auto) 1fr auto;
+  grid-template-areas: 'av name . date' 'av snip snip snip';
+  column-gap: 10px;
+  align-items: center;
+  padding: 8px 2px !important;
+  text-align: left;
+}
+.msgHead {
+  grid-template-areas: 'av name . date';
+  min-height: 48px;
+}
+.msgRowBtn:hover {
+  background: rgba(255, 255, 255, 0.02) !important;
+}
+.msgAv {
+  grid-area: av;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  font-weight: 600;
+  color: #0d0d0d;
+  align-self: start;
+  margin-top: 2px;
+}
+.msgName {
+  grid-area: name;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--t1);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.msgDate {
+  grid-area: date;
+  font-size: 12px;
+  color: var(--t3);
+  white-space: nowrap;
+}
+.msgSnip {
+  grid-area: snip;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--t3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.msgBody {
+  padding: 0 0 12px;
+}
+.moreRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 0 2px !important;
+  font-size: 13px !important;
+  color: var(--t3) !important;
+  border-bottom: 1px solid var(--border) !important;
+}
+.moreCount {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--border-2);
+  color: var(--t2);
+  font-size: 12px;
+  font-weight: 600;
+}
+/* the email as designed: the thread view's frame (paper for designed mail, dark for conversation) */
+.ebodyDesigned {
+  max-width: none !important;
+}
+.v2desk .ebodyDesigned {
+  max-width: 860px !important;
+}
+.laneSummary {
+  padding-top: 4px;
+}
+
+/* ── the phone lane over the email (Dec 2026): a raised sheet, never the email's own surface ──
+   It was a shade DARKER than the card under it, with a hairline border and no shadow: it read as part
+   of the email. Now: a lighter surface, a top highlight, a shadow cast up onto the email, a grabber;
+   and while it is open the email behind it is dimmed. */
+.lane:not(.laneDesk) {
+  background: #1f2225;
+  border-color: rgba(255, 255, 255, 0.1);
+  box-shadow:
+    0 -14px 36px rgba(0, 0, 0, 0.6),
+    0 -1px 0 rgba(255, 255, 255, 0.06) inset;
+}
+.lane:not(.laneDesk).laneLive {
+  border-color: var(--lane-live);
+}
+.lane:not(.laneDesk).laneOpen::before {
+  content: '';
+  position: absolute;
+  top: 6px;
+  left: 50%;
+  width: 36px;
+  height: 4px;
+  margin-left: -18px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.22);
+  z-index: 2;
+  pointer-events: none;
+}
+.lane:not(.laneDesk).laneOpen .laneScroll {
+  padding-top: 18px;
+}
+.v2 [data-lane-over='1'] [data-doc-body] {
+  opacity: 0.45;
+  transition: opacity 200ms linear;
+}
+.linkWarn {
+  margin: 0 0 10px !important;
+  padding: 8px 10px;
+  border-radius: 10px;
+  font-size: 13px;
+  line-height: 18px;
+  color: #fbbf24;
+  background: rgba(251, 191, 36, 0.08);
+  border: 1px solid rgba(251, 191, 36, 0.22);
+}

@@ -21,8 +21,11 @@ import { placeKey, type Reader, type ReaderSnapshot } from '@/lib/voice/reader';
 import { Icon } from './icons';
 import type { CardModel } from './model';
 import { OriginalButton, OriginalSheet, SkippedChips } from './Original';
-import { ReaderBlocks } from '@/components/mail/ReaderBlocks';
+import { ReaderBlocks, useAttachmentLoader } from '@/components/mail/ReaderBlocks';
 import { MailErrorBoundary } from '@/components/mail/MailErrorBoundary';
+import { EmailBody as DesignedEmail } from '@/components/mail/EmailBody';
+import { frameDocuments, passageRect, setHighlight } from '@/lib/voice/passage';
+import { MARK_HIGHLIGHT, MARK_RULE, MIN_FOUND, PARA_RULE, READ_HIGHLIGHT, READ_RULE, mapSentences, messageContainer, type SentenceMap } from './frameReading';
 import s from './focus.module.css';
 
 const FOLLOW_AT = 0.3;
@@ -49,9 +52,15 @@ export interface ReadingViewProps {
    * header of its own — a progress line along its top and one quiet "Close" (keeps the place).
    */
   bare?: boolean;
+  /**
+   * Read over the email AS DESIGNED (Dec 2026): the thread view's rendering of each message read, the
+   * sentence heard lit inside it (frameReading.ts); the reader layout when too little of the plan is
+   * found in it (or for a web page).
+   */
+  designed?: boolean;
 }
 
-export function ReadingView({ model, reader, snapshot, reveals, exact, onCollapse, v2, laneCover = 0, bare }: ReadingViewProps) {
+export function ReadingView({ model, reader, snapshot, reveals, exact, onCollapse, v2, laneCover = 0, bare, designed }: ReadingViewProps) {
   const followLimit = Math.max(0.35, Math.min(FOLLOW_LIMIT, 1 - laneCover - 0.12));
   const followAt = Math.min(FOLLOW_AT, followLimit - 0.12);
   const limits = useRef({ followAt, followLimit });
@@ -68,6 +77,19 @@ export function ReadingView({ model, reader, snapshot, reveals, exact, onCollaps
   const [original, setOriginal] = useState<EmailMessage | null>(null);
   const snapRef = useRef(snapshot);
   snapRef.current = snapshot;
+  const loadAttachment = useAttachmentLoader();
+  // The email as designed: null until its sentences were looked for, false when too few were found (reader layout).
+  const [frameOk, setFrameOk] = useState<boolean | null>(null);
+  const planHash = snapshot.plan.hash;
+  useEffect(() => setFrameOk(null), [planHash]);
+  const designedOn = !!designed && !model.page && frameOk !== false;
+  const designedRef = useRef(designedOn);
+  designedRef.current = designedOn;
+  const mapRef = useRef<SentenceMap | null>(null);
+  /** The sentence lit (designed): its place key; the marked one when paused. */
+  const litRef = useRef<string | null>(null);
+  const markRef = useRef<string | null>(null);
+  const docs = useCallback((): Document[] => [document, ...frameDocuments(bodyRef.current)], []);
   // The thread's messages the app holds, by id: a plan message's pictures and "›" chips come from it.
   const messagesById = useMemo(() => new Map([...model.earlier, ...(model.latest ? [model.latest] : [])].map((m) => [m.id, m])), [model.earlier, model.latest]);
 
@@ -100,26 +122,33 @@ export function ReadingView({ model, reader, snapshot, reveals, exact, onCollaps
     if (!body) return null;
     return body.querySelector<HTMLElement>('[data-on="1"]') ?? body.querySelector<HTMLElement>('p[data-state="active"]') ?? body.querySelector<HTMLElement>('[data-mk="1"]');
   };
+  /** Where the sentence heard (or the marked one) is on screen: an element of the reader layout, or a range inside the email as designed. */
+  const activeRect = (): DOMRect | null => {
+    if (designedRef.current) {
+      const key = litRef.current ?? markRef.current;
+      const range = key ? mapRef.current?.ranges.get(key) ?? mapRef.current?.blocks.get(key) : null;
+      return range ? passageRect(range) : null;
+    }
+    return activeEl()?.getBoundingClientRect() ?? null;
+  };
 
   /** Pill only when the active sentence is off screen, pointing to it. */
   const checkPill = useCallback(() => {
     const el = scrollRef.current;
-    const target = activeEl();
-    if (!el || !target || following.current) {
+    const r = activeRect();
+    if (!el || !r || following.current) {
       setPill(null);
       return;
     }
     const box = el.getBoundingClientRect();
-    const r = target.getBoundingClientRect();
     setPill(r.bottom < box.top + 8 ? 'up' : r.top > box.bottom - 8 ? 'down' : null);
   }, []);
 
   const follow = useCallback(() => {
     const el = scrollRef.current;
-    const target = activeEl();
-    if (!el || !target || !following.current) return;
+    const r = activeRect();
+    if (!el || !r || !following.current) return;
     const box = el.getBoundingClientRect();
-    const r = target.getBoundingClientRect();
     const y = r.top - box.top;
     if (y < 8 || y > box.height * limits.current.followLimit) scrollTo(el.scrollTop + y - box.height * limits.current.followAt);
   }, [scrollTo]);
@@ -130,6 +159,7 @@ export function ReadingView({ model, reader, snapshot, reveals, exact, onCollaps
     if (!body) return;
     let lastKey: string | null = null;
     let lastPara: string | null = null;
+    let force = true;
     const apply = (): void => {
       reader.tick();
       const snap = snapRef.current;
@@ -142,6 +172,17 @@ export function ReadingView({ model, reader, snapshot, reveals, exact, onCollaps
         if (lastKey) body.querySelector(`[data-s="${lastKey}"]`)?.removeAttribute('data-on');
         if (place) body.querySelector(`[data-s="${place}"]`)?.setAttribute('data-on', '1');
       }
+      // The email as designed: the sentence heard lit inside it (a sentence not found there keeps the last one lit);
+      // a voice without timestamps lights its paragraph instead (its sentence timing is a guess).
+      const unit = exact ? place : para;
+      if (designedRef.current && (unit !== litRef.current || force)) {
+        const range = unit ? (exact ? mapRef.current?.ranges : mapRef.current?.blocks)?.get(unit) ?? null : null;
+        if (range || !unit) {
+          setHighlight(READ_HIGHLIGHT, range, docs(), exact ? READ_RULE : PARA_RULE);
+          litRef.current = range ? unit : null;
+        }
+      }
+      force = false;
       if (para !== lastPara) {
         if (lastPara) {
           const p = body.querySelector(`p[data-block="${lastPara}"]`);
@@ -179,7 +220,57 @@ export function ReadingView({ model, reader, snapshot, reveals, exact, onCollaps
     };
     apply();
     return reveals.subscribe(apply);
-  }, [reader, reveals, exact, follow, checkPill]);
+  }, [reader, reveals, exact, follow, checkPill, designedOn, frameOk, docs]);
+
+  // The email as designed: find the plan's sentences in it once its frames have loaded (and again when a frame
+  // reloads: the theme switch, images allowed); too few found → the reader layout.
+  useEffect(() => {
+    if (!designed || model.page) return;
+    const body = bodyRef.current;
+    if (!body) return;
+    let stopped = false;
+    let tries = 0;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const plan = snapRef.current.plan;
+    const run = (): void => {
+      timer = null;
+      if (stopped) return;
+      const map = mapSentences(plan, (mi) => messageContainer(body.querySelector(`[data-reading-message="${mi}"]`)));
+      mapRef.current = map;
+      if (map.complete) {
+        setFrameOk(map.total > 0 && map.found / map.total >= MIN_FOUND);
+        litRef.current = null;
+        requestAnimationFrame(() => {
+          follow();
+          checkPill();
+        });
+        return;
+      }
+      if (++tries < 30) timer = setTimeout(run, 200);
+      else setFrameOk(false);
+    };
+    const again = (): void => {
+      if (timer) clearTimeout(timer);
+      tries = 0;
+      timer = setTimeout(run, 120);
+    };
+    run();
+    body.addEventListener('load', again, true);
+    return () => {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+      body.removeEventListener('load', again, true);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [designed, model.page, planHash]);
+  useEffect(
+    () => () => {
+      const all = docs();
+      setHighlight(READ_HIGHLIGHT, null, all, READ_RULE);
+      setHighlight(MARK_HIGHLIGHT, null, all, MARK_RULE);
+    },
+    [docs],
+  );
 
   // The place marker (paused / stopped): a still grey tint on the sentence + grey bar, the rest dimmed.
   useLayoutEffect(() => {
@@ -196,17 +287,27 @@ export function ReadingView({ model, reader, snapshot, reveals, exact, onCollaps
       body.querySelector(`[data-s="${placeKey(marker)}"]`)?.setAttribute('data-mk', '1');
       body.querySelector(`p[data-block="${marker.message}.${marker.block}"]`)?.setAttribute('data-state', 'marked');
     }
+    if (designedRef.current) {
+      const all = docs();
+      if (snapshot.state !== 'reading') {
+        setHighlight(READ_HIGHLIGHT, null, all, READ_RULE);
+        litRef.current = null;
+      }
+      const mk = marker && snapshot.state !== 'reading' ? mapRef.current?.ranges.get(placeKey(marker)) ?? null : null;
+      setHighlight(MARK_HIGHLIGHT, mk, all, MARK_RULE);
+      markRef.current = mk && marker ? placeKey(marker) : null;
+    }
     if (progRef.current) progRef.current.style.width = `${Math.round(reader.progress() * 100)}%`;
-  }, [snapshot, reader]);
+  }, [snapshot, reader, docs, frameOk]);
 
   // v2: the lane opened over the bottom of the view — the marker (or the sentence) stays visible above it (§10.10).
   useEffect(() => {
     if (!v2 || laneCover <= 0) return;
     const el = scrollRef.current;
-    const target = activeEl();
-    if (!el || !target) return;
+    const r = activeRect();
+    if (!el || !r) return;
     const box = el.getBoundingClientRect();
-    const y = target.getBoundingClientRect().top - box.top;
+    const y = r.top - box.top;
     if (y > box.height * followLimit || y < 8) scrollTo(el.scrollTop + y - box.height * followAt);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [v2, laneCover, snapshot.marker]);
@@ -248,8 +349,8 @@ export function ReadingView({ model, reader, snapshot, reveals, exact, onCollaps
     following.current = true;
     setPill(null);
     const el = scrollRef.current;
-    const target = activeEl();
-    if (el && target) scrollTo(el.scrollTop + target.getBoundingClientRect().top - el.getBoundingClientRect().top - el.clientHeight * FOLLOW_AT);
+    const r = activeRect();
+    if (el && r) scrollTo(el.scrollTop + r.top - el.getBoundingClientRect().top - el.clientHeight * FOLLOW_AT);
   };
 
   const plan = snapshot.plan;
@@ -261,8 +362,17 @@ export function ReadingView({ model, reader, snapshot, reveals, exact, onCollaps
     // The plan's blocks as the reader shows them (docs/RENDERING.md §7.7): headings, lists, tables, pictures,
     // link chips — every spoken sentence a span the audio clock lights (data-block "m.b", data-s "m.b.s").
     const message = messagesById.get(m.messageId);
+    if (designedOn && message && !message._metadataOnly) {
+      // The message as designed (the thread view's rendering); its sentences are lit inside it.
+      body.push(
+        <div key={`d-${mi}`} className={s.rdesigned} data-reading-message={mi} data-designed="1">
+          <DesignedEmail message={message} loadAttachment={loadAttachment} />
+        </div>,
+      );
+      return;
+    }
     const view = message ? messageView(message) : null;
-    body.push(
+    const reader = (
       <MailErrorBoundary key={`m-${mi}`} resetKey={plan} fallbackText={() => (multi ? '' : model.latest?.body) || m.blocks.map((b) => b.sentences.join(' ')).join('\n\n')}>
         <ReaderBlocks
           blocks={m.blocks}
@@ -273,10 +383,12 @@ export function ReadingView({ model, reader, snapshot, reveals, exact, onCollaps
           message={message}
           pictures={view?.pictures}
         />
-      </MailErrorBoundary>,
+      </MailErrorBoundary>
     );
+    // (designed, but this message is not on hand as designed: its plan text, found like any other)
+    body.push(designedOn ? <div key={`m-${mi}`} data-reading-message={mi}>{reader}</div> : reader);
     // Quoted history / a signature left out of this message (§9.2): "›" chips that open it as designed.
-    if (message) body.push(<SkippedChips key={`skip-${mi}`} skipped={view?.skipped} onOpen={() => setOriginal(message)} />);
+    if (message && !designedOn) body.push(<SkippedChips key={`skip-${mi}`} skipped={view?.skipped} onOpen={() => setOriginal(message)} />);
   });
 
   return (
@@ -284,7 +396,7 @@ export function ReadingView({ model, reader, snapshot, reveals, exact, onCollaps
       {bare ? (
         <div className={s.rbare} data-testid="vf-reading-header">
           <span className={s.rbareT}>{model.page ? model.sender : 'Reading'}</span>
-          {model.latest && !model.page && <OriginalButton onClick={() => setOriginal(model.latest ?? null)} testId="vf-reading-original" />}
+          {model.latest && !model.page && !designedOn && <OriginalButton onClick={() => setOriginal(model.latest ?? null)} testId="vf-reading-original" />}
           <button className={s.rbareX} onClick={onCollapse} aria-label="Close the reading view (keeps your place)" data-testid="vf-collapse">
             Close
             <Icon name="chevD" small />
@@ -311,7 +423,7 @@ export function ReadingView({ model, reader, snapshot, reveals, exact, onCollaps
         <i className={s.prog} ref={progRef} />
       </div>
       )}
-      <div className={s.rscroll} ref={scrollRef} tabIndex={-1} data-testid="vf-reading" data-state={snapshot.state} data-voice-document={v2 ? (model.page ? 'page' : 'email') : undefined} style={v2 ? { paddingBottom: 72 } : undefined}>
+      <div className={s.rscroll} ref={scrollRef} tabIndex={-1} data-testid="vf-reading" data-state={snapshot.state} data-designed={designedOn ? (frameOk ? 'on' : 'pending') : 'off'} data-voice-document={v2 ? (model.page ? 'page' : 'email') : undefined} style={v2 ? { paddingBottom: 72 } : undefined}>
         <div className={[s.body, 'fm-reader', dim ? s.bodyDim : ''].join(' ')} ref={bodyRef} data-doc-body="1">
           {body}
           {/* A left-out signature is said by its "Signature ›" chip (only when the plan skipped one). */}

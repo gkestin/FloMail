@@ -1663,3 +1663,8 @@
   font-size: 13px !important;
   color: var(--t3) !important;
 }
+
+/* the reading view over the email as designed (Dec 2026): the frame as the thread view shows it */
+.rdesigned {
+  margin: 0 -4px 12px;
+}

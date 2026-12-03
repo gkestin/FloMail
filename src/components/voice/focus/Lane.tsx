@@ -71,7 +71,15 @@ export function SpokenText({ text, speechKey, reveals, exact, onActive, showPend
       }
     };
     apply();
-    return reveals.subscribe(apply);
+    const off = reveals.subscribe(apply);
+    // The line element may outlive these words (React reuses it — e.g. a summary line that becomes the
+    // summary block once its summary is known): the state marks set on it go with them.
+    return () => {
+      off();
+      line?.removeAttribute('data-pending');
+      line?.removeAttribute('data-unspoken');
+      line?.removeAttribute('data-speaking');
+    };
   }, [text, sentences, speechKey, reveals, exact, showPending]);
   return (
     <span ref={ref}>
@@ -105,7 +113,13 @@ function AckTint({ ackKey, reveals, children }: { ackKey?: string; reveals: Reve
       line?.toggleAttribute('data-speaking', speaking);
     };
     apply();
-    return reveals.subscribe(apply);
+    const off = reveals.subscribe(apply);
+    // Untinted when the outcome row takes the ack over (one tinted place), or when the line goes.
+    return () => {
+      off();
+      el.removeAttribute('data-on');
+      line?.removeAttribute('data-speaking');
+    };
   }, [ackKey, reveals]);
   return (
     <span ref={ref} className={s.ls}>
@@ -138,6 +152,8 @@ export interface LaneApi {
   summaryBlock?: (item: LaneItemOf<'assistant'>) => ReactNode | null;
   /** An answer's evidence tapped (C0.2): show the email at that passage (it may be another email). */
   onEvidence?: (evidence: NonNullable<LaneItemOf<'assistant'>['evidence']>[number]) => void;
+  /** The ack the outcome row tints ("Archived"): its receipt line in the lane stays untinted (one tinted place, P4). */
+  pinAckKey?: string;
 }
 
 function Bars({ onLevel }: { onLevel: LaneApi['onLevel'] }) {
@@ -224,7 +240,7 @@ function AiLine({ item, api, old }: { item: LaneItemOf<'assistant'>; api: LaneAp
   const block = item.role === 'summary' ? api.summaryBlock?.(item) : null;
   if (block)
     return (
-      <div className={s.ai} data-lane-item="ai" data-testid="vf-lane-ai" data-role="summary" data-key={item.key}>
+      <div key="block" className={s.ai} data-lane-item="ai" data-testid="vf-lane-ai" data-role="summary" data-key={item.key}>
         {block}
       </div>
     );
@@ -278,7 +294,7 @@ function ReceiptLine({ item, api }: { item: LaneItemOf<'receipt'>; api: LaneApi 
   return (
     <div className={[s.rec, item.tone === 'failure' ? s.recErr : ''].join(' ')} data-lane-item="receipt" data-testid="vf-lane-receipt" data-tone={item.tone}>
       <Icon name={TONE_ICON[item.tone]} small />
-      <AckTint ackKey={item.ackKey} reveals={api.reveals}>
+      <AckTint ackKey={item.ackKey && item.ackKey === api.pinAckKey ? undefined : item.ackKey} reveals={api.reveals}>
         {item.text}
       </AckTint>
     </div>
@@ -469,10 +485,12 @@ export interface LaneProps {
   reading: boolean;
   /** A line is streaming (aria-busy: only finished lines are announced, §10.17). */
   busy: boolean;
+  /** Desktop: the email on screen's summary when no line of the lane holds it (not spoken this visit) — after the last group. */
+  tail?: ReactNode;
 }
 
 /** The lane: groups by subject (older ones fold behind "Earlier ›" on a phone, muted on desktop), the sweep, the outcome row. */
-export function Lane({ lane, api, liveUserId, desktop, expanded, onExpand, live, sweep, reading, busy }: LaneProps) {
+export function Lane({ lane, api, liveUserId, desktop, expanded, onExpand, live, sweep, reading, busy, tail }: LaneProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const [showEarlier, setShowEarlier] = useState(false);
@@ -561,6 +579,7 @@ export function Lane({ lane, api, liveUserId, desktop, expanded, onExpand, live,
               </div>
             );
           })}
+          {tail}
           {sweep && <div className={s.sweep} data-testid="vf-lane-sweep" aria-hidden="true" />}
         </div>
       )}

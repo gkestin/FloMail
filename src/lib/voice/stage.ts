@@ -8,9 +8,10 @@
  *  - a document: the email body (B a short email, C "Show email"), the reading view (D) or a
  *    draft (F) — when the user asks to see or hear it, or when the email is its own summary.
  *
- * While a document holds the stage the conversation is the overlay lane (phone) or the side
- * column (desktop); the summary is then a one-line chip on the phone (showing the ask) and lives
- * in the side column on desktop (shown once, §12.6). Pure: the screen feeds it and renders it.
+ * While a document holds the stage the conversation is the overlay lane (phone); on desktop the
+ * document ALWAYS holds the stage and the conversation is always the side column (Dec 2026). The
+ * summary is a one-line chip on the phone (showing the ask) and lives in the side column on
+ * desktop (shown once, §12.6). Pure: the screen feeds it and renders it.
  */
 import type { AgentViewState, VoiceCard } from '@/lib/agent/view-model';
 import { introPrefixLength } from '@/lib/agent/view-model';
@@ -67,20 +68,24 @@ export interface StageView {
 }
 
 export function stageView(i: StageInput): StageView {
-  const stage: Stage = i.draft
+  let stage: Stage = i.draft
     ? 'draft'
     : i.reading
       ? 'reading'
       : i.introRead
         ? 'email'
         : i.choice ?? (i.known === false && !i.summary ? 'pending' : i.summary || i.wordCount > SHORT_EMAIL_WORDS ? 'conversation' : 'email');
+  // Desktop (Dec 2026): ONE place for each thing — the email always in the middle, the conversation (the
+  // summary at its top) always in the side column. The conversation on the stage under the email's
+  // card read as part of the email, and the talk jumped between the two places.
+  if (i.desktop && stage === 'conversation') stage = 'email';
   let summary: SummaryShape;
   if (!i.summary) summary = 'none';
   else if (stage === 'conversation') summary = i.asked ? 'two' : i.returned === 'recent' ? 'line' : 'full';
   else summary = i.desktop ? 'side' : 'chip';
   const onStage = stage === 'conversation';
-  if (stage === 'pending') return { stage, summary: 'none', side: false, overlay: false };
-  return { stage, summary, side: i.desktop && !onStage && (i.summary || i.talk), overlay: !i.desktop && !onStage && i.talk };
+  if (stage === 'pending') return { stage, summary: 'none', side: i.desktop, overlay: false };
+  return { stage, summary, side: i.desktop, overlay: !i.desktop && !onStage && i.talk };
 }
 
 /** How an email came back: never shown before → null; left within REVISIT_MEMORY_MS → recent; else later. */
